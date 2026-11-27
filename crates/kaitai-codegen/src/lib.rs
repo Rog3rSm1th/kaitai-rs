@@ -149,6 +149,21 @@ enum Repeat {
 }
 
 #[derive(Debug, Clone)]
+enum InstKind {
+    /// `value:` : expression pure, éventuellement convertie en enum.
+    Value { expr: Expr, enum_id: Option<usize> },
+    /// `pos:` : champ lu à une position absolue du flux du type.
+    Parse { field: Box<Field>, pos: Expr },
+}
+
+#[derive(Debug, Clone)]
+struct Instance {
+    ks_id: String,
+    doc: Option<String>,
+    kind: InstKind,
+}
+
+#[derive(Debug, Clone)]
 struct Field {
     ks_id: String,
     doc: Option<String>,
@@ -168,7 +183,15 @@ struct TypeInfo<'s> {
     children: IndexMap<String, usize>,
     enums: IndexMap<String, usize>,
     fields: Vec<Field>,
+    instances: Vec<Instance>,
     needs_lt: bool,
+}
+
+impl TypeInfo<'_> {
+    /// Le type conserve son flux (`_io`) pour évaluer ses instances.
+    fn has_io(&self) -> bool {
+        !self.instances.is_empty()
+    }
 }
 
 struct EnumInfo {
@@ -358,13 +381,6 @@ impl<'s> Compiler<'s> {
         if !spec.params.is_empty() {
             bail!("{label} : `params` n'est pas encore supporté");
         }
-        if !spec.instances.is_empty() {
-            let names: Vec<_> = spec.instances.keys().map(String::as_str).collect();
-            self.warnings.push(format!(
-                "{label} : `instances` pas encore supportées, ignorées : {}",
-                names.join(", ")
-            ));
-        }
         for k in spec.extra.keys() {
             if !(k.starts_with('-') || k == "doc-ref" || k == "to-string") {
                 bail!("{label} : clé `{k}` inconnue ou non supportée");
@@ -381,6 +397,7 @@ impl<'s> Compiler<'s> {
             children: IndexMap::new(),
             enums: IndexMap::new(),
             fields: Vec::new(),
+            instances: Vec::new(),
             needs_lt: false,
         });
 
@@ -508,20 +525,65 @@ impl<'s> Compiler<'s> {
             let mut seen = HashSet::new();
             let mut fields = Vec::new();
             for (i, attr) in spec.seq.iter().enumerate() {
-                let f = self.resolve_field(tid, i, attr)?;
+                let ks_id = attr.id.clone().unwrap_or_else(|| format!("unnamed{i}"));
+                let what = format!("{} : seq[{i}] `{ks_id}`", self.label(tid));
+                if attr.pos.is_some() || attr.io.is_some() || attr.value.is_some() {
+                    bail!("{what} : `pos`, `io` et `value` sont réservés aux instances");
+                }
+                let f = self.resolve_field(tid, ks_id, attr, &what)?;
                 if !seen.insert(f.ks_id.clone()) {
                     bail!("{} : champ `{}` en double", self.label(tid), f.ks_id);
                 }
                 fields.push(f);
             }
+            let mut instances = Vec::new();
+            for (name, attr) in &spec.instances {
+                let what = format!("{} : instance `{name}`", self.label(tid));
+                if !seen.insert(name.clone()) {
+                    bail!("{what} : nom déjà utilisé par un champ");
+                }
+                if matches!(name.as_str(), "parse" | "read") {
+                    bail!("{what} : nom réservé");
+                }
+                instances.push(self.resolve_instance(tid, name, attr, &what)?);
+            }
             self.types[tid].fields = fields;
+            self.types[tid].instances = instances;
         }
         Ok(())
     }
 
-    fn resolve_field(&mut self, tid: usize, i: usize, attr: &Attr) -> Result<Field> {
-        let ks_id = attr.id.clone().unwrap_or_else(|| format!("unnamed{i}"));
-        let what = format!("{} : seq[{i}] `{ks_id}`", self.label(tid));
+    fn resolve_instance(&mut self, tid: usize, name: &str, attr: &Attr, what: &str) -> Result<Instance> {
+        if !names::is_valid_id(name) {
+            bail!("{what} : identifiant invalide");
+        }
+        if attr.io.is_some() {
+            bail!("{what} : `io` n'est pas encore supporté");
+        }
+        let kind = if let Some(v) = &attr.value {
+            if attr.pos.is_some() || attr.ty.is_some() || attr.if_.is_some() || attr.repeat.is_some() {
+                bail!("{what} : une instance `value` n'accepte que `enum` et `doc`");
+            }
+            let enum_id = match &attr.enum_ {
+                Some(en) => {
+                    let segs: Vec<&str> = en.split("::").collect();
+                    Some(self.resolve_enum(tid, &segs, what)?)
+                }
+                None => None,
+            };
+            InstKind::Value { expr: parse_expr(v, what)?, enum_id }
+        } else if let Some(p) = &attr.pos {
+            let pos = parse_expr(p, what)?;
+            let field = self.resolve_field(tid, name.to_string(), attr, what)?;
+            InstKind::Parse { field: Box::new(field), pos }
+        } else {
+            bail!("{what} : il faut `value` ou `pos`");
+        };
+        Ok(Instance { ks_id: name.to_string(), doc: attr.doc.clone(), kind })
+    }
+
+    fn resolve_field(&mut self, tid: usize, ks_id: String, attr: &Attr, what: &str) -> Result<Field> {
+        let what = what.to_string();
         if !names::is_valid_id(&ks_id) {
             bail!("{what} : identifiant invalide");
         }
@@ -529,7 +591,7 @@ impl<'s> Compiler<'s> {
             match k.as_str() {
                 "valid" => self.warnings.push(format!("{what} : `valid` n'est pas encore vérifié")),
                 k if k.starts_with('-') || k == "doc-ref" => {}
-                "process" | "pos" | "io" | "value" => {
+                "process" => {
                     bail!("{what} : `{k}` n'est pas encore supporté")
                 }
                 _ => bail!("{what} : clé `{k}` inconnue ou non supportée"),
@@ -751,7 +813,8 @@ impl<'s> Compiler<'s> {
         loop {
             let mut changed = false;
             for t in 0..self.types.len() {
-                if !self.types[t].needs_lt && self.types[t].fields.iter().any(|f| self.elem_needs_lt(&f.elem)) {
+                let ti = &self.types[t];
+                if !ti.needs_lt && (ti.has_io() || ti.fields.iter().any(|f| self.elem_needs_lt(&f.elem))) {
                     self.types[t].needs_lt = true;
                     changed = true;
                 }

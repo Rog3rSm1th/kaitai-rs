@@ -9,6 +9,10 @@ pub mod switch {
     kaitai_rt::include_ksy!("switch");
 }
 
+pub mod instances {
+    kaitai_rt::include_ksy!("instances");
+}
+
 pub mod exprs {
     kaitai_rt::include_ksy!("exprs");
 }
@@ -20,4 +24,8 @@ pub mod tcp_segment {
 
 pub mod udp_datagram {
     kaitai_rt::include_ksy!("udp_datagram");
+}
+
+pub mod gif {
+    kaitai_rt::include_ksy!("gif");
 }

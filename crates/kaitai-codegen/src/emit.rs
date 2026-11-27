@@ -5,7 +5,8 @@ use quote::quote;
 
 use crate::names::{self, ident};
 use crate::{
-    bail, BytesSource, BytesSpec, Compiler, ElemTy, EnumInfo, Field, Repeat, Result, SwitchFallback, UserSize,
+    bail, BytesSource, BytesSpec, Compiler, ElemTy, EnumInfo, Field, InstKind, Repeat, Result, SwitchFallback,
+    UserSize,
 };
 use kaitai_expr::{Expr, UnOp};
 
@@ -26,6 +27,17 @@ pub(crate) struct Cx<'f> {
     pub in_repeat: bool,
     /// Contexte pour les messages d'erreur.
     pub what: &'f str,
+    /// Vrai dans une méthode d'instance : les champs se lisent sur `self`.
+    pub self_mode: bool,
+    /// Profondeur d'expansion des instances (détection de cycles).
+    pub depth: u8,
+}
+
+impl<'f> Cx<'f> {
+    /// Contexte d'une méthode d'instance du type `tid`.
+    pub fn for_self(tid: usize, all: &'f [Field], what: &'f str, depth: u8) -> Self {
+        Cx { tid, prior: all, all, underscore: None, in_repeat: false, what, self_mode: true, depth }
+    }
 }
 
 pub(crate) fn int_lit(v: i64) -> TokenStream {
@@ -38,7 +50,7 @@ pub(crate) fn int_lit(v: i64) -> TokenStream {
     }
 }
 
-fn doc_attr(s: Option<&str>) -> TokenStream {
+pub(crate) fn doc_attr(s: Option<&str>) -> TokenStream {
     let Some(s) = s else { return quote!() };
     let lines = s.trim_end().lines().map(|l| format!(" {l}"));
     quote!(#(#[doc = #lines])*)
@@ -77,7 +89,7 @@ impl Compiler<'_> {
         }
     }
 
-    fn elem_rust_ty(&self, e: &ElemTy) -> TokenStream {
+    pub(crate) fn elem_rust_ty(&self, e: &ElemTy) -> TokenStream {
         match e {
             ElemTy::Prim(p) => {
                 let t = ident(p.rust);
@@ -157,7 +169,7 @@ impl Compiler<'_> {
         })
     }
 
-    fn field_rust_ty(&self, f: &Field) -> TokenStream {
+    pub(crate) fn field_rust_ty(&self, f: &Field) -> TokenStream {
         let mut t = self.elem_rust_ty(&f.elem);
         if !matches!(f.repeat, Repeat::None) {
             t = quote!(::std::vec::Vec<#t>);
@@ -186,7 +198,16 @@ impl Compiler<'_> {
         let mut inits = Vec::new();
         for (i, f) in fields.iter().enumerate() {
             let what = format!("{} : `{}`", self.label(tid), f.ks_id);
-            let cx = Cx { tid, prior: &fields[..i], all: fields, underscore: None, in_repeat: false, what: &what };
+            let cx = Cx {
+                tid,
+                prior: &fields[..i],
+                all: fields,
+                underscore: None,
+                in_repeat: false,
+                what: &what,
+                self_mode: false,
+                depth: 0,
+            };
             reads.push(self.emit_field_read(f, &cx)?);
             let fid = names::field(&f.ks_id);
             let local = names::local(&f.ks_id);
@@ -194,6 +215,15 @@ impl Compiler<'_> {
             let fdoc = doc_attr(f.doc.as_deref());
             decls.push(quote!(#fdoc pub #fid: #ty,));
             inits.push(quote!(#fid: #local));
+        }
+
+        if ti.has_io() {
+            decls.push(quote!(_io: ::kaitai_rt::Reader<'a>,));
+            inits.push(quote!(_io: io.clone()));
+        }
+        let mut methods = Vec::new();
+        for inst in &ti.instances {
+            methods.push(self.emit_instance_method(tid, inst)?);
         }
 
         let (parse_sig, io_ty) = if ti.needs_lt {
@@ -221,12 +251,72 @@ impl Compiler<'_> {
                     #(#reads)*
                     Ok(Self { #(#inits),* })
                 }
+
+                #(#methods)*
             }
         })
     }
 
+    fn emit_instance_method(&self, tid: usize, inst: &crate::Instance) -> Result<TokenStream> {
+        let name = names::field(&inst.ks_id);
+        let doc = crate::emit::doc_attr(inst.doc.as_deref());
+        let what = format!("{} : instance `{}`", self.label(tid), inst.ks_id);
+        let cx = Cx::for_self(tid, &self.types[tid].fields, &what, 0);
+        Ok(match &inst.kind {
+            InstKind::Value { expr, enum_id } => {
+                let (val, ety) = self.expr(expr, &cx)?;
+                let (ret, val) = match enum_id {
+                    Some(eid) => {
+                        if !matches!(ety, ETy::Int) {
+                            bail!("{what} : `enum` sur une valeur non entière");
+                        }
+                        let e = ident(&self.enums[*eid].rust_name);
+                        (quote!(#e), quote!(#e::from_i64(#val)))
+                    }
+                    None => (self.ety_rust_ty(&ety, &what)?, val),
+                };
+                quote! {
+                    #doc
+                    pub fn #name(&self) -> ::kaitai_rt::Result<#ret> {
+                        let io = &self._io;
+                        Ok(#val)
+                    }
+                }
+            }
+            InstKind::Parse { field, pos } => {
+                let ret = self.field_rust_ty(field);
+                let body = self.emit_positioned(field, pos, &cx)?;
+                quote! {
+                    #doc
+                    pub fn #name(&self) -> ::kaitai_rt::Result<#ret> {
+                        let io = &self._io;
+                        Ok(#body)
+                    }
+                }
+            }
+        })
+    }
+
+    /// Lecture d'une instance `pos:` dans une copie du flux courant `io`.
+    pub(crate) fn emit_positioned(&self, field: &Field, pos: &Expr, cx: &Cx) -> Result<TokenStream> {
+        let p = self.int_expr(pos, cx)?;
+        let value = self.emit_field_value(field, cx)?;
+        Ok(quote!({
+            let _pos = ::kaitai_rt::to_usize(#p)?;
+            let mut _pio = io.clone();
+            _pio.seek(_pos)?;
+            let io = &mut _pio;
+            #value
+        }))
+    }
+
     fn emit_field_read(&self, f: &Field, cx: &Cx) -> Result<TokenStream> {
         let local = names::local(&f.ks_id);
+        let value = self.emit_field_value(f, cx)?;
+        Ok(quote!(let #local = #value;))
+    }
+
+    pub(crate) fn emit_field_value(&self, f: &Field, cx: &Cx) -> Result<TokenStream> {
         let elem_cx = Cx { in_repeat: !matches!(f.repeat, Repeat::None), ..*cx };
         let elem = self.emit_elem(&f.elem, &elem_cx)?;
         let value = match &f.repeat {
@@ -273,7 +363,7 @@ impl Compiler<'_> {
             }
             None => value,
         };
-        Ok(quote!(let #local = #value;))
+        Ok(value)
     }
 
     fn emit_elem(&self, e: &ElemTy, cx: &Cx) -> Result<TokenStream> {

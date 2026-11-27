@@ -68,22 +68,30 @@ Supporté :
 - `if`
 - `enum` (variante `Unknown(i64)` pour les valeurs non prévues)
 - types utilisateurs avec `size` / `size-eos` (sous-flux)
+- `instances` :
+  - `value:` → méthode `fn x(&self) -> Result<T>` ; utilisées dans le `seq`,
+    elles sont recopiées dans le code de parsing (rien n'est stocké)
+  - `pos:` → méthode qui relit le flux à la demande depuis une copie du
+    `Reader` (pas de cache, donc pas de `RefCell` : appeler une fois et
+    garder le résultat si c'est coûteux)
 - expressions : arithmétique, bits, comparaisons, `and`/`or`/`not`, ternaire,
   `a.b`, `a[i]`, `.size`, `.length`, `.first`, `.last`, `.to_i`, `.to_s`,
   `enum::valeur`, `_io.pos`/`.size`/`.eof`, tableaux d'octets littéraux
 
 Les fonctionnalités non supportées produisent une **erreur de compilation
-explicite** (jamais un parser silencieusement faux), sauf `instances` et
-`valid`, ignorées avec un avertissement.
+explicite** (jamais un parser silencieusement faux), sauf `valid`, ignoré
+avec un avertissement.
+
+Formats de la galerie officielle testés : `gif`, `tcp_segment`, `udp_datagram`.
 
 ## Feuille de route
 
 Par ordre de priorité (ce qui débloque le plus de formats de la galerie) :
 
-1. `instances` (valeurs calculées et lecture à une position `pos:`)
-2. `meta/imports`
-3. `_parent` / `_root` (contexte passé en paramètre)
-4. `params`
+1. `meta/imports`
+2. `_parent` / `_root` (contexte passé en paramètre)
+3. `params`
+4. `io:` sur les instances
 5. `valid`, `process` (xor, rol, zlib), autres encodages, bits little-endian
 6. Banc de conformité sur [`kaitai_struct_tests`](https://github.com/kaitai-io/kaitai_struct_tests)
 7. Benchmarks face au runtime Rust officiel

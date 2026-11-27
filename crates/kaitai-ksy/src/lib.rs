@@ -20,7 +20,7 @@ pub struct TypeSpec {
     #[serde(default)]
     pub enums: IndexMap<String, IndexMap<Value, Value>>,
     #[serde(default)]
-    pub instances: IndexMap<String, Value>,
+    pub instances: IndexMap<String, Attr>,
     #[serde(default)]
     pub params: Vec<Value>,
     #[serde(flatten)]
@@ -66,6 +66,12 @@ pub struct Attr {
     pub if_: Option<Expr>,
     #[serde(rename = "enum")]
     pub enum_: Option<String>,
+    /// Instances uniquement : position de lecture.
+    pub pos: Option<Expr>,
+    /// Instances uniquement : flux de lecture.
+    pub io: Option<Expr>,
+    /// Instances uniquement : valeur calculée.
+    pub value: Option<Expr>,
     #[serde(flatten)]
     pub extra: IndexMap<String, Value>,
 }

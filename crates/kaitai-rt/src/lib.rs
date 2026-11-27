@@ -28,6 +28,8 @@ pub enum Error {
     IndexOutOfBounds { index: i64, len: usize },
     /// Conversion chaîne → entier impossible.
     InvalidInteger,
+    /// `seek` au-delà de la fin du flux.
+    SeekOutOfBounds { pos: usize, size: usize },
 }
 
 impl fmt::Display for Error {
@@ -53,6 +55,9 @@ impl fmt::Display for Error {
                 write!(f, "index {index} hors limites (longueur {len})")
             }
             Error::InvalidInteger => write!(f, "entier invalide"),
+            Error::SeekOutOfBounds { pos, size } => {
+                write!(f, "position {pos} hors du flux (taille {size})")
+            }
         }
     }
 }
@@ -62,7 +67,10 @@ impl std::error::Error for Error {}
 pub type Result<T, E = Error> = core::result::Result<T, E>;
 
 /// Flux de lecture sur un buffer en mémoire.
-#[derive(Debug, Clone)]
+///
+/// Le cloner ne coûte rien (une tranche et quelques entiers) : c'est ce qui
+/// permet aux instances `pos:` de relire le flux sans état partagé.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Reader<'a> {
     data: &'a [u8],
     pos: usize,
@@ -80,6 +88,13 @@ macro_rules! read_prim {
             }
         )*
     };
+}
+
+impl fmt::Debug for Reader<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Ne pas afficher tout le buffer.
+        f.debug_struct("Reader").field("pos", &self.pos).field("size", &self.data.len()).finish()
+    }
 }
 
 impl<'a> Reader<'a> {
@@ -104,6 +119,16 @@ impl<'a> Reader<'a> {
     #[inline]
     pub fn is_eof(&self) -> bool {
         self.bits_left == 0 && self.pos >= self.data.len()
+    }
+
+    /// Se place à la position absolue `pos` (`pos == size` est permis).
+    pub fn seek(&mut self, pos: usize) -> Result<()> {
+        if pos > self.data.len() {
+            return Err(Error::SeekOutOfBounds { pos, size: self.data.len() });
+        }
+        self.align_to_byte();
+        self.pos = pos;
+        Ok(())
     }
 
     /// Abandonne les bits restants de l'octet en cours.
@@ -387,6 +412,16 @@ mod tests {
         assert_eq!(r.read_bytes_term(0, false, true, false).unwrap(), b"def");
         assert_eq!(bytes_strip_right(b"ab  ", b' '), b"ab");
         assert_eq!(bytes_terminate(b"ab\0cd", 0, true), b"ab\0");
+    }
+
+    #[test]
+    fn seek() {
+        let mut r = Reader::new(&[1, 2, 3]);
+        r.seek(2).unwrap();
+        assert_eq!(r.read_u1().unwrap(), 3);
+        r.seek(3).unwrap();
+        assert!(r.seek(4).is_err());
+        assert_eq!(format!("{r:?}"), "Reader { pos: 3, size: 3 }");
     }
 
     #[test]

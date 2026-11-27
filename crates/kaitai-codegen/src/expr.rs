@@ -8,8 +8,11 @@ use proc_macro2::{Literal, TokenStream};
 use quote::quote;
 
 use crate::emit::{int_lit, Cx};
-use crate::names;
-use crate::{bail, check_encoding, variant_name, Compiler, ElemTy, Field, Repeat, Result};
+use crate::names::{self, ident};
+use crate::{bail, check_encoding, variant_name, Compiler, ElemTy, Field, InstKind, Instance, Repeat, Result};
+
+/// Limite d'expansion des instances qui se référencent entre elles.
+const MAX_DEPTH: u8 = 32;
 
 #[derive(Debug, Clone)]
 pub(crate) enum ETy {
@@ -23,8 +26,8 @@ pub(crate) enum ETy {
     /// Référence vers un `Vec` d'éléments.
     Array(Box<ElemTy>),
     Io,
-    /// Valeur non manipulable dans une expression (résultat d'un `switch-on`).
-    Opaque,
+    /// Référence vers l'enum d'un `switch-on` (non manipulable).
+    Opaque(usize),
 }
 
 impl ETy {
@@ -38,7 +41,7 @@ impl ETy {
             ETy::User(_) => "type utilisateur",
             ETy::Array(_) => "tableau",
             ETy::Io => "flux",
-            ETy::Opaque => "valeur switch-on",
+            ETy::Opaque(_) => "valeur switch-on",
         }
     }
     fn is_num(&self) -> bool {
@@ -79,6 +82,75 @@ fn op_tokens(op: BinOp) -> TokenStream {
 }
 
 impl Compiler<'_> {
+    /// Type Rust renvoyé par une méthode d'instance `value:`.
+    pub(crate) fn ety_rust_ty(&self, ety: &ETy, what: &str) -> Result<TokenStream> {
+        Ok(match ety {
+            ETy::Int => quote!(i64),
+            ETy::Float => quote!(f64),
+            ETy::Bool => quote!(bool),
+            ETy::Str => quote!(&'a str),
+            ETy::Bytes => quote!(&'a [u8]),
+            ETy::User(id) => {
+                let n = ident(&self.types[*id].rust_name);
+                if self.types[*id].needs_lt {
+                    quote!(&#n<'a>)
+                } else {
+                    quote!(&#n)
+                }
+            }
+            ETy::Array(el) => {
+                let t = self.elem_rust_ty(el);
+                quote!(&::std::vec::Vec<#t>)
+            }
+            ETy::Opaque(sid) => {
+                let sw = &self.switches[*sid];
+                let n = ident(&sw.rust_name);
+                if sw.needs_lt {
+                    quote!(&#n<'a>)
+                } else {
+                    quote!(&#n)
+                }
+            }
+            ETy::Io => bail!("{what} : une instance ne peut pas renvoyer un flux"),
+        })
+    }
+
+    /// Accès à une instance du type `uid`.
+    ///
+    /// `recv` est le receveur de la méthode (`self`, `(&f_hdr)`…). `None`
+    /// signifie qu'on est en train de parser ce type : l'instance est alors
+    /// recopiée directement dans le code de parsing.
+    fn instance_value(&self, uid: usize, inst: &Instance, recv: Option<TokenStream>, cx: &Cx) -> Result<Typed> {
+        let what = cx.what;
+        if cx.depth >= MAX_DEPTH {
+            bail!("{what} : instances récursives (`{}`)", inst.ks_id);
+        }
+        let name = names::field(&inst.ks_id);
+        match (&inst.kind, recv) {
+            (InstKind::Value { expr, .. }, None) => {
+                let icx = Cx { underscore: None, in_repeat: false, depth: cx.depth + 1, ..*cx };
+                self.expr(expr, &icx)
+            }
+            (InstKind::Parse { field, pos }, None) => {
+                let icx = Cx { underscore: None, in_repeat: false, depth: cx.depth + 1, ..*cx };
+                let block = self.emit_positioned(field, pos, &icx)?;
+                self.place_value(quote!((#block)), field)
+            }
+            (InstKind::Value { expr, enum_id }, Some(r)) => {
+                // Type de la valeur : on génère l'expression dans le contexte de `uid`.
+                let label = format!("{} : instance `{}`", self.label(uid), inst.ks_id);
+                let scx = Cx::for_self(uid, &self.types[uid].fields, &label, cx.depth + 1);
+                let (_, ety) = self.expr(expr, &scx)?;
+                if enum_id.is_some() {
+                    Ok((quote!((#r).#name()?.to_i64()), ETy::Int))
+                } else {
+                    Ok((quote!((#r).#name()?), ety))
+                }
+            }
+            (InstKind::Parse { field, .. }, Some(r)) => self.place_value(quote!(((#r).#name()?)), field),
+        }
+    }
+
     pub(crate) fn int_expr(&self, e: &Expr, cx: &Cx) -> Result<TokenStream> {
         match self.expr(e, cx)? {
             (t, ETy::Int) => Ok(t),
@@ -118,7 +190,7 @@ impl Compiler<'_> {
             ElemTy::Str(_) => (quote!((*#r)), ETy::Str),
             ElemTy::User { id, .. } => (r, ETy::User(*id)),
             ElemTy::Enum { .. } => (quote!((#r).to_i64()), ETy::Int),
-            ElemTy::Switch(_) => (r, ETy::Opaque),
+            ElemTy::Switch(id) => (r, ETy::Opaque(*id)),
         }
     }
 
@@ -234,8 +306,16 @@ impl Compiler<'_> {
             "_root" | "_parent" => bail!("{what} : `{n}` n'est pas encore supporté"),
             _ => {
                 if let Some(f) = cx.prior.iter().find(|f| f.ks_id == n) {
-                    let l = names::local(n);
-                    self.place_value(quote!(#l), f)?
+                    if cx.self_mode {
+                        let fid = names::field(n);
+                        self.place_value(quote!(self.#fid), f)?
+                    } else {
+                        let l = names::local(n);
+                        self.place_value(quote!(#l), f)?
+                    }
+                } else if let Some(inst) = self.types[cx.tid].instances.iter().find(|i| i.ks_id == n) {
+                    let recv = if cx.self_mode { Some(quote!(self)) } else { None };
+                    self.instance_value(cx.tid, inst, recv, cx)?
                 } else if cx.all.iter().any(|f| f.ks_id == n) {
                     bail!("{what} : `{n}` est utilisé avant d'avoir été lu")
                 } else {
@@ -253,11 +333,14 @@ impl Compiler<'_> {
             (ETy::Io, "pos") => (quote!((io.pos() as i64)), ETy::Int),
             (ETy::Io, "eof") => (quote!(io.is_eof()), ETy::Bool),
             (ETy::User(uid), _) => {
-                let Some(f) = self.types[*uid].fields.iter().find(|f| f.ks_id == name) else {
-                    bail!("{what} : `{}` n'a pas de champ `{name}`", self.label(*uid))
-                };
-                let fid = names::field(name);
-                self.place_value(quote!((#b).#fid), f)?
+                if let Some(f) = self.types[*uid].fields.iter().find(|f| f.ks_id == name) {
+                    let fid = names::field(name);
+                    self.place_value(quote!((#b).#fid), f)?
+                } else if let Some(inst) = self.types[*uid].instances.iter().find(|i| i.ks_id == name) {
+                    self.instance_value(*uid, inst, Some(b), cx)?
+                } else {
+                    bail!("{what} : `{}` n'a ni champ ni instance `{name}`", self.label(*uid))
+                }
             }
             (ETy::Array(_), "size" | "length") | (ETy::Bytes, "size" | "length") => {
                 (quote!((#b.len() as i64)), ETy::Int)
