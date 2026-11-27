@@ -6,4 +6,10 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+default = ["zlib"]
+# `process: zlib` support.
+zlib = ["dep:miniz_oxide"]
+
 [dependencies]
+miniz_oxide = { version = "0.9", optional = true }

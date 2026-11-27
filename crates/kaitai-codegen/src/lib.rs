@@ -12,7 +12,7 @@ mod emit;
 mod expr;
 mod names;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -252,6 +252,79 @@ struct SwitchInfo {
     needs_lt: bool,
 }
 
+/// `process:` applied to the raw bytes of a field.
+#[derive(Debug, Clone)]
+enum Process {
+    Zlib,
+    Xor(Expr),
+    /// Rotate left (`ror(n)` is stored as a negated left rotation).
+    Rol { amount: Expr, right: bool },
+}
+
+/// A `valid:` constraint.
+#[derive(Debug, Clone)]
+enum Valid {
+    /// A boolean expression over `_` (eq, min, max, any-of and expr forms).
+    Expr(Expr),
+    /// `in-enum: true`: the value is one of the enum's variants.
+    InEnum,
+}
+
+/// Replaces every `Name(from)` with `Name(to)` (`to` is `_` for a field
+/// referring to itself in its own `valid:`).
+fn rename(e: &Expr, from: &str, to: &str) -> Expr {
+    let r = |e: &Expr| Box::new(rename(e, from, to));
+    match e {
+        Expr::Name(n) if n == from => Expr::Name(to.to_string()),
+        Expr::Unary { op, e } => Expr::Unary { op: *op, e: r(e) },
+        Expr::Binary { op, l, r: rhs } => Expr::Binary { op: *op, l: r(l), r: r(rhs) },
+        Expr::Ternary { cond, then, else_ } => Expr::Ternary { cond: r(cond), then: r(then), else_: r(else_) },
+        Expr::Attr { e, name } => Expr::Attr { e: r(e), name: name.clone() },
+        Expr::Call { e, name, args } => {
+            Expr::Call { e: r(e), name: name.clone(), args: args.iter().map(|a| rename(a, from, to)).collect() }
+        }
+        Expr::Index { e, idx } => Expr::Index { e: r(e), idx: r(idx) },
+        Expr::Array(items) => Expr::Array(items.iter().map(|a| rename(a, from, to)).collect()),
+        Expr::Cast { e, ty } => Expr::Cast { e: r(e), ty: ty.clone() },
+        other => other.clone(),
+    }
+}
+
+/// `valid:` -> constraints.
+fn parse_valid(v: &Value, what: &str) -> Result<Vec<Valid>> {
+    let it = || Box::new(Expr::Name("_".into()));
+    let cmp = |op: kaitai_expr::BinOp, v: &Value| -> Result<Valid> {
+        let r = parse_expr(&value_expr(v, what)?, what)?;
+        Ok(Valid::Expr(Expr::Binary { op, l: it(), r: Box::new(r) }))
+    };
+    use kaitai_expr::BinOp;
+    let Value::Mapping(m) = v else { return Ok(vec![cmp(BinOp::Eq, v)?]) };
+    let mut out = Vec::new();
+    for (k, v) in m {
+        match k.as_str() {
+            Some("eq") => out.push(cmp(BinOp::Eq, v)?),
+            Some("min") => out.push(cmp(BinOp::Ge, v)?),
+            Some("max") => out.push(cmp(BinOp::Le, v)?),
+            Some("expr") => out.push(Valid::Expr(parse_expr(&value_expr(v, what)?, what)?)),
+            Some("in-enum") if v.as_bool() == Some(true) => out.push(Valid::InEnum),
+            Some("any-of") => {
+                let Value::Sequence(items) = v else { bail!("{what}: `valid/any-of` must be a list") };
+                let mut alts = items.iter().map(|i| match cmp(BinOp::Eq, i)? {
+                    Valid::Expr(e) => Ok(e),
+                    Valid::InEnum => unreachable!(),
+                });
+                let Some(first) = alts.next() else { bail!("{what}: empty `valid/any-of`") };
+                let any = alts.try_fold(first?, |acc, e| -> Result<Expr> {
+                    Ok(Expr::Binary { op: BinOp::Or, l: Box::new(acc), r: Box::new(e?) })
+                })?;
+                out.push(Valid::Expr(any));
+            }
+            _ => bail!("{what}: unsupported `valid` key {k:?}"),
+        }
+    }
+    Ok(out)
+}
+
 #[derive(Debug, Clone)]
 enum Repeat {
     None,
@@ -295,6 +368,11 @@ struct Field {
     ks_id: String,
     /// A type parameter (`params:`): passed to `read` instead of being read.
     param: bool,
+    /// `process:`: the field stores the processed bytes (`Vec<u8>`); for a
+    /// user type, a method of the same name parses them on demand.
+    process: Option<Process>,
+    /// `valid:`, checked on each element right after it is read.
+    valid: Vec<Valid>,
     doc: Option<String>,
     elem: ElemTy,
     repeat: Repeat,
@@ -350,6 +428,13 @@ struct Compiler<'s> {
     ctx_params: RefCell<Vec<Vec<CtxParam>>>,
     /// Types that store each type inline (for `_parent`).
     parents: Vec<Vec<usize>>,
+    /// Set when an expression goes through a temporary struct or array (a
+    /// lazily parsed instance, a processed type): a reference to it cannot
+    /// be returned by a `value` instance method.
+    temp_struct: Cell<bool>,
+    /// Set when an expression reads a temporary byte buffer (a processed
+    /// instance): a slice of it cannot be returned either.
+    temp_bytes: Cell<bool>,
     used_names: HashSet<String>,
     warnings: Vec<String>,
 }
@@ -519,6 +604,8 @@ impl<'s> Compiler<'s> {
             io_needed: RefCell::new(HashSet::new()),
             ctx_params: RefCell::new(Vec::new()),
             parents: Vec::new(),
+            temp_struct: Cell::new(false),
+            temp_bytes: Cell::new(false),
             used_names: HashSet::new(),
             warnings: Vec::new(),
         };
@@ -766,8 +853,12 @@ impl<'s> Compiler<'s> {
                 }
                 instances.push(self.resolve_instance(tid, name, attr, &what)?);
             }
+            // Instances and processed user types are evaluated by methods,
+            // which need the type's streams.
+            let processed_user =
+                fields.iter().any(|f| f.process.is_some() && matches!(f.elem, ElemTy::User { .. }));
             self.types[tid].fields = fields;
-            self.types[tid].stores_io = !instances.is_empty();
+            self.types[tid].stores_io = !instances.is_empty() || processed_user;
             self.types[tid].instances = instances;
         }
         Ok(())
@@ -804,7 +895,16 @@ impl<'s> Compiler<'s> {
             let eid = self.resolve_enum(tid, &segs, &what)?;
             elem = ElemTy::Enum { src: Box::new(elem), id: eid };
         }
-        Ok(Field { ks_id: id, param: true, doc: attr.doc.clone(), elem, repeat: Repeat::None, cond: None })
+        Ok(Field {
+            ks_id: id,
+            param: true,
+            process: None,
+            valid: Vec::new(),
+            doc: attr.doc.clone(),
+            elem,
+            repeat: Repeat::None,
+            cond: None,
+        })
     }
 
     fn resolve_instance(&mut self, tid: usize, name: &str, attr: &Attr, what: &str) -> Result<Instance> {
@@ -840,11 +940,7 @@ impl<'s> Compiler<'s> {
         }
         for k in attr.extra.keys() {
             match k.as_str() {
-                "valid" => self.warnings.push(format!("{what}: `valid` is not checked yet")),
                 k if k.starts_with('-') || k == "doc-ref" => {}
-                "process" => {
-                    bail!("{what}: `{k}` is not supported yet")
-                }
                 _ => bail!("{what}: unknown or unsupported key `{k}`"),
             }
         }
@@ -881,7 +977,50 @@ impl<'s> Compiler<'s> {
             self.reserve_name(&name, &what)?;
             self.switches[sid].rust_name = name;
         }
-        Ok(Field { ks_id, param: false, doc: attr.doc.clone(), elem, repeat, cond })
+        let process = match attr.process.as_deref() {
+            None => None,
+            Some(p) => {
+                if !matches!(elem, ElemTy::Bytes(_) | ElemTy::User { size: Some(_), .. }) {
+                    bail!("{what}: `process` only applies to sized byte arrays and user types");
+                }
+                if !matches!(repeat, Repeat::None) {
+                    bail!("{what}: `process` with `repeat` is not supported yet");
+                }
+                let arg = |name: &str| -> Result<Option<Expr>> {
+                    match p.strip_prefix(name).and_then(|r| r.strip_prefix('(')).and_then(|r| r.strip_suffix(')')) {
+                        Some(inner) => kaitai_expr::parse(inner)
+                            .map(Some)
+                            .map_err(|e| Error(format!("{what}: `process: {p}`: {e}"))),
+                        None => Ok(None),
+                    }
+                };
+                Some(if p == "zlib" {
+                    Process::Zlib
+                } else if let Some(k) = arg("xor")? {
+                    Process::Xor(k)
+                } else if let Some(n) = arg("rol")? {
+                    Process::Rol { amount: n, right: false }
+                } else if let Some(n) = arg("ror")? {
+                    Process::Rol { amount: n, right: true }
+                } else {
+                    bail!("{what}: `process: {p}` is not supported (zlib, xor, rol and ror are)")
+                })
+            }
+        };
+        let valid: Vec<Valid> = match &attr.valid {
+            Some(v) => parse_valid(v, &what)?
+                .into_iter()
+                .map(|c| match c {
+                    Valid::Expr(e) => Valid::Expr(rename(&e, &ks_id, "_")),
+                    other => other,
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        if valid.iter().any(|v| matches!(v, Valid::InEnum)) && !matches!(elem, ElemTy::Enum { .. }) {
+            bail!("{what}: `valid/in-enum` needs an `enum`");
+        }
+        Ok(Field { ks_id, param: false, process, valid, doc: attr.doc.clone(), elem, repeat, cond })
     }
 
     fn resolve_switch(
@@ -1078,7 +1217,7 @@ impl<'s> Compiler<'s> {
             self.types[node]
                 .fields
                 .iter()
-                .filter(|f| matches!(f.repeat, Repeat::None))
+                .filter(|f| matches!(f.repeat, Repeat::None) && f.process.is_none())
                 .filter_map(|f| target(&f.elem))
                 .collect()
         } else {
@@ -1112,7 +1251,7 @@ impl<'s> Compiler<'s> {
         let mut to_box = Vec::new();
         for t in 0..n {
             for (i, f) in self.types[t].fields.iter().enumerate() {
-                if matches!(f.repeat, Repeat::None) && closes_cycle(self, t, &f.elem) {
+                if matches!(f.repeat, Repeat::None) && f.process.is_none() && closes_cycle(self, t, &f.elem) {
                     to_box.push((t, Some(i), 0));
                 }
             }
@@ -1194,7 +1333,9 @@ impl<'s> Compiler<'s> {
                 let ti = &self.types[t];
                 let ctx_needs_lt = self.ctx_params.borrow()[t].iter().any(|p| self.elem_needs_lt(&p.field.elem));
                 if !ti.needs_lt
-                    && (ti.has_io() || ctx_needs_lt || ti.fields.iter().any(|f| self.elem_needs_lt(&f.elem)))
+                    && (ti.has_io()
+                        || ctx_needs_lt
+                        || ti.fields.iter().any(|f| f.process.is_none() && self.elem_needs_lt(&f.elem)))
                 {
                     self.types[t].needs_lt = true;
                     changed = true;

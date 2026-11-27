@@ -5,7 +5,7 @@ use quote::quote;
 
 use crate::names::{self, ident};
 use crate::{
-    bail, BytesSource, BytesSpec, Compiler, ElemTy, Enc, Endian, EnumInfo, Field, TypeEndian, InstKind, Repeat, Result, SwitchFallback,
+    bail, BytesSource, BytesSpec, Compiler, ElemTy, Enc, Endian, EnumInfo, Field, Process, TypeEndian, Valid, InstKind, Repeat, Result, SwitchFallback,
     UserSize,
 };
 use kaitai_expr::{Expr, UnOp};
@@ -146,6 +146,7 @@ impl Compiler<'_> {
         quote! {
             #[doc = #doc]
             #[derive(Debug, Clone, PartialEq)]
+            #[allow(clippy::all)]
             pub enum #name #lt {
                 #(#vars)*
                 #extra
@@ -186,7 +187,7 @@ impl Compiler<'_> {
     }
 
     pub(crate) fn field_rust_ty(&self, f: &Field) -> TokenStream {
-        let mut t = self.elem_rust_ty(&f.elem);
+        let mut t = if f.process.is_some() { quote!(::std::vec::Vec<u8>) } else { self.elem_rust_ty(&f.elem) };
         if !matches!(f.repeat, Repeat::None) {
             t = quote!(::std::vec::Vec<#t>);
         }
@@ -248,6 +249,11 @@ impl Compiler<'_> {
         let mut methods = Vec::new();
         for inst in &ti.instances {
             methods.push(self.emit_instance_method(tid, inst)?);
+        }
+        for f in fields.iter().filter(|f| f.process.is_some()) {
+            if let ElemTy::User { id, args, .. } = &f.elem {
+                methods.push(self.emit_processed_method(tid, f, *id, args)?);
+            }
         }
         // Computed endianness: evaluated on entry, or received from the caller.
         let mut prelude = quote!();
@@ -311,6 +317,7 @@ impl Compiler<'_> {
         Ok(quote! {
             #doc
             #[derive(Debug, Clone, PartialEq)]
+            #[allow(clippy::all)]
             pub struct #name #lt {
                 #(#decls)*
             }
@@ -349,7 +356,16 @@ impl Compiler<'_> {
         let is_le = if self.types[tid].endian.is_dynamic() { quote!(let _is_le = self._is_le;) } else { quote!() };
         Ok(match &inst.kind {
             InstKind::Value { expr, enum_id, cond } => {
+                self.temp_struct.set(false);
+                self.temp_bytes.set(false);
                 let (val, ety) = self.expr(expr, &cx)?;
+                let struct_ref = matches!(ety, ETy::User(_) | ETy::Array(_) | ETy::Opaque(_));
+                if (struct_ref && self.temp_struct.get()) || (matches!(ety, ETy::Bytes) && self.temp_bytes.get()) {
+                    bail!(
+                        "{what}: returning a {} borrowed from a lazily parsed instance is not supported yet",
+                        ety.name()
+                    );
+                }
                 let (ret, val) = match enum_id {
                     Some(eid) => {
                         if !matches!(ety, ETy::Int) {
@@ -396,6 +412,46 @@ impl Compiler<'_> {
         })
     }
 
+    /// `fn x(&self)` parsing a processed user type from its stored bytes.
+    fn emit_processed_method(&self, tid: usize, f: &Field, id: usize, args: &[Expr]) -> Result<TokenStream> {
+        let what = format!("{}: `{}`", self.label(tid), f.ks_id);
+        let cx = Cx::for_self(tid, &self.types[tid].fields, &what, 0);
+        let fid = names::field(&f.ks_id);
+        let method = names::method(&f.ks_id);
+        let n = ident(&self.types[id].rust_name);
+        let ty = if self.types[id].needs_lt { quote!(#n<'_>) } else { quote!(#n) };
+        let args = self.emit_args(id, args, &cx)?;
+        let parse = |bytes: TokenStream| {
+            quote!({
+                let mut _sub = ::kaitai_rt::Reader::new(#bytes);
+                #n::_read(&mut _sub, _root_io #(, #args)*)?
+            })
+        };
+        let (ret, body) = if f.cond.is_some() {
+            let p = parse(quote!(_b));
+            (
+                quote!(::core::option::Option<#ty>),
+                quote!(match &self.#fid {
+                    ::core::option::Option::Some(_b) => ::core::option::Option::Some(#p),
+                    ::core::option::Option::None => ::core::option::Option::None,
+                }),
+            )
+        } else {
+            (ty, parse(quote!(&self.#fid)))
+        };
+        let is_le = if self.types[tid].endian.is_dynamic() { quote!(let _is_le = self._is_le;) } else { quote!() };
+        let doc = format!(" Parses `{}` from its processed bytes.", f.ks_id);
+        Ok(quote! {
+            #[doc = #doc]
+            pub fn #method(&self) -> ::kaitai_rt::Result<#ret> {
+                let io = &self._io;
+                let _root_io = &self._root_io;
+                #is_le
+                Ok(#body)
+            }
+        })
+    }
+
     /// Reads a lazy instance from a copy of its stream (the current `io`, or
     /// the `io:` expression), at `pos:` if given.
     pub(crate) fn emit_positioned(
@@ -433,13 +489,74 @@ impl Compiler<'_> {
 
     fn emit_field_read(&self, f: &Field, cx: &Cx) -> Result<TokenStream> {
         let local = names::local(&f.ks_id);
-        let value = self.emit_field_value(f, cx)?;
-        Ok(quote!(let #local = #value;))
+        let value = self.emit_field_value_unchecked(f, cx)?;
+        if f.valid.is_empty() {
+            return Ok(quote!(let #local = #value;));
+        }
+        // `valid:` runs once the field is assigned: its expression may use
+        // the field itself (or instances depending on it).
+        let idx = cx.all.iter().position(|x| x.ks_id == f.ks_id).expect("field of its own type");
+        let vcx = Cx { prior: &cx.all[..=idx], ..*cx };
+        let checks = self.emit_valid(f, quote!(&#local), &vcx)?;
+        Ok(quote! {
+            let #local = #value;
+            #checks
+        })
     }
 
+    /// Checks of `f.valid` on the value referenced by `value`.
+    fn emit_valid(&self, f: &Field, value: TokenStream, cx: &Cx) -> Result<TokenStream> {
+        let vcx = Cx { underscore: Some(&f.elem), in_repeat: false, ..*cx };
+        let id = &f.ks_id;
+        let mut checks = Vec::new();
+        for v in &f.valid {
+            let ok = match v {
+                Valid::Expr(e) => self.bool_expr(e, &vcx)?,
+                Valid::InEnum => {
+                    let ElemTy::Enum { id, .. } = &f.elem else { unreachable!("checked at resolution") };
+                    let n = ident(&self.enums[*id].rust_name);
+                    quote!(!::core::matches!(*_it, #n::Unknown(_)))
+                }
+            };
+            checks.push(quote! {
+                if !(#ok) {
+                    return Err(::kaitai_rt::Error::ValidationFailed { field: #id });
+                }
+            });
+        }
+        // `_` is each element (a reference named `_it`).
+        Ok(match (&f.cond, &f.repeat) {
+            (None, Repeat::None) => quote!({ let _it = #value; #(#checks)* }),
+            (None, _) => quote!(for _it in #value { #(#checks)* }),
+            (Some(_), Repeat::None) => quote!(if let ::core::option::Option::Some(_it) = #value { #(#checks)* }),
+            (Some(_), _) => quote! {
+                if let ::core::option::Option::Some(_all) = #value {
+                    for _it in _all { #(#checks)* }
+                }
+            },
+        })
+    }
+
+    /// The value of a field, `valid:` included (used for instances).
     pub(crate) fn emit_field_value(&self, f: &Field, cx: &Cx) -> Result<TokenStream> {
+        let value = self.emit_field_value_unchecked(f, cx)?;
+        if f.valid.is_empty() {
+            return Ok(value);
+        }
+        let checks = self.emit_valid(f, quote!(&_val), cx)?;
+        Ok(quote!({
+            let _val = #value;
+            #checks
+            _val
+        }))
+    }
+
+    fn emit_field_value_unchecked(&self, f: &Field, cx: &Cx) -> Result<TokenStream> {
         let elem_cx = Cx { in_repeat: !matches!(f.repeat, Repeat::None), ..*cx };
-        let elem = self.emit_elem(&f.elem, &elem_cx)?;
+        let elem = match &f.process {
+            Some(p) => self.emit_processed(f, p, &elem_cx)?,
+            None => self.emit_elem(&f.elem, &elem_cx)?,
+        };
         let value = match &f.repeat {
             Repeat::None => elem,
             Repeat::Expr(e) => {
@@ -466,9 +583,12 @@ impl Compiler<'_> {
                 quote!({
                     let mut _v = ::std::vec::Vec::new();
                     loop {
-                        let _it = #elem;
-                        let _stop = #stop;
-                        _v.push(_it);
+                        let _elem = #elem;
+                        let _stop = {
+                            let _it = &_elem;
+                            #stop
+                        };
+                        _v.push(_elem);
                         if _stop {
                             break;
                         }
@@ -600,9 +720,35 @@ impl Compiler<'_> {
         })
     }
 
+    /// Raw bytes of a processed field, then the processing itself.
+    fn emit_processed(&self, f: &Field, p: &Process, cx: &Cx) -> Result<TokenStream> {
+        let raw = match &f.elem {
+            ElemTy::Bytes(b) => self.emit_bytes(b, cx)?,
+            ElemTy::User { size: Some(UserSize::Size(s)), .. } => {
+                let s = self.int_expr(s, cx)?;
+                quote!(io.read_bytes(::kaitai_rt::to_usize(#s)?)?)
+            }
+            ElemTy::User { size: Some(UserSize::Eos), .. } => quote!(io.read_bytes_full()),
+            _ => bail!("{}: `process` needs a sized field", cx.what),
+        };
+        Ok(match p {
+            Process::Zlib => quote!(::kaitai_rt::process_zlib(#raw)?),
+            Process::Xor(k) => match self.expr(k, cx)? {
+                (k, ETy::Int) => quote!(::kaitai_rt::process_xor_one(#raw, (#k) as u8)),
+                (k, ETy::Bytes) => quote!(::kaitai_rt::process_xor_many(#raw, #k)),
+                (_, ty) => bail!("{}: xor key must be an integer or bytes, found {}", cx.what, ty.name()),
+            },
+            Process::Rol { amount, right } => {
+                let n = self.int_expr(amount, cx)?;
+                let n = if *right { quote!((#n).wrapping_neg()) } else { n };
+                quote!(::kaitai_rt::process_rotate_left(#raw, #n))
+            }
+        })
+    }
+
     /// Arguments passed to the `read` of type `id`, converted to the declared
     /// parameter types.
-    fn emit_args(&self, id: usize, args: &[Expr], cx: &Cx) -> Result<Vec<TokenStream>> {
+    pub(crate) fn emit_args(&self, id: usize, args: &[Expr], cx: &Cx) -> Result<Vec<TokenStream>> {
         let what = cx.what;
         let explicit: Vec<&Field> = self.types[id].fields.iter().filter(|f| f.param).collect();
         if explicit.len() != args.len() {
@@ -703,6 +849,7 @@ fn emit_enum(e: &EnumInfo) -> TokenStream {
     quote! {
         #[doc = #doc]
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[allow(clippy::all)]
         pub enum #name {
             #(#docs #vars,)*
             /// Value missing from the definition.

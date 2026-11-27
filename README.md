@@ -99,32 +99,37 @@ Supported:
   after the explicit parameters)
 - `io:` on instances (`_root._io`, `_io`, `field._io`), instances without `pos`
 - recursive types (fields closing a containment cycle are boxed)
+- `process: zlib | xor(key) | rol(n) | ror(n)`: the field stores the processed
+  bytes as `Vec<u8>`; for a user type, a method of the same name parses them on
+  demand (`chunk.text` is the decompressed data, `chunk.text()` the parsed
+  struct borrowing it). zlib uses `miniz_oxide` behind the default `zlib`
+  feature of `kaitai-rt`
+- `valid` (`eq`, `min`, `max`, `any-of`, `expr`, `in-enum`), checked right
+  after the field is read, on each element of repeated fields
 - expressions: arithmetic, bitwise, comparisons, `and`/`or`/`not`, ternary,
   `a.b`, `a[i]`, `.size`, `.length`, `.first`, `.last`, `.to_i`, `.to_s`,
   `enum::value`, `_io.pos`/`.size`/`.eof`, literal byte arrays
 
-Unsupported features produce an **explicit compile error** (never a silently
-wrong parser), except `valid`, which is ignored with a warning.
+Unsupported features produce an **explicit compile error**, never a silently
+wrong parser.
 
 ### Official gallery coverage
 
-126 of the 192 formats of
+134 of the 192 formats of
 [kaitai_struct_formats](https://github.com/kaitai-io/kaitai_struct_formats)
 compile. The generated code for all of them type-checks; the only rustc
 diagnostic is a legitimate infinite-recursion warning caused by a bug in
-`lvm2.ksy` itself. `gif`, `tcp_segment` and `udp_datagram` are tested on real
-data.
+`lvm2.ksy` itself. `png`, `gif`, `tcp_segment` and `udp_datagram` are tested on
+real data.
 
 ## Roadmap
 
 In priority order (by number of gallery formats unblocked):
 
-1. `process` (xor, rol, zlib)
-2. integer `.to_s`, string methods (`substring`...)
-3. arrays and structs through `_parent` / `_root` (e.g.
+1. integer `.to_s` and other methods returning owned strings
+2. arrays and structs through `_parent` / `_root` (e.g.
    `_root.constant_pool[idx]` in instances): probably by passing the context
    explicitly to instance methods (`entry.name(&root)`), keeping the
    no-back-pointer design
-4. `valid`
-5. Conformance suite based on [`kaitai_struct_tests`](https://github.com/kaitai-io/kaitai_struct_tests)
-6. Benchmarks against the official Rust runtime
+3. Conformance suite based on [`kaitai_struct_tests`](https://github.com/kaitai-io/kaitai_struct_tests)
+4. Benchmarks against the official Rust runtime

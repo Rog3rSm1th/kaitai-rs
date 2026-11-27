@@ -37,6 +37,10 @@ pub mod sizes {
     kaitai_rt::include_ksy!("sizes");
 }
 
+pub mod valids {
+    kaitai_rt::include_ksy!("valids");
+}
+
 pub mod exprs {
     kaitai_rt::include_ksy!("exprs");
 }
@@ -52,4 +56,8 @@ pub mod udp_datagram {
 
 pub mod gif {
     kaitai_rt::include_ksy!("gif");
+}
+
+pub mod png {
+    kaitai_rt::include_ksy!("png");
 }

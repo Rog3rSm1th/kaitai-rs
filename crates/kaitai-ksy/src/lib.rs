@@ -66,6 +66,8 @@ pub struct Attr {
     pub if_: Option<Expr>,
     #[serde(rename = "enum")]
     pub enum_: Option<String>,
+    pub process: Option<String>,
+    pub valid: Option<Value>,
     /// Instances only: position to read at.
     pub pos: Option<Expr>,
     /// Instances only: stream to read from.

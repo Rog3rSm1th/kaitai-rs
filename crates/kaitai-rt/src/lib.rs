@@ -37,6 +37,10 @@ pub enum Error {
     CastFailed(&'static str),
     /// Invalid UTF-16 text (odd length or unpaired surrogate).
     InvalidUtf16,
+    /// `process: zlib` failed (or the `zlib` feature is disabled).
+    Decompression,
+    /// A `valid:` constraint does not hold.
+    ValidationFailed { field: &'static str },
 }
 
 impl fmt::Display for Error {
@@ -65,6 +69,8 @@ impl fmt::Display for Error {
             Error::UndecidedEndianness => write!(f, "endianness could not be decided"),
             Error::CastFailed(ty) => write!(f, "value is not of type `{ty}`"),
             Error::InvalidUtf16 => write!(f, "invalid UTF-16 string"),
+            Error::Decompression => write!(f, "zlib decompression failed"),
+            Error::ValidationFailed { field } => write!(f, "validation failed for `{field}`"),
             Error::SeekOutOfBounds { pos, size } => {
                 write!(f, "position {pos} is outside the stream (size {size})")
             }
@@ -382,6 +388,38 @@ const CP437_80_FF: &str = "\u{c7}\u{fc}\u{e9}\u{e2}\u{e4}\u{e0}\u{e5}\u{e7}\u{ea
 \u{3b1}\u{df}\u{393}\u{3c0}\u{3a3}\u{3c3}\u{b5}\u{3c4}\u{3a6}\u{398}\u{3a9}\u{3b4}\u{221e}\u{3c6}\u{3b5}\u{2229}\
 \u{2261}\u{b1}\u{2265}\u{2264}\u{2320}\u{2321}\u{f7}\u{2248}\u{b0}\u{2219}\u{b7}\u{221a}\u{207f}\u{b2}\u{25a0}\u{a0}";
 
+/// `process: zlib`.
+pub fn process_zlib(b: &[u8]) -> Result<Vec<u8>> {
+    #[cfg(feature = "zlib")]
+    {
+        miniz_oxide::inflate::decompress_to_vec_zlib(b).map_err(|_| Error::Decompression)
+    }
+    #[cfg(not(feature = "zlib"))]
+    {
+        let _ = b;
+        Err(Error::Decompression)
+    }
+}
+
+/// `process: xor(key)` with a single-byte key.
+pub fn process_xor_one(b: &[u8], key: u8) -> Vec<u8> {
+    b.iter().map(|x| x ^ key).collect()
+}
+
+/// `process: xor(key)` with a multi-byte key, repeated over the data.
+pub fn process_xor_many(b: &[u8], key: &[u8]) -> Vec<u8> {
+    if key.is_empty() {
+        return b.to_vec();
+    }
+    b.iter().zip(key.iter().cycle()).map(|(x, k)| x ^ k).collect()
+}
+
+/// `process: rol(n)` (and `ror(n)` as `rol(-n)`): rotates each byte.
+pub fn process_rotate_left(b: &[u8], amount: i64) -> Vec<u8> {
+    let n = amount.rem_euclid(8) as u32;
+    b.iter().map(|x| x.rotate_left(n)).collect()
+}
+
 /// Strips trailing `pad` bytes.
 #[inline]
 pub fn bytes_strip_right(b: &[u8], pad: u8) -> &[u8] {
@@ -423,6 +461,20 @@ pub fn first<T>(s: &[T]) -> Result<&T> {
 #[inline]
 pub fn last<T>(s: &[T]) -> Result<&T> {
     index(s, s.len() as i64 - 1)
+}
+
+/// `s.substring(from, to)` in an expression: character indices, `to`
+/// exclusive, clamped to the string like the official runtimes.
+pub fn substring(s: &str, from: i64, to: i64) -> Result<&str> {
+    let byte_at = |i: i64| -> usize {
+        let i = i.max(0) as usize;
+        s.char_indices().nth(i).map_or(s.len(), |(b, _)| b)
+    };
+    let (a, b) = (byte_at(from), byte_at(to));
+    if a > b {
+        return Err(Error::IndexOutOfBounds { index: from, len: s.chars().count() });
+    }
+    Ok(&s[a..b])
 }
 
 /// `s.to_i(radix)` in an expression.
@@ -558,6 +610,25 @@ mod tests {
         assert_eq!(CP437_80_FF.chars().count(), 128);
         assert_eq!(WINDOWS_1251_80_FF.chars().count(), 128);
         assert_eq!(WINDOWS_1252_80_9F.chars().count(), 32);
+    }
+
+    #[test]
+    fn substrings() {
+        assert_eq!(substring("h\u{e9}llo", 1, 3).unwrap(), "\u{e9}l");
+        assert_eq!(substring("abc", 1, 10).unwrap(), "bc");
+        assert!(substring("abc", 2, 1).is_err());
+    }
+
+    #[test]
+    fn processing() {
+        assert_eq!(process_xor_one(&[0x0f, 0xf0], 0xff), vec![0xf0, 0x0f]);
+        assert_eq!(process_xor_many(&[1, 2, 3], &[1, 2]), vec![0, 0, 2]);
+        assert_eq!(process_rotate_left(&[0b1000_0001], 1), vec![0b0000_0011]);
+        assert_eq!(process_rotate_left(&[0b1000_0001], -1), vec![0b1100_0000]);
+        // zlib stream of "hello".
+        let z = [0x78, 0x9c, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00, 0x06, 0x2c, 0x02, 0x15];
+        assert_eq!(process_zlib(&z).unwrap(), b"hello");
+        assert_eq!(process_zlib(b"nope"), Err(Error::Decompression));
     }
 
     #[test]

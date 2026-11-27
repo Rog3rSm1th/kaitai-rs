@@ -96,6 +96,14 @@ impl ETy {
 
 type Typed = (TokenStream, ETy);
 
+/// Where a processed user field lives.
+enum PlaceOf {
+    /// A local `Vec<u8>` of the type being parsed.
+    Local,
+    /// A struct value with a parsing method (`self`, `(&f_hdr)`...).
+    Recv(TokenStream),
+}
+
 fn to_f64(t: TokenStream, ty: &ETy) -> TokenStream {
     match ty {
         ETy::Int => quote!((#t as f64)),
@@ -134,7 +142,7 @@ impl Compiler<'_> {
             ETy::Float => quote!(f64),
             ETy::Bool => quote!(bool),
             ETy::Str => quote!(&str),
-            ETy::Bytes => quote!(&'a [u8]),
+            ETy::Bytes => quote!(&[u8]),
             ETy::User(id) => {
                 let n = ident(&self.types[*id].rust_name);
                 if self.types[*id].needs_lt {
@@ -190,6 +198,7 @@ impl Compiler<'_> {
             (InstKind::Parse { field, pos, io }, None) => {
                 let icx = Cx { underscore: None, in_repeat: false, depth: cx.depth + 1, ..*cx };
                 let block = self.emit_positioned(field, pos.as_ref(), io.as_ref(), &icx)?;
+                self.mark_temp(field);
                 self.place_value(quote!((#block)), field)
             }
             (InstKind::Value { expr, enum_id, cond }, Some(r)) => {
@@ -208,7 +217,10 @@ impl Compiler<'_> {
                     Ok((call, ety))
                 }
             }
-            (InstKind::Parse { field, .. }, Some(r)) => self.place_value(quote!(((#r).#name()?)), field),
+            (InstKind::Parse { field, .. }, Some(r)) => {
+                self.mark_temp(field);
+                self.place_value(quote!(((#r).#name()?)), field)
+            }
         }
     }
 
@@ -278,7 +290,17 @@ impl Compiler<'_> {
                     ks_id = format!("{base_name}_{n}");
                     n += 1;
                 }
-                let field = Field { ks_id, param: true, doc: None, elem, repeat: Repeat::None, cond: None };
+                let field =
+                    Field {
+                        ks_id,
+                        param: true,
+                        process: None,
+                        valid: Vec::new(),
+                        doc: None,
+                        elem,
+                        repeat: Repeat::None,
+                        cond: None,
+                    };
                 self.ctx_params.borrow_mut()[cx.tid].push(CtxParam { key: key.clone(), root, rest: rest_expr, field: field.clone() });
                 field
             }
@@ -318,6 +340,11 @@ impl Compiler<'_> {
         if !matches!(f.repeat, Repeat::None) {
             return Ok((r, ETy::Array(Box::new(f.elem.clone()))));
         }
+        if f.process.is_some() {
+            // The processed bytes; a processed user type is only reachable
+            // through its parsing method.
+            return Ok((quote!((&(#r)[..])), ETy::Bytes));
+        }
         Ok(self.ref_value(r, &f.elem))
     }
 
@@ -338,8 +365,76 @@ impl Compiler<'_> {
         }
     }
 
+    /// Records what kind of temporary a lazily parsed instance produces.
+    fn mark_temp(&self, f: &Field) {
+        if f.process.is_some() {
+            self.temp_bytes.set(true);
+        }
+        if !matches!(f.repeat, Repeat::None) || matches!(f.elem, ElemTy::User { .. } | ElemTy::Switch(_)) {
+            self.temp_struct.set(true);
+        }
+    }
+
+    /// A processed user type, parsed from its stored bytes: inline while
+    /// parsing (`f_x` is a local `Vec<u8>`), through its method otherwise.
+    fn processed_user(&self, f: &Field, owner: usize, place: PlaceOf, cx: &Cx) -> Result<Typed> {
+        let ElemTy::User { id, args, .. } = &f.elem else { unreachable!("processed user field") };
+        let method = names::method(&f.ks_id);
+        let id_str = &f.ks_id;
+        // The parsed struct is a temporary; its strings and byte arrays
+        // borrow the processed buffer, which lives in the owner.
+        self.temp_struct.set(true);
+        let missing = quote!(::kaitai_rt::Error::MissingField(#id_str));
+        let value = match place {
+            PlaceOf::Recv(r) => {
+                if f.cond.is_some() {
+                    quote!((#r).#method()?.ok_or(#missing)?)
+                } else {
+                    quote!((#r).#method()?)
+                }
+            }
+            PlaceOf::Local => {
+                let l = names::local(&f.ks_id);
+                let bytes = if f.cond.is_some() { quote!(#l.as_ref().ok_or(#missing)?) } else { quote!(&#l) };
+                let n = ident(&self.types[*id].rust_name);
+                let ocx = Cx { tid: owner, ..*cx };
+                let args = self.emit_args(*id, args, &ocx)?;
+                quote!({
+                    let mut _sub = ::kaitai_rt::Reader::new(#bytes);
+                    #n::_read(&mut _sub, _root_io #(, #args)*)?
+                })
+            }
+        };
+        Ok((quote!((&#value)), ETy::User(*id)))
+    }
+
     pub(crate) fn expr(&self, e: &Expr, cx: &Cx) -> Result<Typed> {
         let what = cx.what;
+        // `(c ? a : b).x` -> `c ? a.x : b.x`: keeps temporaries out of `if`
+        // branches whose value is borrowed (their drop point differs between
+        // Rust editions).
+        let distribute = |t: &Expr, rebuild: &dyn Fn(Expr) -> Expr| -> Option<Expr> {
+            match t {
+                Expr::Ternary { cond, then, else_ } => Some(Expr::Ternary {
+                    cond: cond.clone(),
+                    then: Box::new(rebuild((**then).clone())),
+                    else_: Box::new(rebuild((**else_).clone())),
+                }),
+                _ => None,
+            }
+        };
+        let distributed = match e {
+            Expr::Attr { e: t, name } => distribute(t, &|x| Expr::Attr { e: Box::new(x), name: name.clone() }),
+            Expr::Index { e: t, idx } => distribute(t, &|x| Expr::Index { e: Box::new(x), idx: idx.clone() }),
+            Expr::Cast { e: t, ty } => distribute(t, &|x| Expr::Cast { e: Box::new(x), ty: ty.clone() }),
+            Expr::Call { e: t, name, args } => {
+                distribute(t, &|x| Expr::Call { e: Box::new(x), name: name.clone(), args: args.clone() })
+            }
+            _ => None,
+        };
+        if let Some(d) = distributed {
+            return self.expr(&d, cx);
+        }
         Ok(match e {
             Expr::Int(v) => {
                 if let Ok(v) = i64::try_from(*v) {
@@ -426,6 +521,10 @@ impl Compiler<'_> {
                     (ETy::Str, "to_i", [radix]) => {
                         let r = self.int_expr(radix, cx)?;
                         (quote!(::kaitai_rt::str_to_i(#b, (#r) as u32)?), ETy::Int)
+                    }
+                    (ETy::Str, "substring", [from, to]) => {
+                        let (from, to) = (self.int_expr(from, cx)?, self.int_expr(to, cx)?);
+                        (quote!(::kaitai_rt::substring(#b, #from, #to)?), ETy::Str)
                     }
                     (ETy::Bytes, "to_s", [Expr::Str(enc)]) => match check_encoding(enc, what)? {
                         Enc::Utf8 => (quote!(::kaitai_rt::bytes_to_str(#b)?), ETy::Str),
@@ -611,9 +710,10 @@ impl Compiler<'_> {
         let what = cx.what;
         Ok(match n {
             "_io" => (quote!(io), ETy::Io),
+            // `_it` is always a reference to the current element.
             "_" => match cx.underscore {
-                Some(el) => self.ref_value(quote!((&_it)), el),
-                None => bail!("{what}: `_` can only be used in `repeat-until`"),
+                Some(el) => self.ref_value(quote!(_it), el),
+                None => bail!("{what}: `_` can only be used in `repeat-until` and `valid`"),
             },
             "_index" if cx.in_repeat => (quote!((_v.len() as i64)), ETy::Int),
             "_index" => bail!("{what}: `_index` can only be used inside a repeat"),
@@ -621,7 +721,10 @@ impl Compiler<'_> {
             "_parent" => bail!("{what}: `{n}` is not supported yet"),
             _ => {
                 if let Some(f) = cx.prior.iter().find(|f| f.ks_id == n) {
-                    if cx.self_mode {
+                    if f.process.is_some() && matches!(f.elem, ElemTy::User { .. }) {
+                        let place = if cx.self_mode { PlaceOf::Recv(quote!(self)) } else { PlaceOf::Local };
+                        self.processed_user(f, cx.tid, place, cx)?
+                    } else if cx.self_mode {
                         let fid = names::field(n);
                         self.place_value(quote!(self.#fid), f)?
                     } else {
@@ -661,8 +764,12 @@ impl Compiler<'_> {
             }
             (ETy::User(uid), _) => {
                 if let Some(f) = self.types[*uid].fields.iter().find(|f| f.ks_id == name) {
-                    let fid = names::field(name);
-                    self.place_value(quote!((#b).#fid), f)?
+                    if f.process.is_some() && matches!(f.elem, ElemTy::User { .. }) {
+                        self.processed_user(f, *uid, PlaceOf::Recv(b), cx)?
+                    } else {
+                        let fid = names::field(name);
+                        self.place_value(quote!((#b).#fid), f)?
+                    }
                 } else if let Some(inst) = self.types[*uid].instances.iter().find(|i| i.ks_id == name) {
                     self.instance_value(*uid, inst, Some(b), cx)?
                 } else {
@@ -678,6 +785,9 @@ impl Compiler<'_> {
             (ETy::Bytes, "last") => (quote!((*::kaitai_rt::last(#b)? as i64)), ETy::Int),
             (ETy::Str, "length") => (quote!((#b.chars().count() as i64)), ETy::Int),
             (ETy::Str, "to_i") => (quote!(::kaitai_rt::str_to_i(#b, 10)?), ETy::Int),
+            // Integers (enum values included) are already `i64`.
+            (ETy::Int, "to_i") => (b, ETy::Int),
+            (ETy::Bool | ETy::Float, "to_i") => (quote!(((#b) as i64)), ETy::Int),
             _ => bail!("{what}: property `.{name}` is not supported on {}", bty.name()),
         })
     }
