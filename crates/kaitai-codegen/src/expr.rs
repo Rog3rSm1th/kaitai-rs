@@ -10,7 +10,7 @@ use quote::quote;
 use crate::emit::{int_lit, Cx};
 use crate::names::{self, ident};
 use crate::{
-    bail, check_encoding, parse_prim, variant_name, BytesSource, BytesSpec, Compiler, CtxParam, ElemTy, Enc, Field, InstKind, Instance,
+    bail, check_encoding, parse_prim, BytesSource, BytesSpec, Compiler, CtxParam, ElemTy, Enc, Field, InstKind, Instance,
     Prim, Repeat, Result,
 };
 
@@ -44,6 +44,15 @@ fn chain_from(names: &[String]) -> Expr {
     e
 }
 
+/// `e` + `a.b` -> `e.a.b`, for any expression `e`.
+pub(crate) fn prefix_expr(e: &Expr, rest: &Expr) -> Expr {
+    match rest {
+        Expr::Name(n) => Expr::Attr { e: Box::new(e.clone()), name: n.clone() },
+        Expr::Attr { e: inner, name } => Expr::Attr { e: Box::new(prefix_expr(e, inner)), name: name.clone() },
+        other => unreachable!("context chains only contain names: {other:?}"),
+    }
+}
+
 /// `base` + `a.b` -> `base.a.b`.
 pub(crate) fn chain_expr(base: &str, rest: &Expr) -> Expr {
     match rest {
@@ -72,6 +81,10 @@ pub(crate) enum ETy {
     Root,
     /// Reference to a `switch-on` enum (opaque in expressions).
     Opaque(usize),
+    /// A literal array of integers (`[i64; N]` value).
+    IntArray(usize),
+    /// A literal array of floats (`[f64; N]` value).
+    FloatArray(usize),
 }
 
 impl ETy {
@@ -87,6 +100,8 @@ impl ETy {
             ETy::Io => "stream",
             ETy::Root => "_root",
             ETy::Opaque(_) => "switch-on value",
+            ETy::IntArray(_) => "integer array",
+            ETy::FloatArray(_) => "float array",
         }
     }
     fn is_num(&self) -> bool {
@@ -95,6 +110,19 @@ impl ETy {
 }
 
 type Typed = (TokenStream, ETy);
+/// (Rust type, value) of a method result.
+pub(crate) type Typed2 = (TokenStream, TokenStream);
+
+/// How a `value` instance method returns its result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Owned {
+    /// By value or as a borrow of `self` / the input.
+    No,
+    /// The value borrows a temporary: returned as an owned copy.
+    Bytes,
+    Str,
+    Struct,
+}
 
 /// Where a processed user field lives.
 enum PlaceOf {
@@ -164,6 +192,8 @@ impl Compiler<'_> {
                     quote!(&#n)
                 }
             }
+            ETy::IntArray(n) => quote!([i64; #n]),
+            ETy::FloatArray(n) => quote!([f64; #n]),
             ETy::Io | ETy::Root => bail!("{what}: an instance cannot return a {}", ety.name()),
         })
     }
@@ -205,17 +235,31 @@ impl Compiler<'_> {
                 // Value type: generate the expression in the context of `uid`.
                 let label = format!("{}: instance `{}`", self.label(uid), inst.ks_id);
                 let scx = Cx::for_self(uid, &self.types[uid].fields, &label, cx.depth + 1);
-                let (_, ety) = self.expr(expr, &scx)?;
+                let (_, ety, owned) = self.value_result(expr, &scx)?;
                 let id = &inst.ks_id;
                 let call = match cond {
                     Some(_) => quote!((#r).#name()?.ok_or(::kaitai_rt::Error::MissingField(#id))?),
                     None => quote!((#r).#name()?),
                 };
                 if enum_id.is_some() {
-                    Ok((quote!(#call.to_i64()), ETy::Int))
-                } else {
-                    Ok((call, ety))
+                    return Ok((quote!(#call.to_i64()), ETy::Int));
                 }
+                // An owned result is a temporary here: borrow it.
+                Ok(match owned {
+                    Owned::No => (call, ety),
+                    Owned::Bytes => {
+                        self.temp_bytes.set(true);
+                        (quote!((&(#call)[..])), ety)
+                    }
+                    Owned::Str => {
+                        self.temp_bytes.set(true);
+                        (quote!((&*(#call))), ety)
+                    }
+                    Owned::Struct => {
+                        self.temp_struct.set(true);
+                        (quote!((&(#call))), ety)
+                    }
+                })
             }
             (InstKind::Parse { field, .. }, Some(r)) => {
                 self.mark_temp(field);
@@ -296,6 +340,7 @@ impl Compiler<'_> {
                         param: true,
                         process: None,
                         valid: Vec::new(),
+                        parent: None,
                         doc: None,
                         elem,
                         repeat: Repeat::None,
@@ -365,6 +410,84 @@ impl Compiler<'_> {
         }
     }
 
+    /// Evaluates the expression of a `value` instance and tells whether its
+    /// result borrows a temporary (then the method returns an owned copy).
+    /// The temporary flags of the enclosing expression are left untouched.
+    pub(crate) fn value_result(&self, expr: &Expr, cx: &Cx) -> Result<(TokenStream, ETy, Owned)> {
+        let saved = (self.temp_struct.get(), self.temp_bytes.get(), self.temp_self.get());
+        self.temp_struct.set(false);
+        self.temp_bytes.set(false);
+        self.temp_self.set(false);
+        let r = self.expr(expr, cx);
+        let (ts, tb, tself) = (self.temp_struct.get(), self.temp_bytes.get(), self.temp_self.get());
+        self.temp_struct.set(saved.0);
+        self.temp_bytes.set(saved.1);
+        self.temp_self.set(saved.2);
+        let (t, ety) = r?;
+        let struct_ref = matches!(ety, ETy::User(_) | ETy::Array(_) | ETy::Opaque(_));
+        let owned = match &ety {
+            ETy::Bytes if tb => Owned::Bytes,
+            ETy::Str if tb => Owned::Str,
+            _ if struct_ref && tself => bail!(
+                "{}: returning a {} parsed from a processed buffer is not supported yet",
+                cx.what,
+                ety.name()
+            ),
+            _ if struct_ref && ts => Owned::Struct,
+            _ => Owned::No,
+        };
+        Ok((t, ety, owned))
+    }
+
+    /// Return type and value of a `value` instance method. A ternary is
+    /// handled branch by branch, so that each branch makes its own owned
+    /// copy before its temporaries are dropped.
+    pub(crate) fn value_body(&self, expr: &Expr, cx: &Cx, what: &str) -> Result<(Typed2, ETy)> {
+        if let Expr::Ternary { cond, then, else_ } = expr {
+            let (_, tt, to) = self.value_result(then, cx)?;
+            let (_, ft, fo) = self.value_result(else_, cx)?;
+            let owned = if to != Owned::No { to } else { fo };
+            if owned != Owned::No && std::mem::discriminant(&tt) == std::mem::discriminant(&ft) {
+                let c = self.bool_expr(cond, cx)?;
+                let t = self.value_result(then, cx)?.0;
+                let f = self.value_result(else_, cx)?.0;
+                let (ret, t) = self.owned_return(t, &tt, owned, what)?;
+                let (_, f) = self.owned_return(f, &ft, owned, what)?;
+                return Ok(((ret, quote!((if #c { #t } else { #f }))), tt));
+            }
+        }
+        let (val, ety, owned) = self.value_result(expr, cx)?;
+        Ok((self.owned_return(val, &ety, owned, what)?, ety))
+    }
+
+    /// Return type and value of a `value` instance method.
+    pub(crate) fn owned_return(&self, val: TokenStream, ety: &ETy, owned: Owned, what: &str) -> Result<Typed2> {
+        Ok(match owned {
+            Owned::No => (self.ety_rust_ty(ety, what)?, val),
+            Owned::Bytes => (quote!(::std::vec::Vec<u8>), quote!((#val).to_vec())),
+            Owned::Str => (quote!(::std::string::String), quote!((#val).to_string())),
+            Owned::Struct => {
+                let ty = match ety {
+                    ETy::User(id) => {
+                        let n = ident(&self.types[*id].rust_name);
+                        if self.types[*id].needs_lt { quote!(#n<'a>) } else { quote!(#n) }
+                    }
+                    ETy::Array(el) => {
+                        let t = self.elem_rust_ty(el);
+                        quote!(::std::vec::Vec<#t>)
+                    }
+                    ETy::Opaque(sid) => {
+                        let sw = &self.switches[*sid];
+                        let n = ident(&sw.rust_name);
+                        if sw.needs_lt { quote!(#n<'a>) } else { quote!(#n) }
+                    }
+                    _ => unreachable!("only structs are returned as clones"),
+                };
+                (ty, quote!(::core::clone::Clone::clone(#val)))
+            }
+        })
+    }
+
     /// Records what kind of temporary a lazily parsed instance produces.
     fn mark_temp(&self, f: &Field) {
         if f.process.is_some() {
@@ -383,7 +506,7 @@ impl Compiler<'_> {
         let id_str = &f.ks_id;
         // The parsed struct is a temporary; its strings and byte arrays
         // borrow the processed buffer, which lives in the owner.
-        self.temp_struct.set(true);
+        self.temp_self.set(true);
         let missing = quote!(::kaitai_rt::Error::MissingField(#id_str));
         let value = match place {
             PlaceOf::Recv(r) => {
@@ -454,23 +577,41 @@ impl Compiler<'_> {
             Expr::Bool(b) => (quote!(#b), ETy::Bool),
             Expr::Str(s) => (quote!(#s), ETy::Str),
             Expr::Array(items) => {
-                let mut bytes = Vec::new();
-                for it in items {
-                    match it {
-                        Expr::Int(v) if (0..=255).contains(v) => bytes.push(*v as u8),
-                        _ => bail!("{what}: only literal byte arrays are supported"),
+                let bytes: Option<Vec<u8>> = items
+                    .iter()
+                    .map(|it| match it {
+                        Expr::Int(v) if (0..=255).contains(v) => Some(*v as u8),
+                        _ => None,
+                    })
+                    .collect();
+                match bytes {
+                    // Byte values only: a byte array, as in Kaitai.
+                    Some(bytes) if !bytes.is_empty() => (quote!((&[#(#bytes),*][..])), ETy::Bytes),
+                    _ => {
+                        let mut vals = Vec::new();
+                        for it in items {
+                            vals.push(self.expr(it, cx)?);
+                        }
+                        let n = vals.len();
+                        if vals.iter().all(|(_, t)| matches!(t, ETy::Int)) {
+                            let ts = vals.into_iter().map(|(t, _)| t);
+                            (quote!([#(#ts),*]), ETy::IntArray(n))
+                        } else if vals.iter().all(|(_, t)| t.is_num()) {
+                            let ts = vals.into_iter().map(|(t, ty)| to_f64(t, &ty));
+                            (quote!([#(#ts),*]), ETy::FloatArray(n))
+                        } else {
+                            bail!("{what}: only arrays of numbers are supported")
+                        }
                     }
                 }
-                (quote!((&[#(#bytes),*][..])), ETy::Bytes)
             }
             Expr::Name(n) => self.name(n, cx)?,
             Expr::EnumRef { path, value } => {
                 let segs: Vec<&str> = path.iter().map(String::as_str).collect();
                 let eid = self.resolve_enum(cx.tid, &segs, what)?;
-                let vname = variant_name(value);
                 let info = &self.enums[eid];
-                match info.variants.iter().find(|(_, v, _)| *v == vname) {
-                    Some((v, _, _)) => (int_lit(*v), ETy::Int),
+                match info.variants.iter().find(|(_, _, _, id)| id == value) {
+                    Some((v, _, _, _)) => (int_lit(*v), ETy::Int),
                     None => bail!("{what}: value `{value}` is not in enum `{}`", info.doc_path),
                 }
             }
@@ -553,6 +694,8 @@ impl Compiler<'_> {
                 match bty {
                     ETy::Array(el) => self.ref_value(quote!(::kaitai_rt::index(#b, #i)?), &el),
                     ETy::Bytes => (quote!((*::kaitai_rt::index(#b, #i)? as i64)), ETy::Int),
+                    ETy::IntArray(_) => (quote!((*::kaitai_rt::index(&#b, #i)?)), ETy::Int),
+                    ETy::FloatArray(_) => (quote!((*::kaitai_rt::index(&#b, #i)?)), ETy::Float),
                     other => bail!("{what}: cannot index {}", other.name()),
                 }
             }
@@ -563,16 +706,41 @@ impl Compiler<'_> {
     fn sizeof_of(&self, e: &Expr, cx: &Cx) -> Result<u64> {
         let what = cx.what;
         let field = match e {
-            Expr::Name(n) => cx.all.iter().find(|f| f.ks_id == *n),
-            Expr::Attr { e: base, name } => match self.expr(base, cx)?.1 {
-                ETy::User(uid) => self.types[uid].fields.iter().find(|f| f.ks_id == *name),
-                other => bail!("{what}: cannot take `._sizeof` through {}", other.name()),
+            Expr::Name(n) => self.member(cx.tid, n),
+            Expr::Attr { e: base, name } => match self.static_type(base, cx.tid) {
+                Some(uid) => self.member(uid, name),
+                None => bail!("{what}: cannot take `._sizeof` through `{base:?}`"),
             },
             _ => None,
         };
         match field {
             Some(f) => self.field_bits(f, what),
             None => bail!("{what}: `._sizeof` is only supported on fields"),
+        }
+    }
+
+    /// A field (or the field of a `pos:` instance) of type `tid`.
+    fn member(&self, tid: usize, name: &str) -> Option<&Field> {
+        let ti = &self.types[tid];
+        ti.fields.iter().find(|f| f.ks_id == name).or_else(|| {
+            ti.instances.iter().find_map(|i| match &i.kind {
+                InstKind::Parse { field, .. } if i.ks_id == name => Some(&**field),
+                _ => None,
+            })
+        })
+    }
+
+    /// The user type of a field path (`a.b.c`), resolved from the
+    /// definitions only: no code is generated, so instances are not expanded.
+    pub(crate) fn static_type(&self, e: &Expr, tid: usize) -> Option<usize> {
+        let f = match e {
+            Expr::Name(n) => self.member(tid, n)?,
+            Expr::Attr { e, name } => self.member(self.static_type(e, tid)?, name)?,
+            _ => return None,
+        };
+        match &f.elem {
+            ElemTy::User { id, .. } if matches!(f.repeat, Repeat::None) => Some(*id),
+            _ => None,
         }
     }
 
@@ -658,6 +826,16 @@ impl Compiler<'_> {
     /// no-op on a value that already has that type.
     fn cast(&self, e: &Expr, ty: &str, cx: &Cx) -> Result<Typed> {
         let what = cx.what;
+        // `[a, b + 1].as<bytes>`: computed bytes, in a temporary array.
+        if let (Expr::Array(items), "bytes") = (e, ty) {
+            let mut bytes = Vec::new();
+            for it in items {
+                let t = self.int_expr(it, cx)?;
+                bytes.push(quote!(((#t) as u8)));
+            }
+            self.temp_bytes.set(true);
+            return Ok((quote!((&[#(#bytes),*][..])), ETy::Bytes));
+        }
         let (t, ety) = self.expr(e, cx)?;
         let int_rust = match ty {
             "u1" => Some("u8"),
@@ -779,6 +957,19 @@ impl Compiler<'_> {
             (ETy::Array(_), "size" | "length") | (ETy::Bytes, "size" | "length") => {
                 (quote!((#b.len() as i64)), ETy::Int)
             }
+            (ETy::Array(el), "min" | "max") => {
+                let elem = match &**el {
+                    ElemTy::Prim(p) if !p.float => quote!(*x as i64),
+                    ElemTy::Bits(..) => quote!(*x as i64),
+                    ElemTy::Enum { .. } => quote!(x.to_i64()),
+                    _ => bail!("{what}: `.{name}` needs an array of integers"),
+                };
+                let f = if name == "min" { quote!(min_of) } else { quote!(max_of) };
+                (quote!(::kaitai_rt::#f((#b).iter().map(|x| #elem))?), ETy::Int)
+            }
+            (ETy::IntArray(n), "size" | "length") => (int_lit(*n as i64), ETy::Int),
+            (ETy::IntArray(_), "min") => (quote!(::kaitai_rt::min_of((#b).into_iter())?), ETy::Int),
+            (ETy::IntArray(_), "max") => (quote!(::kaitai_rt::max_of((#b).into_iter())?), ETy::Int),
             (ETy::Array(el), "first") => self.ref_value(quote!(::kaitai_rt::first(#b)?), el),
             (ETy::Array(el), "last") => self.ref_value(quote!(::kaitai_rt::last(#b)?), el),
             (ETy::Bytes, "first") => (quote!((*::kaitai_rt::first(#b)? as i64)), ETy::Int),

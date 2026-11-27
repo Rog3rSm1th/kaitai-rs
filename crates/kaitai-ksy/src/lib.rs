@@ -67,6 +67,8 @@ pub struct Attr {
     #[serde(rename = "enum")]
     pub enum_: Option<String>,
     pub process: Option<String>,
+    /// Instances only: overrides `_parent` of the parsed type.
+    pub parent: Option<Expr>,
     pub valid: Option<Value>,
     /// Instances only: position to read at.
     pub pos: Option<Expr>,

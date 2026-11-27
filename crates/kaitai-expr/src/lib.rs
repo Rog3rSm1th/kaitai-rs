@@ -127,10 +127,17 @@ fn lex(src: &str) -> Result<Vec<(usize, Tok)>> {
             }
             let mut is_float = false;
             if radix == 10 {
-                if i + 1 < b.len() && b[i] == b'.' && b[i + 1].is_ascii_digit() {
-                    is_float = true;
-                    i += 1;
-                    while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'_') {
+                if i < b.len() && b[i] == b'.' {
+                    let next = b.get(i + 1).copied();
+                    if next.is_some_and(|c| c.is_ascii_digit()) {
+                        is_float = true;
+                        i += 1;
+                        while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'_') {
+                            i += 1;
+                        }
+                    } else if !next.is_some_and(|c| c.is_ascii_alphabetic() || c == b'_' || c == b'.') {
+                        // `24000.` is a float; `1.to_s` is a method call.
+                        is_float = true;
                         i += 1;
                     }
                 }
@@ -308,6 +315,11 @@ impl Parser {
             Tok::Ident(s) if s == "not" => (UnOp::Not, 4),
             Tok::Op("-") => (UnOp::Neg, 12),
             Tok::Op("~") => (UnOp::BitNot, 12),
+            Tok::Op("+") => {
+                // Unary plus is a no-op.
+                self.bump();
+                return self.binary(12);
+            }
             _ => return self.postfix(),
         };
         self.bump();
@@ -464,6 +476,9 @@ mod tests {
         assert_eq!(parse("0xff_ff").unwrap(), Expr::Int(0xffff));
         assert_eq!(parse("0b101").unwrap(), Expr::Int(5));
         assert_eq!(parse("1.5e2").unwrap(), Expr::Float(150.0));
+        assert_eq!(parse("24000.").unwrap(), Expr::Float(24000.0));
+        assert_eq!(parse("+1").unwrap(), Expr::Int(1));
+        assert_eq!(parse("1.to_s").unwrap(), Expr::Attr { e: i(1), name: "to_s".into() });
         assert_eq!(parse("'a\\b'").unwrap(), Expr::Str("a\\b".into()));
         assert_eq!(parse("\"a\\nb\"").unwrap(), Expr::Str("a\nb".into()));
         assert_eq!(parse("[1, 2]").unwrap(), Expr::Array(vec![Expr::Int(1), Expr::Int(2)]));

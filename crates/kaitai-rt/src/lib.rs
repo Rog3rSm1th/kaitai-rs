@@ -477,6 +477,16 @@ pub fn substring(s: &str, from: i64, to: i64) -> Result<&str> {
     Ok(&s[a..b])
 }
 
+/// `a.min` in an expression.
+pub fn min_of(it: impl Iterator<Item = i64>) -> Result<i64> {
+    it.min().ok_or(Error::IndexOutOfBounds { index: 0, len: 0 })
+}
+
+/// `a.max` in an expression.
+pub fn max_of(it: impl Iterator<Item = i64>) -> Result<i64> {
+    it.max().ok_or(Error::IndexOutOfBounds { index: 0, len: 0 })
+}
+
 /// `s.to_i(radix)` in an expression.
 pub fn str_to_i(s: &str, radix: u32) -> Result<i64> {
     i64::from_str_radix(s, radix).map_err(|_| Error::InvalidInteger)

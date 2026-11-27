@@ -10,7 +10,7 @@ use crate::{
 };
 use kaitai_expr::{Expr, UnOp};
 
-use crate::expr::{chain_expr, ETy};
+use crate::expr::{chain_expr, prefix_expr, ETy};
 
 /// Context used to generate an expression.
 #[derive(Clone, Copy)]
@@ -31,12 +31,14 @@ pub(crate) struct Cx<'f> {
     pub self_mode: bool,
     /// Instance expansion depth (cycle detection).
     pub depth: u8,
+    /// `parent:` of the field being read: what its type sees as `_parent`.
+    pub parent_override: Option<&'f Expr>,
 }
 
 impl<'f> Cx<'f> {
     /// Context of an instance method of type `tid`.
     pub fn for_self(tid: usize, all: &'f [Field], what: &'f str, depth: u8) -> Self {
-        Cx { tid, prior: all, all, underscore: None, in_repeat: false, what, self_mode: true, depth }
+        Cx { tid, prior: all, all, underscore: None, in_repeat: false, what, self_mode: true, depth, parent_override: None }
     }
 }
 
@@ -226,6 +228,7 @@ impl Compiler<'_> {
                 what: &what,
                 self_mode: false,
                 depth: 0,
+                parent_override: None,
             };
             let fid = names::field(&f.ks_id);
             let local = names::local(&f.ks_id);
@@ -270,6 +273,7 @@ impl Compiler<'_> {
                     what: &what,
                     self_mode: false,
                     depth: 0,
+                parent_override: None,
                 };
                 let (on, on_ty) = self.expr(on, &cx)?;
                 let mut arms = Vec::new();
@@ -356,25 +360,13 @@ impl Compiler<'_> {
         let is_le = if self.types[tid].endian.is_dynamic() { quote!(let _is_le = self._is_le;) } else { quote!() };
         Ok(match &inst.kind {
             InstKind::Value { expr, enum_id, cond } => {
-                self.temp_struct.set(false);
-                self.temp_bytes.set(false);
-                let (val, ety) = self.expr(expr, &cx)?;
-                let struct_ref = matches!(ety, ETy::User(_) | ETy::Array(_) | ETy::Opaque(_));
-                if (struct_ref && self.temp_struct.get()) || (matches!(ety, ETy::Bytes) && self.temp_bytes.get()) {
-                    bail!(
-                        "{what}: returning a {} borrowed from a lazily parsed instance is not supported yet",
-                        ety.name()
-                    );
-                }
                 let (ret, val) = match enum_id {
                     Some(eid) => {
-                        if !matches!(ety, ETy::Int) {
-                            bail!("{what}: `enum` on a non-integer value");
-                        }
+                        let val = self.int_expr(expr, &cx)?;
                         let e = ident(&self.enums[*eid].rust_name);
                         (quote!(#e), quote!(#e::from_i64(#val)))
                     }
-                    None => (self.ety_rust_ty(&ety, &what)?, val),
+                    None => self.value_body(expr, &cx, &what)?.0,
                 };
                 let (ret, val) = match cond {
                     Some(c) => {
@@ -552,7 +544,7 @@ impl Compiler<'_> {
     }
 
     fn emit_field_value_unchecked(&self, f: &Field, cx: &Cx) -> Result<TokenStream> {
-        let elem_cx = Cx { in_repeat: !matches!(f.repeat, Repeat::None), ..*cx };
+        let elem_cx = Cx { in_repeat: !matches!(f.repeat, Repeat::None), parent_override: f.parent.as_ref(), ..*cx };
         let elem = match &f.process {
             Some(p) => self.emit_processed(f, p, &elem_cx)?,
             None => self.emit_elem(&f.elem, &elem_cx)?,
@@ -767,6 +759,9 @@ impl Compiler<'_> {
             let arg = if p.root && self.root_of(id) != cx.tid {
                 // Not called from the root: forward the caller's own `_root.x`.
                 chain_expr("_root", &p.rest)
+            } else if let (false, Some(parent)) = (p.root, cx.parent_override) {
+                // `parent: e`: the callee's `_parent.x` is `e.x` here.
+                prefix_expr(parent, &p.rest)
             } else {
                 p.rest.clone()
             };
@@ -843,9 +838,9 @@ impl Compiler<'_> {
 fn emit_enum(e: &EnumInfo) -> TokenStream {
     let name = ident(&e.rust_name);
     let doc = format!(" Enum `{}`.", e.doc_path);
-    let vars: Vec<_> = e.variants.iter().map(|(_, v, _)| ident(v)).collect();
-    let vals: Vec<_> = e.variants.iter().map(|(v, _, _)| int_lit(*v)).collect();
-    let docs: Vec<_> = e.variants.iter().map(|(_, _, d)| doc_attr(d.as_deref())).collect();
+    let vars: Vec<_> = e.variants.iter().map(|(_, v, _, _)| ident(v)).collect();
+    let vals: Vec<_> = e.variants.iter().map(|(v, _, _, _)| int_lit(*v)).collect();
+    let docs: Vec<_> = e.variants.iter().map(|(_, _, d, _)| doc_attr(d.as_deref())).collect();
     quote! {
         #[doc = #doc]
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -373,6 +373,8 @@ struct Field {
     process: Option<Process>,
     /// `valid:`, checked on each element right after it is read.
     valid: Vec<Valid>,
+    /// `parent:`: what the parsed type sees as `_parent`.
+    parent: Option<Expr>,
     doc: Option<String>,
     elem: ElemTy,
     repeat: Repeat,
@@ -409,8 +411,8 @@ impl TypeInfo<'_> {
 struct EnumInfo {
     rust_name: String,
     doc_path: String,
-    /// (value, variant name, doc)
-    variants: Vec<(i64, String, Option<String>)>,
+    /// (value, variant name, doc, Kaitai identifier)
+    variants: Vec<(i64, String, Option<String>, String)>,
 }
 
 struct Compiler<'s> {
@@ -433,8 +435,12 @@ struct Compiler<'s> {
     /// be returned by a `value` instance method.
     temp_struct: Cell<bool>,
     /// Set when an expression reads a temporary byte buffer (a processed
-    /// instance): a slice of it cannot be returned either.
+    /// instance, computed bytes): a slice of it cannot be returned either.
     temp_bytes: Cell<bool>,
+    /// Set when an expression goes through a struct parsed from a buffer
+    /// owned by `self` (a processed type): it cannot be cloned into an
+    /// owned `'a` value.
+    temp_self: Cell<bool>,
     used_names: HashSet<String>,
     warnings: Vec<String>,
 }
@@ -606,6 +612,7 @@ impl<'s> Compiler<'s> {
             parents: Vec::new(),
             temp_struct: Cell::new(false),
             temp_bytes: Cell::new(false),
+            temp_self: Cell::new(false),
             used_names: HashSet::new(),
             warnings: Vec::new(),
         };
@@ -629,11 +636,15 @@ impl<'s> Compiler<'s> {
         s
     }
 
-    fn reserve_name(&mut self, name: &str, what: &str) -> Result<()> {
-        if !self.used_names.insert(name.to_string()) {
-            bail!("{what}: Rust name `{name}` is already used");
+    /// Reserves `base`, or `base` + `suffix` (+ a number) when it is taken.
+    fn unique_name(&mut self, base: String, suffix: &str) -> String {
+        let mut name = base.clone();
+        let mut n = 1;
+        while !self.used_names.insert(name.clone()) {
+            name = if n == 1 { format!("{base}{suffix}") } else { format!("{base}{suffix}{n}") };
+            n += 1;
         }
-        Ok(())
+        name
     }
 
     // Phase 1: types and enums.
@@ -650,8 +661,8 @@ impl<'s> Compiler<'s> {
         let name_path: Vec<String> =
             if imported { std::iter::once(ns.to_string()).chain(path.iter().cloned()).collect() } else { path.clone() };
         let rust_name = if path.is_empty() { names::camel(ns) } else { names::camel(&name_path.join("_")) };
+        let rust_name = self.unique_name(rust_name, "Type");
         let label = if path.is_empty() { ns.to_string() } else { format!("{ns}::{}", path.join("::")) };
-        self.reserve_name(&rust_name, &label)?;
         if parent.is_none() {
             self.roots.insert(ns.to_string(), id);
         }
@@ -726,9 +737,8 @@ impl<'s> Compiler<'s> {
     ) -> Result<usize> {
         let mut full = path.to_vec();
         full.push(name.to_string());
-        let rust_name = names::camel(&full.join("_"));
+        let rust_name = self.unique_name(names::camel(&full.join("_")), "Enum");
         let what = format!("{label}: enum `{name}`");
-        self.reserve_name(&rust_name, &what)?;
         let mut variants = Vec::new();
         let mut seen = HashSet::new();
         for (k, v) in values {
@@ -738,10 +748,17 @@ impl<'s> Compiler<'s> {
                     (None, Some(u)) => u as i64,
                     _ => bail!("{what}: non-integer key {k:?}"),
                 },
+                // Keys written as strings, e.g. "0x0253_f200".
+                Value::String(s) => match kaitai_expr::parse(s) {
+                    Ok(Expr::Int(i)) => i as i64,
+                    _ => bail!("{what}: non-integer key {k:?}"),
+                },
                 _ => bail!("{what}: non-integer key {k:?}"),
             };
             let (vid, doc) = match v {
                 Value::String(s) => (s.clone(), None),
+                // `0x30: false` - YAML reads the identifier as a boolean.
+                Value::Bool(b) => (b.to_string(), None),
                 Value::Mapping(m) => {
                     let id = m.get("id").and_then(Value::as_str);
                     let doc = m.get("doc").and_then(Value::as_str).map(str::to_string);
@@ -755,11 +772,19 @@ impl<'s> Compiler<'s> {
             if !names::is_valid_id(&vid) {
                 bail!("{what}: invalid identifier `{vid}`");
             }
-            let variant = variant_name(&vid);
-            if !seen.insert(variant.clone()) {
-                bail!("{what}: duplicate variant `{vid}`");
+            if variants.iter().any(|(_, _, _, id): &(i64, String, Option<String>, String)| *id == vid) {
+                // The same identifier for two values: the first one wins.
+                continue;
             }
-            variants.push((val, variant, doc));
+            // `gsm610` and `gsm_610` both give `Gsm610`.
+            let base = variant_name(&vid);
+            let mut variant = base.clone();
+            let mut n = 1;
+            while !seen.insert(variant.clone()) {
+                variant = if n == 1 { format!("{base}Alt") } else { format!("{base}Alt{n}") };
+                n += 1;
+            }
+            variants.push((val, variant, doc, vid));
         }
         self.enums.push(EnumInfo { rust_name, doc_path: full.join("::"), variants });
         Ok(self.enums.len() - 1)
@@ -900,6 +925,7 @@ impl<'s> Compiler<'s> {
             param: true,
             process: None,
             valid: Vec::new(),
+            parent: None,
             doc: attr.doc.clone(),
             elem,
             repeat: Repeat::None,
@@ -974,8 +1000,7 @@ impl<'s> Compiler<'s> {
         }
         if let ElemTy::Switch(sid) = elem {
             let name = format!("{}{}", self.types[tid].rust_name, names::camel(&ks_id));
-            self.reserve_name(&name, &what)?;
-            self.switches[sid].rust_name = name;
+            self.switches[sid].rust_name = self.unique_name(name, "Switch");
         }
         let process = match attr.process.as_deref() {
             None => None,
@@ -1020,7 +1045,8 @@ impl<'s> Compiler<'s> {
         if valid.iter().any(|v| matches!(v, Valid::InEnum)) && !matches!(elem, ElemTy::Enum { .. }) {
             bail!("{what}: `valid/in-enum` needs an `enum`");
         }
-        Ok(Field { ks_id, param: false, process, valid, doc: attr.doc.clone(), elem, repeat, cond })
+        let parent = attr.parent.as_ref().map(|p| parse_expr(p, &what)).transpose()?;
+        Ok(Field { ks_id, param: false, process, valid, parent, doc: attr.doc.clone(), elem, repeat, cond })
     }
 
     fn resolve_switch(
@@ -1138,6 +1164,7 @@ impl<'s> Compiler<'s> {
                     return Ok(p);
                 }
                 // `name(arg1, arg2)`: arguments are parsed as an array literal.
+                let s = s.trim();
                 let (name, args) = match s.split_once('(') {
                     Some((name, rest)) => {
                         let Some(inner) = rest.strip_suffix(')') else {
@@ -1288,29 +1315,47 @@ impl<'s> Compiler<'s> {
     }
 
     fn compute_parents(&mut self) {
-        let mut parents = vec![Vec::new(); self.types.len()];
-        let mut add = |child: usize, parent: usize| {
-            if !parents[child].contains(&parent) {
-                parents[child].push(parent);
-            }
-        };
-        for (t, ti) in self.types.iter().enumerate() {
-            let inst_fields = ti.instances.iter().filter_map(|i| match &i.kind {
-                InstKind::Parse { field, .. } => Some(&**field),
-                InstKind::Value { .. } => None,
-            });
-            for f in ti.fields.iter().chain(inst_fields) {
-                match &f.elem {
-                    ElemTy::User { id, .. } => add(*id, t),
-                    ElemTy::Switch(s) => {
-                        for (_, e) in &self.switches[*s].variants {
-                            if let ElemTy::User { id, .. } = e {
-                                add(*id, t);
+        let n = self.types.len();
+        let mut parents: Vec<Vec<usize>> = vec![Vec::new(); n];
+        // `parent: _parent` makes the owner's parents the child's parents,
+        // so iterate until nothing changes.
+        loop {
+            let mut changed = false;
+            for (t, ti) in self.types.iter().enumerate() {
+                let inst_fields = ti.instances.iter().filter_map(|i| match &i.kind {
+                    InstKind::Parse { field, .. } => Some(&**field),
+                    InstKind::Value { .. } => None,
+                });
+                for f in ti.fields.iter().chain(inst_fields) {
+                    let owners: Vec<usize> = match &f.parent {
+                        None => vec![t],
+                        Some(Expr::Name(p)) if p == "_parent" => parents[t].clone(),
+                        Some(e) => self.static_type(e, t).into_iter().collect(),
+                    };
+                    let mut children = Vec::new();
+                    match &f.elem {
+                        ElemTy::User { id, .. } => children.push(*id),
+                        ElemTy::Switch(s) => {
+                            for (_, e) in &self.switches[*s].variants {
+                                if let ElemTy::User { id, .. } = e {
+                                    children.push(*id);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    for c in children {
+                        for &o in &owners {
+                            if !parents[c].contains(&o) {
+                                parents[c].push(o);
+                                changed = true;
                             }
                         }
                     }
-                    _ => {}
                 }
+            }
+            if !changed {
+                break;
             }
         }
         self.parents = parents;
