@@ -21,6 +21,10 @@ pub mod params {
     kaitai_rt::include_ksy!("params");
 }
 
+pub mod streams {
+    kaitai_rt::include_ksy!("streams");
+}
+
 pub mod exprs {
     kaitai_rt::include_ksy!("exprs");
 }

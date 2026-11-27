@@ -26,6 +26,8 @@ pub(crate) enum ETy {
     /// Reference to a `Vec` of elements.
     Array(Box<ElemTy>),
     Io,
+    /// `_root` (only `_root._io` is supported).
+    Root,
     /// Reference to a `switch-on` enum (opaque in expressions).
     Opaque(usize),
 }
@@ -41,6 +43,7 @@ impl ETy {
             ETy::User(_) => "user type",
             ETy::Array(_) => "array",
             ETy::Io => "stream",
+            ETy::Root => "_root",
             ETy::Opaque(_) => "switch-on value",
         }
     }
@@ -111,7 +114,7 @@ impl Compiler<'_> {
                     quote!(&#n)
                 }
             }
-            ETy::Io => bail!("{what}: an instance cannot return a stream"),
+            ETy::Io | ETy::Root => bail!("{what}: an instance cannot return a {}", ety.name()),
         })
     }
 
@@ -127,24 +130,40 @@ impl Compiler<'_> {
         }
         let name = names::field(&inst.ks_id);
         match (&inst.kind, recv) {
-            (InstKind::Value { expr, .. }, None) => {
+            (InstKind::Value { expr, cond, .. }, None) => {
                 let icx = Cx { underscore: None, in_repeat: false, depth: cx.depth + 1, ..*cx };
-                self.expr(expr, &icx)
+                let (t, ety) = self.expr(expr, &icx)?;
+                match cond {
+                    Some(c) => {
+                        let c = self.bool_expr(c, &icx)?;
+                        let id = &inst.ks_id;
+                        Ok((
+                            quote!((if #c { #t } else { return Err(::kaitai_rt::Error::MissingField(#id)) })),
+                            ety,
+                        ))
+                    }
+                    None => Ok((t, ety)),
+                }
             }
-            (InstKind::Parse { field, pos }, None) => {
+            (InstKind::Parse { field, pos, io }, None) => {
                 let icx = Cx { underscore: None, in_repeat: false, depth: cx.depth + 1, ..*cx };
-                let block = self.emit_positioned(field, pos, &icx)?;
+                let block = self.emit_positioned(field, pos.as_ref(), io.as_ref(), &icx)?;
                 self.place_value(quote!((#block)), field)
             }
-            (InstKind::Value { expr, enum_id }, Some(r)) => {
+            (InstKind::Value { expr, enum_id, cond }, Some(r)) => {
                 // Value type: generate the expression in the context of `uid`.
                 let label = format!("{}: instance `{}`", self.label(uid), inst.ks_id);
                 let scx = Cx::for_self(uid, &self.types[uid].fields, &label, cx.depth + 1);
                 let (_, ety) = self.expr(expr, &scx)?;
+                let id = &inst.ks_id;
+                let call = match cond {
+                    Some(_) => quote!((#r).#name()?.ok_or(::kaitai_rt::Error::MissingField(#id))?),
+                    None => quote!((#r).#name()?),
+                };
                 if enum_id.is_some() {
-                    Ok((quote!((#r).#name()?.to_i64()), ETy::Int))
+                    Ok((quote!(#call.to_i64()), ETy::Int))
                 } else {
-                    Ok((quote!((#r).#name()?), ety))
+                    Ok((call, ety))
                 }
             }
             (InstKind::Parse { field, .. }, Some(r)) => self.place_value(quote!(((#r).#name()?)), field),
@@ -303,7 +322,8 @@ impl Compiler<'_> {
             },
             "_index" if cx.in_repeat => (quote!((_v.len() as i64)), ETy::Int),
             "_index" => bail!("{what}: `_index` can only be used inside a repeat"),
-            "_root" | "_parent" => bail!("{what}: `{n}` is not supported yet"),
+            "_root" => (quote!(), ETy::Root),
+            "_parent" => bail!("{what}: `{n}` is not supported yet"),
             _ => {
                 if let Some(f) = cx.prior.iter().find(|f| f.ks_id == n) {
                     if cx.self_mode {
@@ -329,9 +349,16 @@ impl Compiler<'_> {
         let what = cx.what;
         let (b, bty) = self.expr(e, cx)?;
         Ok(match (&bty, name) {
-            (ETy::Io, "size") => (quote!((io.size() as i64)), ETy::Int),
-            (ETy::Io, "pos") => (quote!((io.pos() as i64)), ETy::Int),
-            (ETy::Io, "eof") => (quote!(io.is_eof()), ETy::Bool),
+            (ETy::Io, "size") => (quote!(((#b).size() as i64)), ETy::Int),
+            (ETy::Io, "pos") => (quote!(((#b).pos() as i64)), ETy::Int),
+            (ETy::Io, "eof") => (quote!((#b).is_eof()), ETy::Bool),
+            // `_root_io` is a parameter of `_read` and a local of instance methods.
+            (ETy::Root, "_io") => (quote!(_root_io), ETy::Io),
+            (ETy::Root, _) => bail!("{what}: `_root.{name}` is not supported yet (only `_root._io`)"),
+            (ETy::User(uid), "_io") => {
+                self.io_needed.borrow_mut().insert(*uid);
+                (quote!((&(#b)._io)), ETy::Io)
+            }
             (ETy::User(uid), _) => {
                 if let Some(f) = self.types[*uid].fields.iter().find(|f| f.ks_id == name) {
                     let fid = names::field(name);

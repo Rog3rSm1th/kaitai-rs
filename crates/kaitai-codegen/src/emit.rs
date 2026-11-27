@@ -229,8 +229,9 @@ impl Compiler<'_> {
         }
 
         if ti.has_io() {
-            decls.push(quote!(_io: ::kaitai_rt::Reader<'a>,));
+            decls.push(quote!(_io: ::kaitai_rt::Reader<'a>, _root_io: ::kaitai_rt::Reader<'a>,));
             inits.push(quote!(_io: io.clone()));
+            inits.push(quote!(_root_io: _root_io.clone()));
         }
         let mut methods = Vec::new();
         for inst in &ti.instances {
@@ -257,8 +258,15 @@ impl Compiler<'_> {
                     Self::read(&mut ::kaitai_rt::Reader::new(data) #(, #param_names)*)
                 }
 
-                /// Parses from a stream, starting at its current position.
+                /// Parses from a stream, starting at its current position. The
+                /// stream is also used as `_root._io`.
                 pub fn read(io: &mut #io_ty #(, #params)*) -> ::kaitai_rt::Result<Self> {
+                    let _root_io = io.clone();
+                    Self::_read(io, &_root_io #(, #param_names)*)
+                }
+
+                #[doc(hidden)]
+                pub fn _read(io: &mut #io_ty, _root_io: &#io_ty #(, #params)*) -> ::kaitai_rt::Result<Self> {
                     #(#reads)*
                     Ok(Self { #(#inits),* })
                 }
@@ -274,7 +282,7 @@ impl Compiler<'_> {
         let what = format!("{}: instance `{}`", self.label(tid), inst.ks_id);
         let cx = Cx::for_self(tid, &self.types[tid].fields, &what, 0);
         Ok(match &inst.kind {
-            InstKind::Value { expr, enum_id } => {
+            InstKind::Value { expr, enum_id, cond } => {
                 let (val, ety) = self.expr(expr, &cx)?;
                 let (ret, val) = match enum_id {
                     Some(eid) => {
@@ -286,21 +294,33 @@ impl Compiler<'_> {
                     }
                     None => (self.ety_rust_ty(&ety, &what)?, val),
                 };
+                let (ret, val) = match cond {
+                    Some(c) => {
+                        let c = self.bool_expr(c, &cx)?;
+                        (
+                            quote!(::core::option::Option<#ret>),
+                            quote!(if #c { ::core::option::Option::Some(#val) } else { ::core::option::Option::None }),
+                        )
+                    }
+                    None => (ret, val),
+                };
                 quote! {
                     #doc
                     pub fn #name(&self) -> ::kaitai_rt::Result<#ret> {
                         let io = &self._io;
+                        let _root_io = &self._root_io;
                         Ok(#val)
                     }
                 }
             }
-            InstKind::Parse { field, pos } => {
+            InstKind::Parse { field, pos, io } => {
                 let ret = self.field_rust_ty(field);
-                let body = self.emit_positioned(field, pos, &cx)?;
+                let body = self.emit_positioned(field, pos.as_ref(), io.as_ref(), &cx)?;
                 quote! {
                     #doc
                     pub fn #name(&self) -> ::kaitai_rt::Result<#ret> {
                         let io = &self._io;
+                        let _root_io = &self._root_io;
                         Ok(#body)
                     }
                 }
@@ -308,14 +328,36 @@ impl Compiler<'_> {
         })
     }
 
-    /// Reads a `pos:` instance from a copy of the current stream `io`.
-    pub(crate) fn emit_positioned(&self, field: &Field, pos: &Expr, cx: &Cx) -> Result<TokenStream> {
-        let p = self.int_expr(pos, cx)?;
+    /// Reads a lazy instance from a copy of its stream (the current `io`, or
+    /// the `io:` expression), at `pos:` if given.
+    pub(crate) fn emit_positioned(
+        &self,
+        field: &Field,
+        pos: Option<&Expr>,
+        io: Option<&Expr>,
+        cx: &Cx,
+    ) -> Result<TokenStream> {
+        let src = match io {
+            Some(e) => match self.expr(e, cx)? {
+                (t, ETy::Io) => t,
+                (_, ty) => bail!("{}: `io` must be a stream, found {}", cx.what, ty.name()),
+            },
+            None => quote!(io),
+        };
+        let seek = match pos {
+            Some(p) => {
+                let p = self.int_expr(p, cx)?;
+                quote! {
+                    let _pos = ::kaitai_rt::to_usize(#p)?;
+                    _pio.seek(_pos)?;
+                }
+            }
+            None => quote!(),
+        };
         let value = self.emit_field_value(field, cx)?;
         Ok(quote!({
-            let _pos = ::kaitai_rt::to_usize(#p)?;
-            let mut _pio = io.clone();
-            _pio.seek(_pos)?;
+            let mut _pio = (#src).clone();
+            #seek
             let io = &mut _pio;
             #value
         }))
@@ -397,17 +439,17 @@ impl Compiler<'_> {
                 let n = ident(&self.types[*id].rust_name);
                 let args = self.emit_args(*id, args, cx)?;
                 let read = match size {
-                    None => quote!(#n::read(io #(, #args)*)?),
+                    None => quote!(#n::_read(io, _root_io #(, #args)*)?),
                     Some(UserSize::Size(s)) => {
                         let s = self.int_expr(s, cx)?;
                         quote!({
                             let mut _sub = io.substream(::kaitai_rt::to_usize(#s)?)?;
-                            #n::read(&mut _sub #(, #args)*)?
+                            #n::_read(&mut _sub, _root_io #(, #args)*)?
                         })
                     }
                     Some(UserSize::Eos) => quote!({
                         let mut _sub = io.substream_full();
-                        #n::read(&mut _sub #(, #args)*)?
+                        #n::_read(&mut _sub, _root_io #(, #args)*)?
                     }),
                 };
                 if *boxed {

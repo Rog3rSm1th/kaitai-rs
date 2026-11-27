@@ -12,6 +12,7 @@ mod emit;
 mod expr;
 mod names;
 
+use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -237,10 +238,12 @@ enum Repeat {
 
 #[derive(Debug, Clone)]
 enum InstKind {
-    /// `value:`: pure expression, optionally converted to an enum.
-    Value { expr: Expr, enum_id: Option<usize> },
-    /// `pos:`: field read at an absolute position of the type's stream.
-    Parse { field: Box<Field>, pos: Expr },
+    /// `value:`: pure expression, optionally converted to an enum, optionally
+    /// conditional (`if:`).
+    Value { expr: Expr, enum_id: Option<usize>, cond: Option<Expr> },
+    /// A field read lazily, from the type's stream or from `io:`, at `pos:`
+    /// or at the stream's current position.
+    Parse { field: Box<Field>, pos: Option<Expr>, io: Option<Expr> },
 }
 
 #[derive(Debug, Clone)]
@@ -275,13 +278,15 @@ struct TypeInfo<'s> {
     enums: IndexMap<String, usize>,
     fields: Vec<Field>,
     instances: Vec<Instance>,
+    /// The type keeps its stream (`_io`) and the root stream: needed by its
+    /// instances, or because an expression reads `x._io` on it.
+    stores_io: bool,
     needs_lt: bool,
 }
 
 impl TypeInfo<'_> {
-    /// The type keeps its stream (`_io`) to evaluate its instances.
     fn has_io(&self) -> bool {
-        !self.instances.is_empty()
+        self.stores_io
     }
 }
 
@@ -301,6 +306,8 @@ struct Compiler<'s> {
     types: Vec<TypeInfo<'s>>,
     enums: Vec<EnumInfo>,
     switches: Vec<SwitchInfo>,
+    /// Types whose `_io` is read by an expression (filled during emission).
+    io_needed: RefCell<HashSet<usize>>,
     used_names: HashSet<String>,
     warnings: Vec<String>,
 }
@@ -426,6 +433,7 @@ impl<'s> Compiler<'s> {
             types: Vec::new(),
             enums: Vec::new(),
             switches: Vec::new(),
+            io_needed: RefCell::new(HashSet::new()),
             used_names: HashSet::new(),
             warnings: Vec::new(),
         };
@@ -508,6 +516,7 @@ impl<'s> Compiler<'s> {
             enums: IndexMap::new(),
             fields: Vec::new(),
             instances: Vec::new(),
+            stores_io: false,
             needs_lt: false,
         });
 
@@ -670,6 +679,7 @@ impl<'s> Compiler<'s> {
                 instances.push(self.resolve_instance(tid, name, attr, &what)?);
             }
             self.types[tid].fields = fields;
+            self.types[tid].stores_io = !instances.is_empty();
             self.types[tid].instances = instances;
         }
         Ok(())
@@ -713,12 +723,9 @@ impl<'s> Compiler<'s> {
         if !names::is_valid_id(name) {
             bail!("{what}: invalid identifier");
         }
-        if attr.io.is_some() {
-            bail!("{what}: `io` is not supported yet");
-        }
         let kind = if let Some(v) = &attr.value {
-            if attr.pos.is_some() || attr.ty.is_some() || attr.if_.is_some() || attr.repeat.is_some() {
-                bail!("{what}: a `value` instance only accepts `enum` and `doc`");
+            if attr.pos.is_some() || attr.io.is_some() || attr.ty.is_some() || attr.repeat.is_some() {
+                bail!("{what}: a `value` instance only accepts `enum`, `if` and `doc`");
             }
             let enum_id = match &attr.enum_ {
                 Some(en) => {
@@ -727,13 +734,13 @@ impl<'s> Compiler<'s> {
                 }
                 None => None,
             };
-            InstKind::Value { expr: parse_expr(v, what)?, enum_id }
-        } else if let Some(p) = &attr.pos {
-            let pos = parse_expr(p, what)?;
-            let field = self.resolve_field(tid, name.to_string(), attr, what)?;
-            InstKind::Parse { field: Box::new(field), pos }
+            let cond = attr.if_.as_ref().map(|c| parse_expr(c, what)).transpose()?;
+            InstKind::Value { expr: parse_expr(v, what)?, enum_id, cond }
         } else {
-            bail!("{what}: `value` or `pos` is required");
+            let pos = attr.pos.as_ref().map(|p| parse_expr(p, what)).transpose()?;
+            let io = attr.io.as_ref().map(|p| parse_expr(p, what)).transpose()?;
+            let field = self.resolve_field(tid, name.to_string(), attr, what)?;
+            InstKind::Parse { field: Box::new(field), pos, io }
         };
         Ok(Instance { ks_id: name.to_string(), doc: attr.doc.clone(), kind })
     }
@@ -1079,8 +1086,23 @@ impl<'s> Compiler<'s> {
     fn run(mut self) -> Result<Output> {
         self.resolve_fields()?;
         self.box_recursion();
-        self.compute_lifetimes();
-        let tokens = self.emit()?;
+        // Emitting discovers which types must keep their `_io`; storing it
+        // can add a lifetime, so emit again until nothing changes.
+        let tokens = loop {
+            self.compute_lifetimes();
+            let tokens = self.emit()?;
+            let needed = std::mem::take(&mut *self.io_needed.borrow_mut());
+            let mut changed = false;
+            for t in needed {
+                if !self.types[t].stores_io {
+                    self.types[t].stores_io = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break tokens;
+            }
+        };
         let file: syn::File = syn::parse2(tokens)
             .map_err(|e| Error(format!("internal bug: generated code is invalid: {e}")))?;
         let code = format!(
