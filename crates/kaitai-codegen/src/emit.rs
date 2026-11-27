@@ -38,12 +38,14 @@ pub(crate) struct Cx<'f> {
     pub building: Option<&'f Field>,
     /// Evaluating, for a callee, a value it only needs in its instances.
     pub lazy_forward: bool,
+    /// The instance method being generated (records its context arguments).
+    pub cur_inst: Option<&'f str>,
 }
 
 impl<'f> Cx<'f> {
     /// Context of an instance method of type `tid`.
     pub fn for_self(tid: usize, all: &'f [Field], what: &'f str, depth: u8) -> Self {
-        Cx { tid, prior: all, all, underscore: None, in_repeat: false, what, self_mode: true, depth, parent_override: None, building: None, lazy_forward: false }
+        Cx { tid, prior: all, all, underscore: None, in_repeat: false, what, self_mode: true, depth, parent_override: None, building: None, lazy_forward: false, cur_inst: None }
     }
 }
 
@@ -257,6 +259,7 @@ impl Compiler<'_> {
                 parent_override: None,
                 building: None,
                 lazy_forward: false,
+                cur_inst: None,
             };
             let fid = names::field(&f.ks_id);
             let local = names::local(&f.ks_id);
@@ -304,6 +307,7 @@ impl Compiler<'_> {
                 parent_override: None,
                 building: None,
                 lazy_forward: false,
+                cur_inst: None,
                 };
                 let (on, on_ty) = self.expr(on, &cx)?;
                 let mut arms = Vec::new();
@@ -411,8 +415,8 @@ impl Compiler<'_> {
     /// Signature parts of an instance method of `tid`: generics, receiver
     /// and context arguments. With context arguments, `self` and the
     /// arguments share one lifetime `'s`, so the result may borrow either.
-    fn method_sig(&self, tid: usize) -> (TokenStream, TokenStream, Vec<TokenStream>) {
-        let args = self.lazy_args_of(tid);
+    fn method_sig(&self, tid: usize, inst: &str) -> (TokenStream, TokenStream, Vec<TokenStream>) {
+        let args = self.lazy_args_of(tid, inst);
         if args.is_empty() {
             return (quote!(), quote!(&self), Vec::new());
         }
@@ -433,7 +437,7 @@ impl Compiler<'_> {
         let name = names::method(&inst.ks_id);
         let doc = crate::emit::doc_attr(inst.doc.as_deref());
         let what = format!("{}: instance `{}`", self.label(tid), inst.ks_id);
-        let cx = Cx::for_self(tid, &self.types[tid].fields, &what, 0);
+        let cx = Cx { cur_inst: Some(&inst.ks_id), ..Cx::for_self(tid, &self.types[tid].fields, &what, 0) };
         let is_le = if self.types[tid].endian.is_dynamic() { quote!(let _is_le = self._is_le;) } else { quote!() };
         Ok(match &inst.kind {
             InstKind::Value { expr, enum_id, cond } => {
@@ -455,7 +459,7 @@ impl Compiler<'_> {
                     }
                     None => (ret, val),
                 };
-                let (sl, self_ref, mp) = self.method_sig(tid);
+                let (sl, self_ref, mp) = self.method_sig(tid, &inst.ks_id);
                 let ret = name_lifetimes(ret, &sl);
                 quote! {
                     #doc
@@ -470,7 +474,7 @@ impl Compiler<'_> {
             InstKind::Parse { field, pos, io } => {
                 let ret = self.field_rust_ty(field);
                 let body = self.emit_positioned(field, pos.as_ref(), io.as_ref(), &cx)?;
-                let (sl, self_ref, mp) = self.method_sig(tid);
+                let (sl, self_ref, mp) = self.method_sig(tid, &inst.ks_id);
                 let ret = name_lifetimes(ret, &sl);
                 quote! {
                     #doc
@@ -488,7 +492,7 @@ impl Compiler<'_> {
     /// `fn x(&self)` parsing a processed user type from its stored bytes.
     fn emit_processed_method(&self, tid: usize, f: &Field, id: usize, args: &[Expr]) -> Result<TokenStream> {
         let what = format!("{}: `{}`", self.label(tid), f.ks_id);
-        let cx = Cx::for_self(tid, &self.types[tid].fields, &what, 0);
+        let cx = Cx { cur_inst: Some(&f.ks_id), ..Cx::for_self(tid, &self.types[tid].fields, &what, 0) };
         let fid = names::field(&f.ks_id);
         let method = names::method(&f.ks_id);
         let n = ident(&self.types[id].rust_name);
@@ -514,7 +518,7 @@ impl Compiler<'_> {
         };
         let is_le = if self.types[tid].endian.is_dynamic() { quote!(let _is_le = self._is_le;) } else { quote!() };
         let doc = format!(" Parses `{}` from its processed bytes.", f.ks_id);
-        let (sl, self_ref, mp) = self.method_sig(tid);
+        let (sl, self_ref, mp) = self.method_sig(tid, &f.ks_id);
                 let ret = name_lifetimes(ret, &sl);
         Ok(quote! {
             #[doc = #doc]
@@ -898,6 +902,9 @@ impl Compiler<'_> {
                 }
                 (ElemTy::Str(..), ETy::Str) | (ElemTy::Bytes(_), ETy::Bytes) => t,
                 (ElemTy::Stream, ETy::Io) => quote!((#t).clone()),
+                (ElemTy::User { id: want, .. }, ETy::User(got)) if want == got => {
+                    quote!(::core::clone::Clone::clone(#t))
+                }
                 (ElemTy::Enum { id, .. }, ETy::Int) => {
                     let e = ident(&self.enums[*id].rust_name);
                     quote!(#e::from_i64(#t))

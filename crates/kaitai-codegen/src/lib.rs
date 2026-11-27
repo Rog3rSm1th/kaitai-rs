@@ -13,7 +13,7 @@ mod expr;
 mod names;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -459,6 +459,13 @@ struct Compiler<'s> {
     /// Set during emission when a signature changed in a way that needs
     /// another pass.
     retry: Cell<bool>,
+    /// Context arguments each instance method actually uses:
+    /// (type, instance) -> keys of `lazy_args`.
+    inst_uses: RefCell<HashMap<(usize, String), BTreeSet<String>>>,
+    /// Where a struct value came from: (type of the expression, tokens) ->
+    /// (tokens of the struct holding it, type of that struct). Gives the
+    /// `_parent` of a method call receiver.
+    owners: RefCell<HashMap<(usize, String), (proc_macro2::TokenStream, usize)>>,
     /// Types that store each type inline (for `_parent`).
     parents: Vec<Vec<usize>>,
     /// Set when an expression goes through a temporary struct or array (a
@@ -642,6 +649,8 @@ impl<'s> Compiler<'s> {
             ctx_params: RefCell::new(Vec::new()),
             lazy_args: RefCell::new(Vec::new()),
             retry: Cell::new(false),
+            inst_uses: RefCell::new(HashMap::new()),
+            owners: RefCell::new(HashMap::new()),
             parents: Vec::new(),
             temp_struct: Cell::new(false),
             temp_bytes: Cell::new(false),
@@ -942,7 +951,8 @@ impl<'s> Compiler<'s> {
             // The endianness of a parameter is irrelevant: it is never read.
             s => match parse_prim(s, &TypeEndian::Fixed(Endian::Le), Endian::Be, &what)? {
                 Some(p) => p,
-                None => bail!("{what}: parameters of type `{s}` are not supported yet"),
+                // A struct parameter: the callee keeps its own copy.
+                None => ElemTy::User { id: self.resolve_type(tid, s, &what)?, size: None, args: Vec::new(), boxed: false },
             },
         };
         if let Some(en) = &attr.enum_ {
@@ -1342,9 +1352,13 @@ impl<'s> Compiler<'s> {
         ps
     }
 
-    /// Context arguments of the instance methods of `tid`, sorted by name.
-    fn lazy_args_of(&self, tid: usize) -> Vec<CtxParam> {
-        let mut ps = self.lazy_args.borrow()[tid].clone();
+    /// Context arguments of the instance method `inst` of `tid`, sorted by
+    /// name.
+    fn lazy_args_of(&self, tid: usize, inst: &str) -> Vec<CtxParam> {
+        let uses = self.inst_uses.borrow();
+        let Some(used) = uses.get(&(tid, inst.to_string())) else { return Vec::new() };
+        let mut ps: Vec<CtxParam> =
+            self.lazy_args.borrow()[tid].iter().filter(|p| used.contains(&p.key)).cloned().collect();
         ps.sort_by(|a, b| a.field.ks_id.cmp(&b.field.ks_id));
         ps
     }
@@ -1470,6 +1484,7 @@ impl<'s> Compiler<'s> {
             let count = |c: &Self| -> usize {
                 c.ctx_params.borrow().iter().map(Vec::len).sum::<usize>()
                     + c.lazy_args.borrow().iter().map(Vec::len).sum::<usize>()
+                    + c.inst_uses.borrow().values().map(BTreeSet::len).sum::<usize>()
             };
             let before = count(&self);
             let tokens = self.emit()?;

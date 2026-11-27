@@ -35,6 +35,7 @@ fn lit_array_ty(ety: &ETy) -> TokenStream {
         ETy::Int => quote!(i64),
         ETy::Float => quote!(f64),
         ETy::Bytes => quote!(&'static [u8]),
+        ETy::Str => quote!(&'static str),
         ETy::LitArray(e, n) => {
             let t = lit_array_ty(e);
             quote!([#t; #n])
@@ -63,6 +64,19 @@ fn is_constant(t: &TokenStream) -> bool {
 fn bits_to_lit(bits: u64, in_bits: bool) -> TokenStream {
     let v = if in_bits { bits } else { bits.div_ceil(8) };
     int_lit(v as i64)
+}
+
+/// `a.b` -> `["a", "b"]`.
+fn chain_names(e: &Expr) -> Vec<String> {
+    match e {
+        Expr::Name(n) => vec![n.clone()],
+        Expr::Attr { e, name } => {
+            let mut v = chain_names(e);
+            v.push(name.clone());
+            v
+        }
+        other => unreachable!("context chains only contain names: {other:?}"),
+    }
 }
 
 /// `["a", "b"]` -> `a.b`.
@@ -233,18 +247,52 @@ impl Compiler<'_> {
     /// Arguments of a call to an instance method of `uid`: its `_parent` /
     /// `_root` values, evaluated in the caller's context. `own` is true when
     /// the receiver is `self` (the caller forwards its own arguments).
-    pub(crate) fn method_args(&self, uid: usize, own: bool, cx: &Cx) -> Result<Vec<TokenStream>> {
+    /// Records that the instance method being generated uses a context
+    /// argument.
+    fn use_lazy(&self, cx: &Cx, key: &str) {
+        if let Some(inst) = cx.cur_inst {
+            self.inst_uses.borrow_mut().entry((cx.tid, inst.to_string())).or_default().insert(key.to_string());
+        }
+    }
+
+    /// Remembers that `value` (a struct or array) is a field of `owner`.
+    fn set_owner(&self, cx: &Cx, value: &TokenStream, owner: TokenStream, owner_tid: usize) {
+        self.owners.borrow_mut().insert((cx.tid, value.to_string()), (owner, owner_tid));
+    }
+
+    fn owner_of(&self, cx: &Cx, value: &TokenStream) -> Option<(TokenStream, usize)> {
+        self.owners.borrow().get(&(cx.tid, value.to_string())).cloned()
+    }
+
+    pub(crate) fn method_args(
+        &self,
+        uid: usize,
+        inst: &str,
+        recv: &TokenStream,
+        cx: &Cx,
+    ) -> Result<Vec<TokenStream>> {
+        let own = recv.to_string() == "self";
         let mut out = Vec::new();
-        for p in self.lazy_args_of(uid) {
-            let arg = if p.root {
-                if self.root_of(uid) == cx.tid { p.rest.clone() } else { chain_expr("_root", &p.rest) }
-            } else if own || !self.parents[uid].contains(&cx.tid) {
-                // The receiver's parent is not the caller: forward `_parent`.
-                chain_expr("_parent", &p.rest)
+        for p in self.lazy_args_of(uid, inst) {
+            let owner = if p.root || own { None } else { self.owner_of(cx, recv) };
+            let (t, _) = if let Some((ot, otid)) = owner {
+                // The receiver is a field of `ot`: that is its `_parent`.
+                let mut v = (ot, ETy::User(otid));
+                for name in chain_names(&p.rest) {
+                    v = self.attr_of(v.0, v.1, &name, cx)?;
+                }
+                v
             } else {
-                p.rest.clone()
+                let arg = if p.root {
+                    if self.root_of(uid) == cx.tid { p.rest.clone() } else { chain_expr("_root", &p.rest) }
+                } else if own || !self.parents[uid].contains(&cx.tid) {
+                    // The receiver's parent is not the caller: forward `_parent`.
+                    chain_expr("_parent", &p.rest)
+                } else {
+                    p.rest.clone()
+                };
+                self.expr(&arg, cx)?
             };
-            let (t, _) = self.expr(&arg, cx)?;
             // Structs and arrays already are references; scalars are not.
             out.push(if p.field.is_scalar() { quote!(&(#t)) } else { t });
         }
@@ -257,9 +305,8 @@ impl Compiler<'_> {
             bail!("{what}: recursive instances (`{}`)", inst.ks_id);
         }
         let name = names::method(&inst.ks_id);
-        let own = recv.as_ref().is_some_and(|r| r.to_string() == "self");
         let margs = match &recv {
-            Some(_) => self.method_args(uid, own, cx)?,
+            Some(r) => self.method_args(uid, &inst.ks_id, r, cx)?,
             None => Vec::new(),
         };
         match (&inst.kind, recv) {
@@ -288,7 +335,11 @@ impl Compiler<'_> {
                 // Value type: generate the expression in the context of `uid`.
                 let label = format!("{}: instance `{}`", self.label(uid), inst.ks_id);
                 let scx = Cx::for_self(uid, &self.types[uid].fields, &label, cx.depth + 1);
-                let (_, ety, owned) = self.value_result(expr, &scx)?;
+                let (value, ety, owned) = self.value_result(expr, &scx)?;
+                // A constant (a lookup table...): use it directly.
+                if cond.is_none() && enum_id.is_none() && owned == Owned::No && is_constant(&value) {
+                    return Ok((value, ety));
+                }
                 let id = &inst.ks_id;
                 let call = match cond {
                     Some(_) => quote!((#r).#name(#(#margs),*)?.ok_or(::kaitai_rt::Error::MissingField(#id))?),
@@ -351,6 +402,20 @@ impl Compiler<'_> {
         if root && target == cx.tid {
             return self.expr(&rest_expr, cx);
         }
+        // `_root.a.b` seen from the type of `_root.a`, when it is the only
+        // object of that type: `a` is the current object.
+        if root && rest.len() > 1 && self.parents[cx.tid] == [target] {
+            let holders: Vec<&Field> = self.types[target]
+                .fields
+                .iter()
+                .filter(|f| matches!(f.elem, ElemTy::User { id, .. } if id == cx.tid))
+                .collect();
+            if let [f] = holders.as_slice() {
+                if f.ks_id == rest[0] && matches!(f.repeat, Repeat::None) && f.process.is_none() {
+                    return self.expr(&chain_from(&rest[1..]), cx);
+                }
+            }
+        }
         if cx.depth >= MAX_DEPTH {
             bail!("{what}: recursive `{base}` references");
         }
@@ -359,6 +424,7 @@ impl Compiler<'_> {
         if cx.self_mode {
             let lazy = self.lazy_args.borrow()[cx.tid].iter().find(|p| p.key == key).map(|p| p.field.clone());
             if let Some(f) = lazy {
+                self.use_lazy(cx, &key);
                 let arg = names::local(&f.ks_id);
                 return self.place_value(quote!((*#arg)), &f);
             }
@@ -452,6 +518,7 @@ impl Compiler<'_> {
                 };
                 if kind == CtxKind::MethodArg {
                     self.lazy_args.borrow_mut()[cx.tid].push(p);
+                    self.use_lazy(cx, &key);
                 } else {
                     self.ctx_params.borrow_mut()[cx.tid].push(p);
                 }
@@ -626,8 +693,7 @@ impl Compiler<'_> {
         let missing = quote!(::kaitai_rt::Error::MissingField(#id_str));
         let value = match place {
             PlaceOf::Recv(r) => {
-                let own = r.to_string() == "self";
-                let margs = self.method_args(owner, own, cx)?;
+                let margs = self.method_args(owner, &f.ks_id, &r, cx)?;
                 if f.cond.is_some() {
                     quote!((#r).#method(#(#margs),*)?.ok_or(#missing)?)
                 } else {
@@ -760,7 +826,7 @@ impl Compiler<'_> {
                         } else if vals.iter().all(|(_, t)| t.is_num()) {
                             let ts = vals.into_iter().map(|(t, ty)| to_f64(t, &ty));
                             (quote!([#(#ts),*]), ETy::LitArray(Box::new(ETy::Float), n))
-                        } else if vals.iter().all(|(_, t)| matches!(t, ETy::Bytes | ETy::LitArray(..)))
+                        } else if vals.iter().all(|(_, t)| matches!(t, ETy::Bytes | ETy::Str | ETy::LitArray(..)))
                             && vals.iter().all(|(_, t)| same(t, &vals[0].1))
                         {
                             let elem = vals[0].1.clone();
@@ -875,7 +941,13 @@ impl Compiler<'_> {
                 let (b, bty) = self.expr(e, cx)?;
                 let i = self.int_expr(idx, cx)?;
                 match bty {
-                    ETy::Array(el) => self.ref_value(quote!(::kaitai_rt::index(#b, #i)?), &el),
+                    ETy::Array(el) => {
+                        let v = self.ref_value(quote!(::kaitai_rt::index(#b, #i)?), &el);
+                        if let Some((ot, otid)) = self.owner_of(cx, &b) {
+                            self.set_owner(cx, &v.0, ot, otid);
+                        }
+                        v
+                    }
                     ETy::Bytes => (quote!((*::kaitai_rt::index(#b, #i)? as i64)), ETy::Int),
                     ETy::LitArray(elem, _) => (quote!((*::kaitai_rt::index(&#b, #i)?)), *elem),
                     other => bail!("{what}: cannot index {}", other.name()),
@@ -928,10 +1000,11 @@ impl Compiler<'_> {
 
     /// Static size of a field, in bits.
     fn field_bits(&self, f: &Field, what: &str) -> Result<u64> {
-        if f.cond.is_some() {
+        let elem = self.elem_bits(&f.elem, what)?;
+        // A conditional field only has a static size when it is empty.
+        if f.cond.is_some() && elem != 0 {
             bail!("{what}: `{}` is conditional, its size is not static", f.ks_id);
         }
-        let elem = self.elem_bits(&f.elem, what)?;
         match &f.repeat {
             Repeat::None => Ok(elem),
             Repeat::Expr(Expr::Int(n)) if *n >= 0 => Ok(elem * *n as u64),
@@ -1091,7 +1164,11 @@ impl Compiler<'_> {
                         self.processed_user(f, cx.tid, place, cx)?
                     } else if cx.self_mode {
                         let fid = names::field(n);
-                        self.place_value(quote!(self.#fid), f)?
+                        let v = self.place_value(quote!(self.#fid), f)?;
+                        if matches!(v.1, ETy::User(_) | ETy::Array(_)) {
+                            self.set_owner(cx, &v.0, quote!(self), cx.tid);
+                        }
+                        v
                     } else {
                         let l = names::local(n);
                         self.place_value(quote!(#l), f)?
@@ -1133,7 +1210,11 @@ impl Compiler<'_> {
                         self.processed_user(f, *uid, PlaceOf::Recv(b), cx)?
                     } else {
                         let fid = names::field(name);
-                        self.place_value(quote!((#b).#fid), f)?
+                        let v = self.place_value(quote!((#b).#fid), f)?;
+                        if matches!(v.1, ETy::User(_) | ETy::Array(_)) {
+                            self.set_owner(cx, &v.0, b.clone(), *uid);
+                        }
+                        v
                     }
                 } else if let Some(inst) = self.types[*uid].instances.iter().find(|i| i.ks_id == name) {
                     self.instance_value(*uid, inst, Some(b), cx)?
