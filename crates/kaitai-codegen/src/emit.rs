@@ -109,6 +109,7 @@ impl Compiler<'_> {
                 let n = ident(&self.enums[*id].rust_name);
                 quote!(#n)
             }
+            ElemTy::Stream => quote!(::kaitai_rt::Reader<'a>),
             ElemTy::Switch(id) => {
                 let sw = &self.switches[*id];
                 let n = ident(&sw.rust_name);
@@ -549,6 +550,7 @@ impl Compiler<'_> {
                 let n = ident(&self.enums[*id].rust_name);
                 quote!(#n::from_i64(#s as i64))
             }
+            ElemTy::Stream => bail!("{}: internal error: a stream is never read", cx.what),
             ElemTy::Switch(id) => {
                 let sw = &self.switches[*id];
                 let name = ident(&sw.rust_name);
@@ -646,6 +648,7 @@ impl Compiler<'_> {
                     quote!((#t as #r))
                 }
                 (ElemTy::Str(..), ETy::Str) | (ElemTy::Bytes(_), ETy::Bytes) => t,
+                (ElemTy::Stream, ETy::Io) => quote!((#t).clone()),
                 (ElemTy::Enum { id, .. }, ETy::Int) => {
                     let e = ident(&self.enums[*id].rust_name);
                     quote!(#e::from_i64(#t))

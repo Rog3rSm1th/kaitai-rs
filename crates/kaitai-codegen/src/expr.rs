@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// `a.b.c` where `a` is `_parent` or `_root` → `["_parent", "b", "c"]`.
-/// `_root._io…` / `_parent._io…` are not chains (handled as streams).
+/// `_root._io…` is not a chain: the root stream is always available.
 fn ctx_chain(base: &Expr, name: &str) -> Option<Vec<String>> {
     let mut chain = match base {
         Expr::Name(n) if n == "_parent" || n == "_root" => vec![n.clone()],
@@ -23,7 +23,7 @@ fn ctx_chain(base: &Expr, name: &str) -> Option<Vec<String>> {
         _ => return None,
     };
     chain.push(name.to_string());
-    if chain[1] == "_io" {
+    if chain[0] == "_root" && chain[1] == "_io" {
         return None;
     }
     Some(chain)
@@ -216,6 +216,14 @@ impl Compiler<'_> {
     /// (or, for `_root` inside the root type, a plain field access).
     fn ctx_value(&self, chain: &[String], cx: &Cx) -> Result<Typed> {
         let what = cx.what;
+        // `_parent.x._io.size`: pass the stream down, apply `.size` here.
+        if let Some(k) = chain.iter().position(|s| s == "_io").filter(|&k| k + 1 < chain.len()) {
+            let mut v = self.ctx_value(&chain[..=k], cx)?;
+            for name in &chain[k + 1..] {
+                v = self.attr_of(v.0, v.1, name, cx)?;
+            }
+            return Ok(v);
+        }
         let (base, rest) = chain.split_first().expect("non-empty chain");
         let rest_expr = chain_from(rest);
         let root = base == "_root";
@@ -252,6 +260,7 @@ impl Compiler<'_> {
                     ETy::Bool => ElemTy::Bits(1, crate::Endian::Be),
                     ETy::Str => ElemTy::Str(unsized_bytes(), Enc::Utf8),
                     ETy::Bytes => ElemTy::Bytes(unsized_bytes()),
+                    ETy::Io => ElemTy::Stream,
                     other => bail!(
                         "{what}: `{}` is a {}; only scalar values can be read through `{base}` for now",
                         chain.join("."),
@@ -325,6 +334,7 @@ impl Compiler<'_> {
             ElemTy::User { id, .. } => (r, ETy::User(*id)),
             ElemTy::Enum { .. } => (quote!((#r).to_i64()), ETy::Int),
             ElemTy::Switch(id) => (r, ETy::Opaque(*id)),
+            ElemTy::Stream => (r, ETy::Io),
         }
     }
 
@@ -519,6 +529,7 @@ impl Compiler<'_> {
                 },
                 _ => return dynamic(),
             },
+            ElemTy::Stream => return dynamic(),
         })
     }
 
@@ -630,8 +641,13 @@ impl Compiler<'_> {
     }
 
     fn attr(&self, e: &Expr, name: &str, cx: &Cx) -> Result<Typed> {
-        let what = cx.what;
         let (b, bty) = self.expr(e, cx)?;
+        self.attr_of(b, bty, name, cx)
+    }
+
+    /// `.name` on an already evaluated value.
+    fn attr_of(&self, b: TokenStream, bty: ETy, name: &str, cx: &Cx) -> Result<Typed> {
+        let what = cx.what;
         Ok(match (&bty, name) {
             (ETy::Io, "size") => (quote!(((#b).size() as i64)), ETy::Int),
             (ETy::Io, "pos") => (quote!(((#b).pos() as i64)), ETy::Int),

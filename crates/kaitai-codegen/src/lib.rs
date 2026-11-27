@@ -223,6 +223,9 @@ enum ElemTy {
     Enum { src: Box<ElemTy>, id: usize },
     /// `type: { switch-on: ..., cases: ... }`, index into `Compiler::switches`.
     Switch(usize),
+    /// A stream (`kaitai_rt::Reader`); only used by implicit parameters such
+    /// as `_parent.x._io`, never read from the input.
+    Stream,
 }
 
 /// What a `switch-on` produces when no case matches.
@@ -1176,7 +1179,7 @@ impl<'s> Compiler<'s> {
 
     fn elem_needs_lt(&self, e: &ElemTy) -> bool {
         match e {
-            ElemTy::Bytes(_) | ElemTy::Str(..) => true,
+            ElemTy::Bytes(_) | ElemTy::Str(..) | ElemTy::Stream => true,
             ElemTy::User { id, .. } => self.types[*id].needs_lt,
             ElemTy::Switch(id) => self.switches[*id].needs_lt,
             ElemTy::Prim(_) | ElemTy::Bits(..) | ElemTy::Enum { .. } => false,

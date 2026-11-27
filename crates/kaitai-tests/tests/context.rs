@@ -17,14 +17,18 @@ fn parent_and_root_values() {
     assert_eq!(c.sections[1].body.tag().unwrap(), "hi");
     assert!(c.sections[0].body.first_is_big().unwrap());
     assert!(!c.sections[1].body.first_is_big().unwrap());
+    // `_parent._io` is the stream the section was parsed from: the whole file.
+    assert_eq!(c.sections[1].body.parent_first_byte().unwrap(), 2);
+    assert_eq!(c.sections[1].body.parent_stream_size().unwrap(), data.len() as i64);
 }
 
 #[test]
 fn implicit_parameters_appear_in_standalone_parse() {
     // Parsed on its own, `section_body` needs the values its parent and root
-    // would have provided, sorted by name: `_parent.num_words`,
+    // would have provided, sorted by name: `_parent._io`, `_parent.num_words`,
     // `_root.header.tag`, `_root.header.word_size`.
-    let body = SectionBody::parse(&[9, 9, 9], 3, "x", 1).unwrap();
+    let parent_io = kaitai_rt::Reader::new(&[0]);
+    let body = SectionBody::parse(&[9, 9, 9], parent_io, 3, "x", 1).unwrap();
     assert_eq!(body.words, vec![&[9][..], &[9][..], &[9][..]]);
     assert_eq!(body.tag().unwrap(), "x");
 }

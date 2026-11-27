@@ -92,7 +92,8 @@ Supported:
   `type: name(args)`; they become arguments of `read`/`parse` and struct fields
 - `_parent.x` / `_root.x` as **implicit parameters**: the caller evaluates the
   value in its own context and passes it down, so there are no back-pointers.
-  Limits: scalar values only, `_parent` must be unambiguous (one parent type),
+  Streams (`_parent._io`, `_root.x._io`) are passed the same way. Limits:
+  scalar values and streams only, `_parent` must be unambiguous (one parent type),
   and the value must already be parsed when the child is. When a type is
   parsed on its own, these values are extra `parse` arguments (sorted by name,
   after the explicit parameters)
@@ -107,7 +108,7 @@ wrong parser), except `valid`, which is ignored with a warning.
 
 ### Official gallery coverage
 
-121 of the 192 formats of
+126 of the 192 formats of
 [kaitai_struct_formats](https://github.com/kaitai-io/kaitai_struct_formats)
 compile. The generated code for all of them type-checks; the only rustc
 diagnostic is a legitimate infinite-recursion warning caused by a bug in
@@ -120,7 +121,10 @@ In priority order (by number of gallery formats unblocked):
 
 1. `process` (xor, rol, zlib)
 2. integer `.to_s`, string methods (`substring`...)
-3. non-scalar `_parent` / `_root` values (struct references, arrays)
+3. arrays and structs through `_parent` / `_root` (e.g.
+   `_root.constant_pool[idx]` in instances): probably by passing the context
+   explicitly to instance methods (`entry.name(&root)`), keeping the
+   no-back-pointer design
 4. `valid`
 5. Conformance suite based on [`kaitai_struct_tests`](https://github.com/kaitai-io/kaitai_struct_tests)
 6. Benchmarks against the official Rust runtime

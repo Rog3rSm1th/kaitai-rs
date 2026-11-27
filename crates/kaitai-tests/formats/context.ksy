@@ -42,3 +42,10 @@ types:
         value: _root.header.tag
       first_is_big:
         value: words[0][0] > _parent.num_words
+      # Re-reads the parent's stream: the section starts with `num_words`.
+      parent_first_byte:
+        io: _parent._io
+        pos: 0
+        type: u1
+      parent_stream_size:
+        value: _parent._io.size
