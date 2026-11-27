@@ -13,6 +13,10 @@ pub mod instances {
     kaitai_rt::include_ksy!("instances");
 }
 
+pub mod imports {
+    kaitai_rt::include_ksy!("imports");
+}
+
 pub mod exprs {
     kaitai_rt::include_ksy!("exprs");
 }

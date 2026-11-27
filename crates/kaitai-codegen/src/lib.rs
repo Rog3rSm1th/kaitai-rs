@@ -12,9 +12,9 @@ mod emit;
 mod expr;
 mod names;
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
 use kaitai_expr::Expr;
@@ -27,6 +27,17 @@ pub struct Output {
     pub code: String,
     /// Avertissements (fonctionnalités ignorées…).
     pub warnings: Vec<String>,
+    /// Fichiers importés (pour `cargo:rerun-if-changed`).
+    pub dependencies: Vec<PathBuf>,
+}
+
+/// Options de compilation.
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    /// Dossiers où chercher les imports absolus (`/common/dos_datetime`),
+    /// comme l'option `-I` du compilateur officiel. Les imports relatifs sont
+    /// cherchés à côté du fichier qui importe, puis dans ces dossiers.
+    pub import_paths: Vec<PathBuf>,
 }
 
 /// Erreur de compilation.
@@ -48,18 +59,88 @@ macro_rules! bail {
 }
 pub(crate) use bail;
 
-/// Compile le contenu d'un fichier `.ksy`.
+/// Compile le contenu d'un fichier `.ksy`. Les imports relatifs ne sont
+/// cherchés que dans `opts.import_paths`.
 pub fn compile_str(src: &str) -> Result<Output> {
+    compile_str_with(src, &Options::default())
+}
+
+/// Comme [`compile_str`], avec des options.
+pub fn compile_str_with(src: &str, opts: &Options) -> Result<Output> {
     let spec = kaitai_ksy::parse(src).map_err(|e| Error(format!("YAML invalide : {e}")))?;
-    Compiler::new(&spec)?.run()
+    let loaded = load_imports(spec, None, opts)?;
+    Compiler::new(&loaded)?.run()
 }
 
 /// Compile un fichier `.ksy`.
 pub fn compile_file(path: impl AsRef<Path>) -> Result<Output> {
+    compile_file_with(path, &Options::default())
+}
+
+/// Comme [`compile_file`], avec des options.
+pub fn compile_file_with(path: impl AsRef<Path>, opts: &Options) -> Result<Output> {
     let path = path.as_ref();
+    let spec = read_spec(path)?;
+    let loaded = load_imports(spec, Some(path), opts)?;
+    Compiler::new(&loaded)?.run()
+}
+
+fn read_spec(path: &Path) -> Result<TypeSpec> {
     let src = std::fs::read_to_string(path)
         .map_err(|e| Error(format!("lecture de {} impossible : {e}", path.display())))?;
-    compile_str(&src)
+    kaitai_ksy::parse(&src).map_err(|e| Error(format!("{} : YAML invalide : {e}", path.display())))
+}
+
+/// Un fichier `.ksy` chargé : la racine (indice 0) puis ses imports.
+struct Loaded {
+    spec: TypeSpec,
+    path: Option<PathBuf>,
+}
+
+fn resolve_import(imp: &str, dir: Option<&Path>, opts: &Options) -> Result<PathBuf> {
+    let file = format!("{}.ksy", imp.trim_start_matches('/'));
+    let mut candidates = Vec::new();
+    if !imp.starts_with('/') {
+        if let Some(d) = dir {
+            candidates.push(d.join(&file));
+        }
+    }
+    candidates.extend(opts.import_paths.iter().map(|p| p.join(&file)));
+    match candidates.iter().find(|c| c.is_file()) {
+        Some(c) => Ok(c.clone()),
+        None => {
+            let tried: Vec<String> = candidates.iter().map(|c| c.display().to_string()).collect();
+            if tried.is_empty() {
+                bail!("import `{imp}` introuvable : aucun dossier d'import configuré (Options::import_paths)");
+            }
+            bail!("import `{imp}` introuvable (cherché : {})", tried.join(", "))
+        }
+    }
+}
+
+/// Charge récursivement les imports (chaque fichier une seule fois).
+fn load_imports(root: TypeSpec, root_path: Option<&Path>, opts: &Options) -> Result<Vec<Loaded>> {
+    let mut seen = HashSet::new();
+    if let Some(p) = root_path {
+        seen.insert(p.canonicalize().unwrap_or_else(|_| p.to_path_buf()));
+    }
+    let mut out = vec![Loaded { spec: root, path: root_path.map(Path::to_path_buf) }];
+    let mut queue = VecDeque::from([0usize]);
+    while let Some(i) = queue.pop_front() {
+        let imports = out[i].spec.meta.as_ref().map(|m| m.imports.clone()).unwrap_or_default();
+        let dir = out[i].path.as_deref().and_then(Path::parent).map(Path::to_path_buf);
+        for imp in imports {
+            let path = resolve_import(&imp, dir.as_deref(), opts)?;
+            let canon = path.canonicalize().unwrap_or_else(|_| path.clone());
+            if !seen.insert(canon) {
+                continue;
+            }
+            let spec = read_spec(&path)?;
+            out.push(Loaded { spec, path: Some(path) });
+            queue.push_back(out.len() - 1);
+        }
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------
@@ -174,6 +255,8 @@ struct Field {
 
 struct TypeInfo<'s> {
     spec: &'s TypeSpec,
+    /// `meta/id` du fichier qui définit ce type.
+    ns: String,
     /// Chemin depuis la racine (vide pour la racine).
     path: Vec<String>,
     rust_name: String,
@@ -203,6 +286,9 @@ struct EnumInfo {
 
 struct Compiler<'s> {
     root_id: String,
+    /// Types racines de chaque fichier (`meta/id` → type), imports compris.
+    roots: IndexMap<String, usize>,
+    dependencies: Vec<PathBuf>,
     title: Option<String>,
     types: Vec<TypeInfo<'s>>,
     enums: Vec<EnumInfo>,
@@ -313,29 +399,41 @@ fn parse_prim(s: &str, endian: Option<Endian>, what: &str) -> Result<Option<Elem
 }
 
 impl<'s> Compiler<'s> {
-    fn new(root: &'s TypeSpec) -> Result<Self> {
-        let meta = root.meta.as_ref();
-        let Some(root_id) = meta.and_then(|m| m.id.clone()) else {
-            bail!("meta/id est obligatoire");
+    fn new(loaded: &'s [Loaded]) -> Result<Self> {
+        let file_id = |l: &Loaded| -> Result<String> {
+            let origin = l.path.as_ref().map(|p| format!("{} : ", p.display())).unwrap_or_default();
+            match l.spec.meta.as_ref().and_then(|m| m.id.clone()) {
+                Some(id) if names::is_valid_id(&id) => Ok(id),
+                Some(id) => bail!("{origin}meta/id : identifiant invalide `{id}`"),
+                None => bail!("{origin}meta/id est obligatoire"),
+            }
         };
-        if !names::is_valid_id(&root_id) {
-            bail!("meta/id : identifiant invalide `{root_id}`");
-        }
+        let root = &loaded[0].spec;
+        let root_id = file_id(&loaded[0])?;
         let mut c = Compiler {
-            root_id,
-            title: meta.and_then(|m| m.title.clone()),
+            root_id: root_id.clone(),
+            roots: IndexMap::new(),
+            dependencies: loaded[1..].iter().filter_map(|l| l.path.clone()).collect(),
+            title: root.meta.as_ref().and_then(|m| m.title.clone()),
             types: Vec::new(),
             enums: Vec::new(),
             switches: Vec::new(),
             used_names: HashSet::new(),
             warnings: Vec::new(),
         };
-        c.collect(root, Vec::new(), None)?;
+        c.collect(root, Vec::new(), None, &root_id, false)?;
+        for l in &loaded[1..] {
+            let id = file_id(l)?;
+            if c.roots.contains_key(&id) {
+                bail!("{} : `meta/id: {id}` déjà défini par un autre fichier", l.path.as_ref().map_or(String::new(), |p| p.display().to_string()));
+            }
+            c.collect(&l.spec, Vec::new(), None, &id, true)?;
+        }
         Ok(c)
     }
 
     fn label(&self, tid: usize) -> String {
-        let mut s = self.root_id.clone();
+        let mut s = self.types[tid].ns.clone();
         for p in &self.types[tid].path {
             s.push_str("::");
             s.push_str(p);
@@ -351,21 +449,27 @@ impl<'s> Compiler<'s> {
     }
 
     // Phase 1 : types et enums.
-    fn collect(&mut self, spec: &'s TypeSpec, path: Vec<String>, parent: Option<usize>) -> Result<usize> {
+    fn collect(
+        &mut self,
+        spec: &'s TypeSpec,
+        path: Vec<String>,
+        parent: Option<usize>,
+        ns: &str,
+        imported: bool,
+    ) -> Result<usize> {
         let id = self.types.len();
-        let rust_name = if path.is_empty() {
-            names::camel(&self.root_id)
-        } else {
-            names::camel(&path.join("_"))
-        };
-        let label = if path.is_empty() { self.root_id.clone() } else { format!("{}::{}", self.root_id, path.join("::")) };
+        // Les types importés sont préfixés par l'id de leur fichier.
+        let name_path: Vec<String> =
+            if imported { std::iter::once(ns.to_string()).chain(path.iter().cloned()).collect() } else { path.clone() };
+        let rust_name = if path.is_empty() { names::camel(ns) } else { names::camel(&name_path.join("_")) };
+        let label = if path.is_empty() { ns.to_string() } else { format!("{ns}::{}", path.join("::")) };
         self.reserve_name(&rust_name, &label)?;
+        if parent.is_none() {
+            self.roots.insert(ns.to_string(), id);
+        }
 
         let meta = spec.meta.as_ref();
         if let Some(m) = meta {
-            if !m.imports.is_empty() {
-                bail!("{label} : `meta/imports` n'est pas encore supporté");
-            }
             if m.bit_endian.as_deref() == Some("le") {
                 bail!("{label} : `meta/bit-endian: le` n'est pas encore supporté");
             }
@@ -389,6 +493,7 @@ impl<'s> Compiler<'s> {
 
         self.types.push(TypeInfo {
             spec,
+            ns: ns.to_string(),
             path: path.clone(),
             rust_name,
             parent,
@@ -405,7 +510,7 @@ impl<'s> Compiler<'s> {
             if !names::is_valid_id(ename) {
                 bail!("{label} : nom d'enum invalide `{ename}`");
             }
-            let eid = self.collect_enum(&path, &label, ename, values)?;
+            let eid = self.collect_enum(&name_path, &label, ename, values)?;
             self.types[id].enums.insert(ename.clone(), eid);
         }
         for (cname, cspec) in &spec.types {
@@ -414,7 +519,7 @@ impl<'s> Compiler<'s> {
             }
             let mut p = path.clone();
             p.push(cname.clone());
-            let cid = self.collect(cspec, p, Some(id))?;
+            let cid = self.collect(cspec, p, Some(id), ns, imported)?;
             self.types[id].children.insert(cname.clone(), cid);
         }
         Ok(id)
@@ -479,8 +584,11 @@ impl<'s> Compiler<'s> {
             }
             match self.types[t].parent {
                 Some(p) => t = p,
-                None if *first == self.root_id => break 0,
-                None => bail!("{what} : type `{first}` introuvable"),
+                None if *first == self.types[t].ns => break t,
+                None => match self.roots.get(*first) {
+                    Some(&r) => break r,
+                    None => bail!("{what} : type `{first}` introuvable"),
+                },
             }
         };
         for seg in rest {
@@ -846,6 +954,6 @@ impl<'s> Compiler<'s> {
             self.root_id,
             prettyplease::unparse(&file)
         );
-        Ok(Output { code, warnings: self.warnings })
+        Ok(Output { code, warnings: self.warnings, dependencies: self.dependencies })
     }
 }
