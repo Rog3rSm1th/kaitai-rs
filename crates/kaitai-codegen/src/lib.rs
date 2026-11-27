@@ -356,7 +356,7 @@ struct Instance {
 struct CtxParam {
     /// The chain as written, e.g. `_parent.a.b` (identity of the parameter).
     key: String,
-    /// True for `_root.…`, false for `_parent.…`.
+    /// True for `_root....`, false for `_parent....`.
     root: bool,
     /// The chain without its first segment (`a.b`).
     rest: Expr,

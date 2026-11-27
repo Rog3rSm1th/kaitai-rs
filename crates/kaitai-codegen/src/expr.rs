@@ -14,8 +14,8 @@ use crate::{
     Prim, Repeat, Result,
 };
 
-/// `a.b.c` where `a` is `_parent` or `_root` → `["_parent", "b", "c"]`.
-/// `_root._io…` is not a chain: the root stream is always available.
+/// `a.b.c` where `a` is `_parent` or `_root` -> `["_parent", "b", "c"]`.
+/// `_root._io...` is not a chain: the root stream is always available.
 fn ctx_chain(base: &Expr, name: &str) -> Option<Vec<String>> {
     let mut chain = match base {
         Expr::Name(n) if n == "_parent" || n == "_root" => vec![n.clone()],
@@ -35,7 +35,7 @@ fn bits_to_lit(bits: u64, in_bits: bool) -> TokenStream {
     int_lit(v as i64)
 }
 
-/// `["a", "b"]` → `a.b`.
+/// `["a", "b"]` -> `a.b`.
 fn chain_from(names: &[String]) -> Expr {
     let mut e = Expr::Name(names[0].clone());
     for n in &names[1..] {
@@ -44,7 +44,7 @@ fn chain_from(names: &[String]) -> Expr {
     e
 }
 
-/// `base` + `a.b` → `base.a.b`.
+/// `base` + `a.b` -> `base.a.b`.
 pub(crate) fn chain_expr(base: &str, rest: &Expr) -> Expr {
     match rest {
         Expr::Name(n) => Expr::Attr { e: Box::new(Expr::Name(base.to_string())), name: n.clone() },
