@@ -17,6 +17,10 @@ pub mod imports {
     kaitai_rt::include_ksy!("imports");
 }
 
+pub mod params {
+    kaitai_rt::include_ksy!("params");
+}
+
 pub mod exprs {
     kaitai_rt::include_ksy!("exprs");
 }

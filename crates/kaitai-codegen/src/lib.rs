@@ -191,7 +191,13 @@ enum ElemTy {
     Bits(u32),
     Bytes(BytesSpec),
     Str(BytesSpec),
-    User { id: usize, size: Option<UserSize> },
+    User {
+        id: usize,
+        size: Option<UserSize>,
+        args: Vec<Expr>,
+        /// Stored as `Box<T>` to break a recursive type (see `box_recursion`).
+        boxed: bool,
+    },
     Enum { src: Box<ElemTy>, id: usize },
     /// `type: { switch-on: ..., cases: ... }`, index into `Compiler::switches`.
     Switch(usize),
@@ -247,6 +253,8 @@ struct Instance {
 #[derive(Debug, Clone)]
 struct Field {
     ks_id: String,
+    /// A type parameter (`params:`): passed to `read` instead of being read.
+    param: bool,
     doc: Option<String>,
     elem: ElemTy,
     repeat: Repeat,
@@ -482,9 +490,6 @@ impl<'s> Compiler<'s> {
             .and_then(|m| m.encoding.clone())
             .or_else(|| parent.and_then(|p| self.types[p].encoding.clone()));
 
-        if !spec.params.is_empty() {
-            bail!("{label}: `params` is not supported yet");
-        }
         for k in spec.extra.keys() {
             if !(k.starts_with('-') || k == "doc-ref" || k == "to-string") {
                 bail!("{label}: unknown or unsupported key `{k}`");
@@ -632,6 +637,15 @@ impl<'s> Compiler<'s> {
             let spec = self.types[tid].spec;
             let mut seen = HashSet::new();
             let mut fields = Vec::new();
+            // Parameters come first: they are available to every expression.
+            for (i, attr) in spec.params.iter().enumerate() {
+                let what = format!("{}: params[{i}]", self.label(tid));
+                let f = self.resolve_param(tid, attr, &what)?;
+                if !seen.insert(f.ks_id.clone()) {
+                    bail!("{what}: duplicate name `{}`", f.ks_id);
+                }
+                fields.push(f);
+            }
             for (i, attr) in spec.seq.iter().enumerate() {
                 let ks_id = attr.id.clone().unwrap_or_else(|| format!("unnamed{i}"));
                 let what = format!("{}: seq[{i}] `{ks_id}`", self.label(tid));
@@ -659,6 +673,40 @@ impl<'s> Compiler<'s> {
             self.types[tid].instances = instances;
         }
         Ok(())
+    }
+
+    fn resolve_param(&mut self, tid: usize, attr: &Attr, what: &str) -> Result<Field> {
+        let Some(id) = attr.id.clone() else { bail!("{what}: missing `id`") };
+        if !names::is_valid_id(&id) {
+            bail!("{what}: invalid identifier `{id}`");
+        }
+        let what = format!("{what} `{id}`");
+        let ty = match &attr.ty {
+            Some(Value::String(s)) => s.as_str(),
+            Some(v) => bail!("{what}: invalid `type` {v:?}"),
+            None => bail!("{what}: missing `type`"),
+        };
+        // Strings and byte arrays have no size here: only their Rust type matters.
+        let unsized_bytes = || BytesSpec { source: BytesSource::Eos, pad_right: None, terminate: None };
+        let mut elem = match ty {
+            "bool" => ElemTy::Bits(1),
+            "str" => ElemTy::Str(unsized_bytes()),
+            "bytes" => ElemTy::Bytes(unsized_bytes()),
+            // The endianness of a parameter is irrelevant: it is never read.
+            s => match parse_prim(s, Some(Endian::Le), &what)? {
+                Some(p) => p,
+                None => bail!("{what}: parameters of type `{s}` are not supported yet"),
+            },
+        };
+        if let Some(en) = &attr.enum_ {
+            if !matches!(elem, ElemTy::Prim(Prim { float: false, .. }) | ElemTy::Bits(_)) {
+                bail!("{what}: `enum` only applies to integers");
+            }
+            let segs: Vec<&str> = en.split("::").collect();
+            let eid = self.resolve_enum(tid, &segs, &what)?;
+            elem = ElemTy::Enum { src: Box::new(elem), id: eid };
+        }
+        Ok(Field { ks_id: id, param: true, doc: attr.doc.clone(), elem, repeat: Repeat::None, cond: None })
     }
 
     fn resolve_instance(&mut self, tid: usize, name: &str, attr: &Attr, what: &str) -> Result<Instance> {
@@ -738,7 +786,7 @@ impl<'s> Compiler<'s> {
             self.reserve_name(&name, &what)?;
             self.switches[sid].rust_name = name;
         }
-        Ok(Field { ks_id, doc: attr.doc.clone(), elem, repeat, cond })
+        Ok(Field { ks_id, param: false, doc: attr.doc.clone(), elem, repeat, cond })
     }
 
     fn resolve_switch(
@@ -788,7 +836,8 @@ impl<'s> Compiler<'s> {
                         ..attr.clone()
                     };
                     let elem = self.resolve_elem(tid, &case_attr, what)?;
-                    let base = names::camel(tyname.rsplit("::").next().unwrap_or(tyname));
+                    let bare = tyname.split('(').next().unwrap_or(tyname);
+                    let base = names::camel(bare.rsplit("::").next().unwrap_or(bare));
                     let mut name = base.clone();
                     let mut n = 2;
                     while name == "Raw" || name == "Unmatched" || variants.iter().any(|(v, _)| *v == name) {
@@ -854,7 +903,21 @@ impl<'s> Compiler<'s> {
                     }
                     return Ok(p);
                 }
-                let id = self.resolve_type(tid, s, what)?;
+                // `name(arg1, arg2)`: arguments are parsed as an array literal.
+                let (name, args) = match s.split_once('(') {
+                    Some((name, rest)) => {
+                        let Some(inner) = rest.strip_suffix(')') else {
+                            bail!("{what}: malformed type `{s}`");
+                        };
+                        match kaitai_expr::parse(&format!("[{inner}]")) {
+                            Ok(Expr::Array(args)) => (name.trim(), args),
+                            Ok(_) => unreachable!("an array literal parses as an array"),
+                            Err(e) => bail!("{what}: arguments of `{s}`: {e}"),
+                        }
+                    }
+                    None => (s, Vec::new()),
+                };
+                let id = self.resolve_type(tid, name, what)?;
                 let size = if let Some(sz) = &attr.size {
                     Some(UserSize::Size(parse_expr(sz, what)?))
                 } else if attr.size_eos {
@@ -862,7 +925,7 @@ impl<'s> Compiler<'s> {
                 } else {
                     None
                 };
-                Ok(ElemTy::User { id, size })
+                Ok(ElemTy::User { id, size, args, boxed: false })
             }
         }
     }
@@ -907,6 +970,76 @@ impl<'s> Compiler<'s> {
         Ok(BytesSpec { source, pad_right, terminate })
     }
 
+    /// Nodes of the "stored inline" graph: types, then switch enums.
+    fn inline_edges(&self, node: usize) -> Vec<usize> {
+        let n = self.types.len();
+        let target = |e: &ElemTy| match e {
+            ElemTy::User { id, .. } => Some(*id),
+            ElemTy::Switch(s) => Some(n + s),
+            _ => None,
+        };
+        if node < n {
+            // `Vec` already adds indirection; `Option` does not.
+            self.types[node]
+                .fields
+                .iter()
+                .filter(|f| matches!(f.repeat, Repeat::None))
+                .filter_map(|f| target(&f.elem))
+                .collect()
+        } else {
+            self.switches[node - n].variants.iter().filter_map(|(_, e)| target(e)).collect()
+        }
+    }
+
+    fn reaches(&self, from: usize, to: usize) -> bool {
+        let mut seen = HashSet::new();
+        let mut stack = vec![from];
+        while let Some(x) = stack.pop() {
+            if x == to {
+                return true;
+            }
+            if seen.insert(x) {
+                stack.extend(self.inline_edges(x));
+            }
+        }
+        false
+    }
+
+    // Phase 2b: a type stored inline in itself (directly or through other
+    // types / switch enums) would have an infinite size. Every inline edge
+    // that closes such a cycle is boxed.
+    fn box_recursion(&mut self) {
+        let n = self.types.len();
+        let closes_cycle = |c: &Self, from: usize, e: &ElemTy| match e {
+            ElemTy::User { id, .. } => c.reaches(*id, from),
+            _ => false,
+        };
+        let mut to_box = Vec::new();
+        for t in 0..n {
+            for (i, f) in self.types[t].fields.iter().enumerate() {
+                if matches!(f.repeat, Repeat::None) && closes_cycle(self, t, &f.elem) {
+                    to_box.push((t, Some(i), 0));
+                }
+            }
+        }
+        for s in 0..self.switches.len() {
+            for (v, (_, e)) in self.switches[s].variants.iter().enumerate() {
+                if closes_cycle(self, n + s, e) {
+                    to_box.push((s, None, v));
+                }
+            }
+        }
+        for (owner, field, variant) in to_box {
+            let elem = match field {
+                Some(i) => &mut self.types[owner].fields[i].elem,
+                None => &mut self.switches[owner].variants[variant].1,
+            };
+            if let ElemTy::User { boxed, .. } = elem {
+                *boxed = true;
+            }
+        }
+    }
+
     fn elem_needs_lt(&self, e: &ElemTy) -> bool {
         match e {
             ElemTy::Bytes(_) | ElemTy::Str(_) => true,
@@ -945,6 +1078,7 @@ impl<'s> Compiler<'s> {
 
     fn run(mut self) -> Result<Output> {
         self.resolve_fields()?;
+        self.box_recursion();
         self.compute_lifetimes();
         let tokens = self.emit()?;
         let file: syn::File = syn::parse2(tokens)

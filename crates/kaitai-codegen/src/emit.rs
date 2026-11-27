@@ -99,6 +99,10 @@ impl Compiler<'_> {
             ElemTy::Bits(n) => bits_ty(*n),
             ElemTy::Bytes(_) => quote!(&'a [u8]),
             ElemTy::Str(_) => quote!(&'a str),
+            ElemTy::User { id, boxed: true, .. } => {
+                let t = self.type_ref(*id);
+                quote!(::std::boxed::Box<#t>)
+            }
             ElemTy::User { id, .. } => self.type_ref(*id),
             ElemTy::Enum { id, .. } => {
                 let n = ident(&self.enums[*id].rust_name);
@@ -196,6 +200,8 @@ impl Compiler<'_> {
         let mut decls = Vec::new();
         let mut reads = Vec::new();
         let mut inits = Vec::new();
+        let mut params = Vec::new();
+        let mut param_names = Vec::new();
         for (i, f) in fields.iter().enumerate() {
             let what = format!("{}: `{}`", self.label(tid), f.ks_id);
             let cx = Cx {
@@ -208,10 +214,15 @@ impl Compiler<'_> {
                 self_mode: false,
                 depth: 0,
             };
-            reads.push(self.emit_field_read(f, &cx)?);
             let fid = names::field(&f.ks_id);
             let local = names::local(&f.ks_id);
             let ty = self.field_rust_ty(f);
+            if f.param {
+                params.push(quote!(#local: #ty));
+                param_names.push(local.clone());
+            } else {
+                reads.push(self.emit_field_read(f, &cx)?);
+            }
             let fdoc = doc_attr(f.doc.as_deref());
             decls.push(quote!(#fdoc pub #fid: #ty,));
             inits.push(quote!(#fid: #local));
@@ -242,12 +253,12 @@ impl Compiler<'_> {
             #[allow(unused_parens, unused_variables, unused_mut, unreachable_patterns, clippy::all)]
             impl #lt #name #lt {
                 /// Parses from an in-memory buffer (zero-copy).
-                pub fn parse(#parse_sig) -> ::kaitai_rt::Result<Self> {
-                    Self::read(&mut ::kaitai_rt::Reader::new(data))
+                pub fn parse(#parse_sig #(, #params)*) -> ::kaitai_rt::Result<Self> {
+                    Self::read(&mut ::kaitai_rt::Reader::new(data) #(, #param_names)*)
                 }
 
                 /// Parses from a stream, starting at its current position.
-                pub fn read(io: &mut #io_ty) -> ::kaitai_rt::Result<Self> {
+                pub fn read(io: &mut #io_ty #(, #params)*) -> ::kaitai_rt::Result<Self> {
                     #(#reads)*
                     Ok(Self { #(#inits),* })
                 }
@@ -382,21 +393,27 @@ impl Compiler<'_> {
                 let b = self.emit_bytes(b, cx)?;
                 quote!(::kaitai_rt::bytes_to_str(#b)?)
             }
-            ElemTy::User { id, size } => {
+            ElemTy::User { id, size, args, boxed } => {
                 let n = ident(&self.types[*id].rust_name);
-                match size {
-                    None => quote!(#n::read(io)?),
+                let args = self.emit_args(*id, args, cx)?;
+                let read = match size {
+                    None => quote!(#n::read(io #(, #args)*)?),
                     Some(UserSize::Size(s)) => {
                         let s = self.int_expr(s, cx)?;
                         quote!({
                             let mut _sub = io.substream(::kaitai_rt::to_usize(#s)?)?;
-                            #n::read(&mut _sub)?
+                            #n::read(&mut _sub #(, #args)*)?
                         })
                     }
                     Some(UserSize::Eos) => quote!({
                         let mut _sub = io.substream_full();
-                        #n::read(&mut _sub)?
+                        #n::read(&mut _sub #(, #args)*)?
                     }),
+                };
+                if *boxed {
+                    quote!(::std::boxed::Box::new(#read))
+                } else {
+                    read
                 }
             }
             ElemTy::Enum { src, id } => {
@@ -451,6 +468,50 @@ impl Compiler<'_> {
                 })
             }
         })
+    }
+
+    /// Arguments passed to the `read` of type `id`, converted to the declared
+    /// parameter types.
+    fn emit_args(&self, id: usize, args: &[Expr], cx: &Cx) -> Result<Vec<TokenStream>> {
+        let what = cx.what;
+        let params: Vec<&Field> = self.types[id].fields.iter().filter(|f| f.param).collect();
+        if params.len() != args.len() {
+            bail!(
+                "{what}: `{}` expects {} argument(s), {} given",
+                self.label(id),
+                params.len(),
+                args.len()
+            );
+        }
+        let mut out = Vec::new();
+        for (p, a) in params.iter().zip(args) {
+            let (t, ty) = self.expr(a, cx)?;
+            let mismatch = || -> Result<TokenStream> {
+                bail!("{what}: argument `{}` expects a different type, found {}", p.ks_id, ty.name())
+            };
+            out.push(match (&p.elem, &ty) {
+                (ElemTy::Prim(prim), ETy::Int) if !prim.float => {
+                    let r = ident(prim.rust);
+                    quote!((#t as #r))
+                }
+                (ElemTy::Prim(prim), ETy::Int | ETy::Float) if prim.float => {
+                    let r = ident(prim.rust);
+                    quote!((#t as #r))
+                }
+                (ElemTy::Bits(1), ETy::Bool) => t,
+                (ElemTy::Bits(n), ETy::Int) if *n > 1 => {
+                    let r = bits_ty(*n);
+                    quote!((#t as #r))
+                }
+                (ElemTy::Str(_), ETy::Str) | (ElemTy::Bytes(_), ETy::Bytes) => t,
+                (ElemTy::Enum { id, .. }, ETy::Int) => {
+                    let e = ident(&self.enums[*id].rust_name);
+                    quote!(#e::from_i64(#t))
+                }
+                _ => mismatch()?,
+            });
+        }
+        Ok(out)
     }
 
     fn emit_bytes(&self, b: &BytesSpec, cx: &Cx) -> Result<TokenStream> {

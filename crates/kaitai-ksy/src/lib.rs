@@ -22,7 +22,7 @@ pub struct TypeSpec {
     #[serde(default)]
     pub instances: IndexMap<String, Attr>,
     #[serde(default)]
-    pub params: Vec<Value>,
+    pub params: Vec<Attr>,
     #[serde(flatten)]
     pub extra: IndexMap<String, Value>,
 }
