@@ -33,12 +33,15 @@ pub(crate) struct Cx<'f> {
     pub depth: u8,
     /// `parent:` of the field being read: what its type sees as `_parent`.
     pub parent_override: Option<&'f Expr>,
+    /// The repeated field being read: inside its loop, its own name means the
+    /// elements read so far (`_v`).
+    pub building: Option<&'f Field>,
 }
 
 impl<'f> Cx<'f> {
     /// Context of an instance method of type `tid`.
     pub fn for_self(tid: usize, all: &'f [Field], what: &'f str, depth: u8) -> Self {
-        Cx { tid, prior: all, all, underscore: None, in_repeat: false, what, self_mode: true, depth, parent_override: None }
+        Cx { tid, prior: all, all, underscore: None, in_repeat: false, what, self_mode: true, depth, parent_override: None, building: None }
     }
 }
 
@@ -229,6 +232,7 @@ impl Compiler<'_> {
                 self_mode: false,
                 depth: 0,
                 parent_override: None,
+                building: None,
             };
             let fid = names::field(&f.ks_id);
             let local = names::local(&f.ks_id);
@@ -274,6 +278,7 @@ impl Compiler<'_> {
                     self_mode: false,
                     depth: 0,
                 parent_override: None,
+                building: None,
                 };
                 let (on, on_ty) = self.expr(on, &cx)?;
                 let mut arms = Vec::new();
@@ -544,18 +549,25 @@ impl Compiler<'_> {
     }
 
     fn emit_field_value_unchecked(&self, f: &Field, cx: &Cx) -> Result<TokenStream> {
-        let elem_cx = Cx { in_repeat: !matches!(f.repeat, Repeat::None), parent_override: f.parent.as_ref(), ..*cx };
+        let repeated = !matches!(f.repeat, Repeat::None);
+        let elem_cx = Cx {
+            in_repeat: repeated,
+            parent_override: f.parent.as_ref(),
+            building: if repeated && !cx.self_mode { Some(f) } else { None },
+            ..*cx
+        };
         let elem = match &f.process {
             Some(p) => self.emit_processed(f, p, &elem_cx)?,
             None => self.emit_elem(&f.elem, &elem_cx)?,
         };
+        let elem_ty = self.elem_rust_ty(&f.elem);
         let value = match &f.repeat {
             Repeat::None => elem,
             Repeat::Expr(e) => {
                 let n = self.int_expr(e, cx)?;
                 quote!({
                     let _n = ::kaitai_rt::to_usize(#n)?;
-                    let mut _v = ::std::vec::Vec::with_capacity(_n.min(4096));
+                    let mut _v: ::std::vec::Vec<#elem_ty> = ::std::vec::Vec::with_capacity(_n.min(4096));
                     for _ in 0.._n {
                         _v.push(#elem);
                     }
@@ -563,7 +575,7 @@ impl Compiler<'_> {
                 })
             }
             Repeat::Eos => quote!({
-                let mut _v = ::std::vec::Vec::new();
+                let mut _v: ::std::vec::Vec<#elem_ty> = ::std::vec::Vec::new();
                 while !io.is_eof() {
                     _v.push(#elem);
                 }
@@ -573,7 +585,7 @@ impl Compiler<'_> {
                 let ucx = Cx { underscore: Some(&f.elem), ..elem_cx };
                 let stop = self.bool_expr(e, &ucx)?;
                 quote!({
-                    let mut _v = ::std::vec::Vec::new();
+                    let mut _v: ::std::vec::Vec<#elem_ty> = ::std::vec::Vec::new();
                     loop {
                         let _elem = #elem;
                         let _stop = {

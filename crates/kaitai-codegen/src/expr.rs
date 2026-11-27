@@ -897,6 +897,10 @@ impl Compiler<'_> {
             "_index" => bail!("{what}: `_index` can only be used inside a repeat"),
             "_root" => (quote!(), ETy::Root),
             "_parent" => bail!("{what}: `{n}` is not supported yet"),
+            _ if cx.building.is_some_and(|f| f.ks_id == n) => {
+                let f = cx.building.expect("checked");
+                (quote!((&_v)), ETy::Array(Box::new(f.elem.clone())))
+            }
             _ => {
                 if let Some(f) = cx.prior.iter().find(|f| f.ks_id == n) {
                     if f.process.is_some() && matches!(f.elem, ElemTy::User { .. }) {
