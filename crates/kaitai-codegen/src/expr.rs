@@ -164,6 +164,9 @@ pub(crate) enum Owned {
     Bytes,
     Str,
     Struct,
+    /// A struct parsed from a buffer owned by `self`: returned by value,
+    /// borrowing `self`.
+    SelfStruct,
 }
 
 /// Where a processed user field lives.
@@ -387,7 +390,7 @@ impl Compiler<'_> {
                         self.temp_bytes.set(true);
                         (quote!((&*(#call))), ety)
                     }
-                    Owned::Struct => {
+                    Owned::Struct | Owned::SelfStruct => {
                         self.temp_struct.set(true);
                         (quote!((&(#call))), ety)
                     }
@@ -600,7 +603,13 @@ impl Compiler<'_> {
             quote!((&#place))
         };
         if !matches!(f.repeat, Repeat::None) {
-            return Ok((r, ETy::Array(Box::new(f.elem.clone()))));
+            // Repeated processed bytes: each element is an owned `Vec<u8>`.
+            let elem = if f.process.is_some() && matches!(f.elem, ElemTy::Bytes(_)) {
+                ElemTy::Bytes(BytesSpec { source: BytesSource::Owned, pad_right: None, terminate: None, term_width: 1 })
+            } else {
+                f.elem.clone()
+            };
+            return Ok((r, ETy::Array(Box::new(elem))));
         }
         if f.process.is_some() {
             // The processed bytes; a processed user type is only reachable
@@ -617,6 +626,7 @@ impl Compiler<'_> {
             ElemTy::Prim(_) => (quote!((*#r as i64)), ETy::Int),
             ElemTy::Bits(1, _) => (quote!((*#r)), ETy::Bool),
             ElemTy::Bits(..) => (quote!((*#r as i64)), ETy::Int),
+            ElemTy::Bytes(BytesSpec { source: BytesSource::Owned, .. }) => (quote!((&(#r)[..])), ETy::Bytes),
             ElemTy::Bytes(_) => (quote!((*#r)), ETy::Bytes),
             ElemTy::Str(_, Enc::Utf8) => (quote!((*#r)), ETy::Str),
             ElemTy::Str(_, Enc::Decoded(_)) => (quote!((&**#r)), ETy::Str),
@@ -645,11 +655,7 @@ impl Compiler<'_> {
         let owned = match &ety {
             ETy::Bytes if tb => Owned::Bytes,
             ETy::Str if tb => Owned::Str,
-            _ if struct_ref && tself => bail!(
-                "{}: returning a {} parsed from a processed buffer is not supported yet",
-                cx.what,
-                ety.name()
-            ),
+            _ if struct_ref && tself => Owned::SelfStruct,
             _ if struct_ref && ts => Owned::Struct,
             _ => Owned::No,
         };
@@ -685,7 +691,7 @@ impl Compiler<'_> {
             Owned::No => (self.ety_rust_ty(ety, what)?, val),
             Owned::Bytes => (quote!(::std::vec::Vec<u8>), quote!((#val).to_vec())),
             Owned::Str => (quote!(::std::string::String), quote!((#val).to_string())),
-            Owned::Struct => {
+            Owned::Struct | Owned::SelfStruct => {
                 let ty = match ety {
                     ETy::User(id) => {
                         let n = ident(&self.types[*id].rust_name);
@@ -701,6 +707,12 @@ impl Compiler<'_> {
                         if sw.needs_lt { quote!(#n<'a>) } else { quote!(#n) }
                     }
                     _ => unreachable!("only structs are returned as clones"),
+                };
+                // Borrowing `self` rather than the input.
+                let ty = if owned == Owned::SelfStruct {
+                    ty.to_string().replace("'a", "'_").parse().expect("valid type")
+                } else {
+                    ty
                 };
                 let val = if matches!(ety, ETy::Array(_)) {
                     quote!((#val).to_vec())
@@ -725,17 +737,17 @@ impl Compiler<'_> {
     /// A processed user type, parsed from its stored bytes: inline while
     /// parsing (`f_x` is a local `Vec<u8>`), through its method otherwise.
     fn processed_user(&self, f: &Field, owner: usize, place: PlaceOf, cx: &Cx) -> Result<Typed> {
-        let ElemTy::User { id, args, .. } = &f.elem else { unreachable!("processed user field") };
         let method = names::method(&f.ks_id);
         let id_str = &f.ks_id;
         // The parsed struct is a temporary; its strings and byte arrays
         // borrow the processed buffer, which lives in the owner.
         self.temp_self.set(true);
         let missing = quote!(::kaitai_rt::Error::MissingField(#id_str));
+        let repeated = !matches!(f.repeat, Repeat::None);
         let value = match place {
             PlaceOf::Recv(r) => {
                 let margs = self.method_args(owner, &f.ks_id, &r, cx)?;
-                if f.cond.is_some() {
+                if f.cond.is_some() && !repeated {
                     quote!((#r).#method(#(#margs),*)?.ok_or(#missing)?)
                 } else {
                     quote!((#r).#method(#(#margs),*)?)
@@ -743,17 +755,23 @@ impl Compiler<'_> {
             }
             PlaceOf::Local => {
                 let l = names::local(&f.ks_id);
-                let bytes = if f.cond.is_some() { quote!(#l.as_ref().ok_or(#missing)?) } else { quote!(&#l) };
-                let n = ident(&self.types[*id].rust_name);
                 let ocx = Cx { tid: owner, ..*cx };
-                let args = self.emit_args(*id, args, &ocx)?;
-                quote!({
-                    let mut _sub = ::kaitai_rt::Reader::new(#bytes);
-                    #n::_read(&mut _sub, _root_io #(, #args)*)?
-                })
+                let p = self.parse_processed(&f.elem, quote!(_b), &ocx)?;
+                if repeated {
+                    quote!(#l.iter().map(|_b| -> ::kaitai_rt::Result<_> { Ok(#p) }).collect::<::kaitai_rt::Result<::std::vec::Vec<_>>>()?)
+                } else {
+                    let bytes = if f.cond.is_some() { quote!(#l.as_ref().ok_or(#missing)?) } else { quote!(&#l) };
+                    quote!({ let _b: &[u8] = #bytes; #p })
+                }
             }
         };
-        Ok((quote!((&#value)), ETy::User(*id)))
+        let ety = match (&f.elem, repeated) {
+            (_, true) => ETy::Array(Box::new(f.elem.clone())),
+            (ElemTy::User { id, .. }, false) => ETy::User(*id),
+            (ElemTy::Switch(sid), false) => ETy::Opaque(*sid),
+            _ => unreachable!("processed struct"),
+        };
+        Ok((quote!((&#value)), ety))
     }
 
     /// Translates an expression. A `switch-on` value whose cases are all
@@ -905,10 +923,14 @@ impl Compiler<'_> {
                 // A branch borrowing a temporary (a computed string...) would
                 // outlive it: such ternaries produce an owned value instead.
                 let before = self.temp_bytes.replace(false);
+                let before_s = (self.temp_struct.replace(false), self.temp_self.replace(false));
                 let (t, tt) = self.expr(then, cx)?;
                 let (f, ft) = self.expr(else_, cx)?;
                 let temp = self.temp_bytes.get();
                 self.temp_bytes.set(before || temp);
+                let temp_s = self.temp_struct.get() || self.temp_self.get();
+                self.temp_struct.set(before_s.0 || self.temp_struct.get());
+                self.temp_self.set(before_s.1 || self.temp_self.get());
                 match (&tt, &ft) {
                     (ETy::Str, ETy::Str) if temp => (
                         quote!((&*(if #c {
@@ -926,6 +948,15 @@ impl Compiler<'_> {
                     | (ETy::Bool, ETy::Bool)
                     | (ETy::Str, ETy::Str)
                     | (ETy::Bytes, ETy::Bytes) => (quote!((if #c { #t } else { #f })), tt),
+                    // A branch borrowing a temporary struct: clone both.
+                    (ETy::User(a), ETy::User(b)) if a == b && temp_s => (
+                        quote!((&(if #c {
+                            ::core::clone::Clone::clone(#t)
+                        } else {
+                            ::core::clone::Clone::clone(#f)
+                        }))),
+                        tt,
+                    ),
                     (ETy::User(a), ETy::User(b)) if a == b => (quote!((if #c { #t } else { #f })), tt),
                     // An array read from the input and a literal table of
                     // byte arrays: both become `&[&[u8]]`.
@@ -1213,7 +1244,7 @@ impl Compiler<'_> {
             }
             _ => {
                 if let Some(f) = cx.prior.iter().find(|f| f.ks_id == n) {
-                    if f.process.is_some() && matches!(f.elem, ElemTy::User { .. }) {
+                    if f.process.is_some() && matches!(f.elem, ElemTy::User { .. } | ElemTy::Switch(_)) {
                         let place = if cx.self_mode { PlaceOf::Recv(quote!(self)) } else { PlaceOf::Local };
                         self.processed_user(f, cx.tid, place, cx)?
                     } else if cx.self_mode {
@@ -1261,7 +1292,7 @@ impl Compiler<'_> {
             }
             (ETy::User(uid), _) => {
                 if let Some(f) = self.types[*uid].fields.iter().find(|f| f.ks_id == name) {
-                    if f.process.is_some() && matches!(f.elem, ElemTy::User { .. }) {
+                    if f.process.is_some() && matches!(f.elem, ElemTy::User { .. } | ElemTy::Switch(_)) {
                         self.processed_user(f, *uid, PlaceOf::Recv(b), cx)?
                     } else {
                         let fid = names::field(name);

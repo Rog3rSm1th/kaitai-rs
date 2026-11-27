@@ -43,12 +43,15 @@ pub(crate) struct Cx<'f> {
     /// Inside a lazily read instance: `io` is the instance's stream, and
     /// `_io` in expressions means the type's own stream (`_tio`).
     pub type_io: bool,
+    /// Reading a switch-on from processed bytes: `io` is already its
+    /// substream.
+    pub no_switch_size: bool,
 }
 
 impl<'f> Cx<'f> {
     /// Context of an instance method of type `tid`.
     pub fn for_self(tid: usize, all: &'f [Field], what: &'f str, depth: u8) -> Self {
-        Cx { tid, prior: all, all, underscore: None, in_repeat: false, what, self_mode: true, depth, parent_override: None, building: None, lazy_forward: false, cur_inst: None, type_io: false }
+        Cx { tid, prior: all, all, underscore: None, in_repeat: false, what, self_mode: true, depth, parent_override: None, building: None, lazy_forward: false, cur_inst: None, type_io: false, no_switch_size: false }
     }
 }
 
@@ -181,6 +184,7 @@ impl Compiler<'_> {
             }
             ElemTy::Bits(1, _) => quote!(bool),
             ElemTy::Bits(n, _) => bits_ty(*n),
+            ElemTy::Bytes(BytesSpec { source: BytesSource::Owned, .. }) => quote!(::std::vec::Vec<u8>),
             ElemTy::Bytes(_) => quote!(&'a [u8]),
             ElemTy::Str(_, Enc::Utf8) => quote!(&'a str),
             ElemTy::Str(_, Enc::Decoded(_)) => quote!(::std::borrow::Cow<'a, str>),
@@ -348,6 +352,7 @@ impl Compiler<'_> {
                 lazy_forward: false,
                 cur_inst: None,
                 type_io: false,
+                no_switch_size: false,
             };
             let fid = names::field(&f.ks_id);
             let local = names::local(&f.ks_id);
@@ -392,8 +397,8 @@ impl Compiler<'_> {
             methods.push(self.emit_instance_method(tid, inst)?);
         }
         for f in fields.iter().filter(|f| f.process.is_some()) {
-            if let ElemTy::User { id, args, .. } = &f.elem {
-                methods.push(self.emit_processed_method(tid, f, *id, args)?);
+            if matches!(f.elem, ElemTy::User { .. } | ElemTy::Switch(_)) {
+                methods.push(self.emit_processed_method(tid, f)?);
             }
         }
         // Computed endianness: evaluated on entry, or received from the caller.
@@ -416,6 +421,7 @@ impl Compiler<'_> {
                 lazy_forward: false,
                 cur_inst: None,
                 type_io: false,
+                no_switch_size: false,
                 };
                 let (on, on_ty) = self.expr(on, &cx)?;
                 let mut arms = Vec::new();
@@ -613,21 +619,53 @@ impl Compiler<'_> {
     }
 
     /// `fn x(&self)` parsing a processed user type from its stored bytes.
-    fn emit_processed_method(&self, tid: usize, f: &Field, id: usize, args: &[Expr]) -> Result<TokenStream> {
+    /// Parses a user type or switch-on value from processed bytes.
+    pub(crate) fn parse_processed(&self, elem: &ElemTy, bytes: TokenStream, cx: &Cx) -> Result<TokenStream> {
+        Ok(match elem {
+            ElemTy::User { id, args, .. } => {
+                let n = ident(&self.types[*id].rust_name);
+                let args = self.emit_args(*id, args, cx)?;
+                quote!({
+                    let mut _sub = ::kaitai_rt::Reader::new(#bytes);
+                    #n::_read(&mut _sub, _root_io #(, #args)*)?
+                })
+            }
+            ElemTy::Switch(_) => {
+                let read = self.emit_elem(elem, &Cx { no_switch_size: true, ..*cx })?;
+                quote!({
+                    let mut _sub = ::kaitai_rt::Reader::new(#bytes);
+                    let io = &mut _sub;
+                    #read
+                })
+            }
+            _ => bail!("{}: internal error: not a processed struct", cx.what),
+        })
+    }
+
+    /// Rust type of a struct parsed from processed bytes (borrowing them).
+    pub(crate) fn processed_ty(&self, elem: &ElemTy) -> TokenStream {
+        let (n, lt) = match elem {
+            ElemTy::User { id, .. } => (ident(&self.types[*id].rust_name), self.types[*id].needs_lt),
+            ElemTy::Switch(sid) => (ident(&self.switches[*sid].rust_name), self.switches[*sid].needs_lt),
+            _ => unreachable!("processed struct"),
+        };
+        if lt { quote!(#n<'_>) } else { quote!(#n) }
+    }
+
+    fn emit_processed_method(&self, tid: usize, f: &Field) -> Result<TokenStream> {
         let what = format!("{}: `{}`", self.label(tid), f.ks_id);
         let cx = Cx { cur_inst: Some(&f.ks_id), ..Cx::for_self(tid, &self.types[tid].fields, &what, 0) };
         let fid = names::field(&f.ks_id);
         let method = names::method(&f.ks_id);
-        let n = ident(&self.types[id].rust_name);
-        let ty = if self.types[id].needs_lt { quote!(#n<'_>) } else { quote!(#n) };
-        let args = self.emit_args(id, args, &cx)?;
-        let parse = |bytes: TokenStream| {
-            quote!({
-                let mut _sub = ::kaitai_rt::Reader::new(#bytes);
-                #n::_read(&mut _sub, _root_io #(, #args)*)?
-            })
-        };
-        let (ret, body) = if f.cond.is_some() {
+        let ty = self.processed_ty(&f.elem);
+        let p = self.parse_processed(&f.elem, quote!(_b), &cx)?;
+        let parse = |bytes: TokenStream| quote!({ let _b: &[u8] = #bytes; #p });
+        let (ret, body) = if !matches!(f.repeat, Repeat::None) {
+            (
+                quote!(::std::vec::Vec<#ty>),
+                quote!(self.#fid.iter().map(|_b| -> ::kaitai_rt::Result<_> { Ok(#p) }).collect::<::kaitai_rt::Result<::std::vec::Vec<_>>>()?),
+            )
+        } else if f.cond.is_some() {
             let p = parse(quote!(_b));
             (
                 quote!(::core::option::Option<#ty>),
@@ -775,7 +813,7 @@ impl Compiler<'_> {
             Some(p) => self.emit_processed(f, p, &elem_cx)?,
             None => self.emit_elem(&f.elem, &elem_cx)?,
         };
-        let elem_ty = self.elem_rust_ty(&f.elem);
+        let elem_ty = if f.process.is_some() { quote!(::std::vec::Vec<u8>) } else { self.elem_rust_ty(&f.elem) };
         let value = match &f.repeat {
             Repeat::None => elem,
             Repeat::Expr(e) => {
@@ -903,6 +941,7 @@ impl Compiler<'_> {
                 let (on, on_ty) = self.expr(&sw.on, cx)?;
                 // `switch-on` is evaluated in the parent stream, cases in the substream.
                 let sub = match &sw.size {
+                    _ if cx.no_switch_size => quote!(),
                     None => quote!(),
                     Some(UserSize::Size(e)) => {
                         let n = self.int_expr(e, cx)?;
@@ -963,6 +1002,15 @@ impl Compiler<'_> {
             }
             ElemTy::User { size: Some(UserSize::Eos), .. } => quote!(io.read_bytes_full()),
             ElemTy::User { size: Some(UserSize::Bytes(b)), .. } => self.emit_bytes(b, cx)?,
+            ElemTy::Switch(sid) => match &self.switches[*sid].size {
+                Some(UserSize::Size(s)) => {
+                    let s = self.int_expr(s, cx)?;
+                    quote!(io.read_bytes(::kaitai_rt::to_usize(#s)?)?)
+                }
+                Some(UserSize::Eos) => quote!(io.read_bytes_full()),
+                Some(UserSize::Bytes(b)) => self.emit_bytes(b, cx)?,
+                None => bail!("{}: `process` needs a sized field", cx.what),
+            },
             _ => bail!("{}: `process` needs a sized field", cx.what),
         };
         Ok(match p {
@@ -976,6 +1024,18 @@ impl Compiler<'_> {
                 let n = self.int_expr(amount, cx)?;
                 let n = if *right { quote!((#n).wrapping_neg()) } else { n };
                 quote!(::kaitai_rt::process_rotate_left(#raw, #n))
+            }
+            Process::Custom { path, args } => {
+                // Resolved in the module that includes the generated code.
+                let path: Vec<_> = path.iter().map(|s| ident(s)).collect();
+                let mut vals = Vec::new();
+                for a in args {
+                    vals.push(match self.expr(a, cx)? {
+                        (t, ETy::Int | ETy::Float | ETy::Bool | ETy::Bytes | ETy::Str) => t,
+                        (_, ty) => bail!("{}: custom processor argument of type {}", cx.what, ty.name()),
+                    });
+                }
+                quote!(#(#path)::*(#raw #(, #vals)*)?)
             }
         })
     }
@@ -1078,6 +1138,7 @@ impl Compiler<'_> {
 
     fn emit_bytes(&self, b: &BytesSpec, cx: &Cx) -> Result<TokenStream> {
         let mut out = match &b.source {
+            BytesSource::Owned => bail!("{}: internal error: owned bytes are never read", cx.what),
             BytesSource::Contents(v) => quote!(io.ensure_fixed_contents(&[#(#v),*])?),
             BytesSource::Size(e) => {
                 let s = self.int_expr(e, cx)?;

@@ -147,7 +147,11 @@ fn main() {
         std::fs::write(out_dir.join(format!("kst_{name}.rs")), &output.code).expect("write generated code");
         let data = data_dir.join(&spec.data).display().to_string();
         let ty = &output.root_type;
-        writeln!(out, "mod m_{name} {{\n    include!(concat!(env!(\"OUT_DIR\"), \"/kst_{name}.rs\"));\n}}\n").unwrap();
+        writeln!(
+            out,
+            "mod m_{name} {{\n    use super::custom_processors::*;\n    include!(concat!(env!(\"OUT_DIR\"), \"/kst_{name}.rs\"));\n}}\n"
+        )
+        .unwrap();
         writeln!(out, "#[test]\nfn kst_{name}() {{").unwrap();
         writeln!(out, "    let data = std::fs::read({data:?}).expect(\"test data\");").unwrap();
         writeln!(out, "    let parsed = m_{name}::{ty}::parse(&data);").unwrap();

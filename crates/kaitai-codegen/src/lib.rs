@@ -196,6 +196,8 @@ impl TypeEndian {
 
 #[derive(Debug, Clone)]
 enum BytesSource {
+    /// Not read: an element that is an owned `Vec<u8>` (processed bytes).
+    Owned,
     Contents(Vec<u8>),
     Size(Expr),
     Eos,
@@ -275,6 +277,8 @@ enum Process {
     Xor(Expr),
     /// Rotate left (`ror(n)` is stored as a negated left rotation).
     Rol { amount: Expr, right: bool },
+    /// A user-provided function: `path(data, args...) -> Result<Vec<u8>>`.
+    Custom { path: Vec<String>, args: Vec<Expr> },
 }
 
 /// A `valid:` constraint.
@@ -946,7 +950,7 @@ impl<'s> Compiler<'s> {
             // Instances and processed user types are evaluated by methods,
             // which need the type's streams.
             let processed_user =
-                fields.iter().any(|f| f.process.is_some() && matches!(f.elem, ElemTy::User { .. }));
+                fields.iter().any(|f| f.process.is_some() && matches!(f.elem, ElemTy::User { .. } | ElemTy::Switch(_)));
             self.types[tid].fields = fields;
             self.types[tid].stores_io = !instances.is_empty() || processed_user;
             self.types[tid].instances = instances;
@@ -1071,11 +1075,12 @@ impl<'s> Compiler<'s> {
         let process = match attr.process.as_deref() {
             None => None,
             Some(p) => {
-                if !matches!(elem, ElemTy::Bytes(_) | ElemTy::User { size: Some(_), .. }) {
-                    bail!("{what}: `process` only applies to sized byte arrays and user types");
+                let switch_sized = matches!(elem, ElemTy::Switch(s) if self.switches[s].size.is_some());
+                if !matches!(elem, ElemTy::Bytes(_) | ElemTy::User { size: Some(_), .. }) && !switch_sized {
+                    bail!("{what}: `process` only applies to sized byte arrays, user types and switch-on types");
                 }
-                if !matches!(repeat, Repeat::None) {
-                    bail!("{what}: `process` with `repeat` is not supported yet");
+                if !matches!(repeat, Repeat::None) && cond.is_some() && !matches!(elem, ElemTy::Bytes(_)) {
+                    bail!("{what}: `process` with both `repeat` and `if` is not supported yet");
                 }
                 let arg = |name: &str| -> Result<Option<Expr>> {
                     match p.strip_prefix(name).and_then(|r| r.strip_prefix('(')).and_then(|r| r.strip_suffix(')')) {
@@ -1094,7 +1099,24 @@ impl<'s> Compiler<'s> {
                 } else if let Some(n) = arg("ror")? {
                     Process::Rol { amount: n, right: true }
                 } else {
-                    bail!("{what}: `process: {p}` is not supported (zlib, xor, rol and ror are)")
+                    // A custom processor: `name`, `a.b.name` or `name(args)`.
+                    let (name, args) = match p.split_once('(') {
+                        Some((name, rest)) => {
+                            let Some(inner) = rest.trim_end().strip_suffix(')') else {
+                                bail!("{what}: malformed `process: {p}`")
+                            };
+                            match kaitai_expr::parse(&format!("[{inner}]")) {
+                                Ok(Expr::Array(args)) => (name.trim(), args),
+                                _ => bail!("{what}: malformed arguments in `process: {p}`"),
+                            }
+                        }
+                        None => (p.trim(), Vec::new()),
+                    };
+                    let path: Vec<String> = name.split('.').map(str::to_string).collect();
+                    if !path.iter().all(|s| names::is_valid_id(s)) {
+                        bail!("{what}: invalid processor name `{name}`");
+                    }
+                    Process::Custom { path, args }
                 })
             }
         };

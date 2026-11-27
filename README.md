@@ -113,10 +113,14 @@ Supported:
   contains itself unconditionally (a format bug) fails with
   `Error::InfiniteRecursion` instead of overflowing the stack
 - `process: zlib | xor(key) | rol(n) | ror(n)`: the field stores the processed
-  bytes as `Vec<u8>`; for a user type, a method of the same name parses them on
-  demand (`chunk.text` is the decompressed data, `chunk.text()` the parsed
-  struct borrowing it). zlib uses `miniz_oxide` behind the default `zlib`
-  feature of `kaitai-rt`
+  bytes as `Vec<u8>` (`Vec<Vec<u8>>` when repeated); for a user type or a
+  switch-on, a method of the same name parses them on demand (`chunk.text` is
+  the decompressed data, `chunk.text()` the parsed struct borrowing it). zlib
+  uses `miniz_oxide` behind the default `zlib` feature of `kaitai-rt`
+- custom processors (`process: my_fx(7, true)`, `process: a.b.fx`): the
+  generated code calls `my_fx(data: &[u8], 7, true) -> kaitai_rt::Result<Vec<u8>>`
+  (`a::b::fx(...)`), which you provide in the module including the format;
+  integers are `i64`, booleans `bool`, byte arrays `&[u8]`
 - `valid` (`eq`, `min`, `max`, `any-of`, `expr`, `in-enum`), checked right
   after the field is read, on each element of repeated fields
 - expressions: arithmetic, bitwise, comparisons, `and`/`or`/`not`, ternary,

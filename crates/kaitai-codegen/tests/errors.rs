@@ -74,8 +74,8 @@ fn wrong_argument_count() {
 #[test]
 fn unsupported_features_are_named() {
     assert_err(
-        "meta: {id: t}\nseq:\n  - id: a\n    size: 2\n    process: my_cipher(3)",
-        "`process: my_cipher(3)` is not supported",
+        "meta: {id: t}\nseq:\n  - id: a\n    size: 2\n    process: My-Cipher(3)",
+        "invalid processor name `My-Cipher`",
     );
     assert_err(
         "meta: {id: t}\nseq:\n  - id: a\n    type: str\n    size: 2\n    encoding: SHIFT_JIS",
