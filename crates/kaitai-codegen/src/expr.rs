@@ -1082,6 +1082,7 @@ impl Compiler<'_> {
                     None => return dynamic(),
                 },
                 Some(crate::UserSize::Eos) => return dynamic(),
+                Some(crate::UserSize::Bytes(b)) => return self.elem_bits(&ElemTy::Bytes(b.clone()), what),
             },
             ElemTy::Enum { src, .. } => self.elem_bits(src, what)?,
             ElemTy::Switch(sid) => match &self.switches[*sid].size {

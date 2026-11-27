@@ -800,6 +800,13 @@ impl Compiler<'_> {
                         let mut _sub = io.substream_full();
                         #n::_read(&mut _sub, _root_io #(, #args)*)?
                     }),
+                    Some(UserSize::Bytes(b)) => {
+                        let bytes = self.emit_bytes(b, cx)?;
+                        quote!({
+                            let mut _sub = ::kaitai_rt::Reader::new(#bytes);
+                            #n::_read(&mut _sub, _root_io #(, #args)*)?
+                        })
+                    }
                 };
                 if *boxed {
                     quote!(::std::boxed::Box::new(#read))
@@ -831,6 +838,13 @@ impl Compiler<'_> {
                         let mut _sub = io.substream_full();
                         let io = &mut _sub;
                     },
+                    Some(UserSize::Bytes(b)) => {
+                        let bytes = self.emit_bytes(b, cx)?;
+                        quote! {
+                            let mut _sub = ::kaitai_rt::Reader::new(#bytes);
+                            let io = &mut _sub;
+                        }
+                    }
                 };
                 let mut arms = Vec::new();
                 for (key, vi) in &sw.arms {
@@ -871,6 +885,7 @@ impl Compiler<'_> {
                 quote!(io.read_bytes(::kaitai_rt::to_usize(#s)?)?)
             }
             ElemTy::User { size: Some(UserSize::Eos), .. } => quote!(io.read_bytes_full()),
+            ElemTy::User { size: Some(UserSize::Bytes(b)), .. } => self.emit_bytes(b, cx)?,
             _ => bail!("{}: `process` needs a sized field", cx.what),
         };
         Ok(match p {
@@ -995,12 +1010,20 @@ impl Compiler<'_> {
             BytesSource::Term { term, include, consume, eos_error } => {
                 quote!(io.read_bytes_term(#term, #include, #consume, #eos_error)?)
             }
+            BytesSource::TermMulti { term, include, consume, eos_error } => {
+                quote!(io.read_bytes_term_multi(&[#(#term),*], #include, #consume, #eos_error)?)
+            }
         };
-        if let Some(p) = b.pad_right {
-            out = quote!(::kaitai_rt::bytes_strip_right(#out, #p));
-        }
-        if let Some((t, inc)) = b.terminate {
-            out = quote!(::kaitai_rt::bytes_terminate(#out, #t, #inc));
+        match (b.terminate, b.pad_right) {
+            (Some((t, inc)), pad) => {
+                let pad = match pad {
+                    Some(p) => quote!(::core::option::Option::Some(#p)),
+                    None => quote!(::core::option::Option::None),
+                };
+                out = quote!(::kaitai_rt::bytes_terminate_or_strip(#out, #t, #inc, #pad));
+            }
+            (None, Some(p)) => out = quote!(::kaitai_rt::bytes_strip_right(#out, #p)),
+            (None, None) => {}
         }
         Ok(out)
     }

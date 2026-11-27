@@ -192,6 +192,8 @@ enum BytesSource {
     Size(Expr),
     Eos,
     Term { term: u8, include: bool, consume: bool, eos_error: bool },
+    /// A multi-byte terminator (`strz` in UTF-16: two zero bytes).
+    TermMulti { term: Vec<u8>, include: bool, consume: bool, eos_error: bool },
 }
 
 #[derive(Debug, Clone)]
@@ -206,6 +208,8 @@ struct BytesSpec {
 enum UserSize {
     Size(Expr),
     Eos,
+    /// Any byte read (terminator, padding...): the substream is its result.
+    Bytes(BytesSpec),
 }
 
 #[derive(Debug, Clone)]
@@ -1198,7 +1202,14 @@ impl<'s> Compiler<'s> {
                 Some(e) => check_encoding(e, what)?,
                 None => bail!("{what}: string without `encoding` (nor `meta/encoding`)"),
             };
-            Ok(ElemTy::Str(self.bytes_spec(attr, strz, what)?, enc))
+            let mut spec = self.bytes_spec(attr, strz, what)?;
+            // In UTF-16, a terminator is a two-byte code unit.
+            if matches!(enc, Enc::Decoded("Utf16Le" | "Utf16Be")) {
+                if let BytesSource::Term { term, include, consume, eos_error } = spec.source {
+                    spec.source = BytesSource::TermMulti { term: vec![term, term], include, consume, eos_error };
+                }
+            }
+            Ok(ElemTy::Str(spec, enc))
         };
         match ty {
             None => Ok(ElemTy::Bytes(self.bytes_spec(attr, false, what)?)),
@@ -1227,7 +1238,9 @@ impl<'s> Compiler<'s> {
                     None => (s, Vec::new()),
                 };
                 let id = self.resolve_type(tid, name, what)?;
-                let size = if let Some(sz) = &attr.size {
+                let size = if attr.terminator.is_some() || attr.pad_right.is_some() {
+                    Some(UserSize::Bytes(self.bytes_spec(attr, false, what)?))
+                } else if let Some(sz) = &attr.size {
                     Some(UserSize::Size(parse_expr(sz, what)?))
                 } else if attr.size_eos {
                     Some(UserSize::Eos)

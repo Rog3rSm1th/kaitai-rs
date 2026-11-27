@@ -23,7 +23,10 @@ fn error_pattern(name: &str) -> &'static str {
     match name {
         "EndOfStreamError" => "::kaitai_rt::Error::UnexpectedEof { .. }",
         "UndecidedEndiannessError" => "::kaitai_rt::Error::UndecidedEndianness",
-        n if n.starts_with("Validation") => "::kaitai_rt::Error::ValidationFailed { .. }",
+        // `contents:` is a validation too.
+        n if n.starts_with("Validation") => {
+            "::kaitai_rt::Error::ValidationFailed { .. } | ::kaitai_rt::Error::ContentsMismatch { .. }"
+        }
         _ => "_",
     }
 }

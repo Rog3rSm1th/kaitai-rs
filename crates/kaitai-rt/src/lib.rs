@@ -271,6 +271,32 @@ impl<'a> Reader<'a> {
         s
     }
 
+    /// Reads up to a multi-byte terminator (UTF-16 `strz`), searched at
+    /// multiples of its length.
+    pub fn read_bytes_term_multi(
+        &mut self,
+        term: &[u8],
+        include: bool,
+        consume: bool,
+        eos_error: bool,
+    ) -> Result<&'a [u8]> {
+        self.align_to_byte();
+        let rest = &self.data[self.pos..];
+        let n = term.len();
+        let found = (0..rest.len() / n).map(|i| i * n).find(|&i| &rest[i..i + n] == term);
+        match found {
+            Some(i) => {
+                self.pos += if consume { i + n } else { i };
+                Ok(&rest[..if include { i + n } else { i }])
+            }
+            None if eos_error => Err(Error::TerminatorNotFound { pos: self.pos, terminator: term[0] }),
+            None => {
+                self.pos = self.data.len();
+                Ok(rest)
+            }
+        }
+    }
+
     /// Reads up to the terminator `term`.
     pub fn read_bytes_term(
         &mut self,
@@ -433,6 +459,19 @@ pub fn bytes_strip_right(b: &[u8], pad: u8) -> &[u8] {
     &b[..end]
 }
 
+/// `size` + `terminator` (+ `pad-right`): cuts at the first terminator; the
+/// padding is only stripped when there is no terminator.
+#[inline]
+pub fn bytes_terminate_or_strip(b: &[u8], term: u8, include: bool, pad: Option<u8>) -> &[u8] {
+    match b.iter().position(|&x| x == term) {
+        Some(i) => &b[..if include { i + 1 } else { i }],
+        None => match pad {
+            Some(p) => bytes_strip_right(b, p),
+            None => b,
+        },
+    }
+}
+
 /// Cuts the buffer at the first terminator.
 #[inline]
 pub fn bytes_terminate(b: &[u8], term: u8, include: bool) -> &[u8] {
@@ -502,14 +541,15 @@ pub fn str_to_i(s: &str, radix: u32) -> Result<i64> {
 pub mod ops {
     use super::{Error, Result};
 
-    /// Integer division (truncating), error on a zero divisor.
+    /// Integer division, rounding towards negative infinity (as Python does,
+    /// which Kaitai follows); error on a zero divisor.
     #[inline]
     pub fn div(a: i64, b: i64) -> Result<i64> {
         if b == 0 {
-            Err(Error::DivisionByZero)
-        } else {
-            Ok(a.wrapping_div(b))
+            return Err(Error::DivisionByZero);
         }
+        let q = a.wrapping_div(b);
+        Ok(if a.wrapping_rem(b) != 0 && ((a < 0) != (b < 0)) { q - 1 } else { q })
     }
 
     /// Kaitai modulo: the result is always non-negative for a positive divisor.
@@ -808,5 +848,10 @@ mod tests {
         assert_eq!(ops::modulo(-7, 3).unwrap(), 2);
         assert_eq!(ops::modulo(7, 3).unwrap(), 1);
         assert!(ops::div(1, 0).is_err());
+        assert_eq!(ops::div(-7, 2).unwrap(), -4);
+        assert_eq!(ops::div(7, -2).unwrap(), -4);
+        assert_eq!(ops::div(7, 2).unwrap(), 3);
+        assert_eq!(bytes_terminate_or_strip(b"ab.cd..", b'.', true, Some(b'.')), b"ab.");
+        assert_eq!(bytes_terminate_or_strip(b"abcd@@", b'.', false, Some(b'@')), b"abcd");
     }
 }
