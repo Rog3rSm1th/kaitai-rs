@@ -958,6 +958,15 @@ impl Compiler<'_> {
                         tt,
                     ),
                     (ETy::User(a), ETy::User(b)) if a == b => (quote!((if #c { #t } else { #f })), tt),
+                    (ETy::Opaque(a), ETy::Opaque(b)) if a == b && temp_s => (
+                        quote!((&(if #c {
+                            ::core::clone::Clone::clone(#t)
+                        } else {
+                            ::core::clone::Clone::clone(#f)
+                        }))),
+                        tt,
+                    ),
+                    (ETy::Opaque(a), ETy::Opaque(b)) if a == b => (quote!((if #c { #t } else { #f })), tt),
                     // An array read from the input and a literal table of
                     // byte arrays: both become `&[&[u8]]`.
                     (ETy::Array(el), ETy::LitArray(inner, _)) | (ETy::LitArray(inner, _), ETy::Array(el))
@@ -1054,6 +1063,45 @@ impl Compiler<'_> {
             Some(f) => self.field_bits(f, what),
             None => bail!("{what}: `._sizeof` is only supported on fields"),
         }
+    }
+
+    /// The Kaitai name of a type (its id, or the file id for a root type).
+    fn ks_name(&self, id: usize) -> &str {
+        self.types[id].path.last().map_or(self.types[id].ns.as_str(), String::as_str)
+    }
+
+    /// `.name` on a switch-on value: the field shared by every case.
+    fn switch_attr(&self, t: TokenStream, sid: usize, name: &str, cx: &Cx) -> Result<Typed> {
+        let what = cx.what;
+        let sw = &self.switches[sid];
+        let sname = ident(&sw.rust_name);
+        let mut arms = Vec::new();
+        let mut ety: Option<ETy> = None;
+        for (v, e) in &sw.variants {
+            let ElemTy::User { id, .. } = e else { continue };
+            let Some(f) = self.types[*id].fields.iter().find(|f| f.ks_id == name) else { continue };
+            let fid = names::field(name);
+            let (val, ty) = self.place_value(quote!(x.#fid), f)?;
+            match &ety {
+                Some(prev) if std::mem::discriminant(prev) != std::mem::discriminant(&ty) => {
+                    bail!("{what}: `.{name}` has different types in the cases of the switch-on")
+                }
+                _ => ety = Some(ty),
+            }
+            let v = ident(v);
+            arms.push(quote!(#sname::#v(x) => #val,));
+        }
+        let Some(ety) = ety else { bail!("{what}: no case of the switch-on has a field `{name}`") };
+        if !matches!(ety, ETy::Int | ETy::Float | ETy::Bool | ETy::Str | ETy::Bytes) {
+            bail!("{what}: `.{name}` on a switch-on value must be a scalar");
+        }
+        Ok((
+            quote!((match #t {
+                #(#arms)*
+                _ => return Err(::kaitai_rt::Error::CastFailed(#name)),
+            })),
+            ety,
+        ))
     }
 
     /// A field (or the field of a `pos:` instance) of type `tid`.
@@ -1202,10 +1250,18 @@ impl Compiler<'_> {
                     .variants
                     .iter()
                     .filter(|(_, e)| match e {
-                        ElemTy::User { id, .. } => self.types[*id].path.last().map(String::as_str) == Some(wanted),
+                        ElemTy::User { id, .. } => self.ks_name(*id) == wanted,
                         _ => false,
                     })
                     .collect();
+                // `.as<bytes>`: the raw bytes of an unmatched case.
+                if matching.is_empty() && ty == "bytes" && matches!(sw.fallback, crate::SwitchFallback::Raw) {
+                    let r = quote!((match #t {
+                        #sname::Raw(b) => *b,
+                        _ => return Err(::kaitai_rt::Error::CastFailed(#ty)),
+                    }));
+                    return Ok((r, ETy::Bytes));
+                }
                 let Some((vname, elem)) = matching.first() else {
                     bail!("{what}: no case of the switch-on has type `{ty}`")
                 };
@@ -1216,9 +1272,7 @@ impl Compiler<'_> {
                 }));
                 self.ref_value(r, elem)
             }
-            (ETy::User(uid), _) if self.types[*uid].path.last().map(String::as_str) == ty.rsplit("::").next() => {
-                (t, ety)
-            }
+            (ETy::User(uid), _) if Some(self.ks_name(*uid)) == ty.rsplit("::").next() => (t, ety),
             _ => bail!("{what}: cannot cast {} to `{ty}`", ety.name()),
         })
     }
@@ -1280,6 +1334,7 @@ impl Compiler<'_> {
     fn attr_of(&self, b: TokenStream, bty: ETy, name: &str, cx: &Cx) -> Result<Typed> {
         let what = cx.what;
         Ok(match (&bty, name) {
+            (ETy::Opaque(sid), _) if !name.starts_with('_') => self.switch_attr(b, *sid, name, cx)?,
             (ETy::Io, "size") => (quote!(((#b).size() as i64)), ETy::Int),
             (ETy::Io, "pos") => (quote!(((#b).pos() as i64)), ETy::Int),
             (ETy::Io, "eof") => (quote!((#b).is_eof()), ETy::Bool),
