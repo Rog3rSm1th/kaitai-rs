@@ -1,0 +1,13 @@
+[package]
+name = "kaitai-conformance"
+description = "Runs the official Kaitai Struct test specs (KST) against kaitai-rs"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+kaitai-rt.workspace = true
+
+[build-dependencies]
+kaitai-codegen.workspace = true
+serde_yaml.workspace = true

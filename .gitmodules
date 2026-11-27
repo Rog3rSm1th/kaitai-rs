@@ -1,3 +1,6 @@
 [submodule "vendor/kaitai_struct_formats"]
 	path = vendor/kaitai_struct_formats
 	url = https://github.com/kaitai-io/kaitai_struct_formats.git
+[submodule "vendor/kaitai_struct_tests"]
+	path = vendor/kaitai_struct_tests
+	url = https://github.com/kaitai-io/kaitai_struct_tests.git

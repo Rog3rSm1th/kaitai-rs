@@ -52,6 +52,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kaitai-conformance"
+version = "0.1.0"
+dependencies = [
+ "kaitai-codegen",
+ "kaitai-rt",
+ "serde_yaml",
+]
+
+[[package]]
 name = "kaitai-expr"
 version = "0.1.0"
 

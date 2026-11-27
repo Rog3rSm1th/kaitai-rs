@@ -30,6 +30,8 @@ pub struct Output {
     pub warnings: Vec<String>,
     /// Imported files (for `cargo:rerun-if-changed`).
     pub dependencies: Vec<PathBuf>,
+    /// Rust name of the root type.
+    pub root_type: String,
 }
 
 /// Compilation options.
@@ -1554,6 +1556,11 @@ impl<'s> Compiler<'s> {
             self.root_id,
             prettyplease::unparse(&file)
         );
-        Ok(Output { code, warnings: self.warnings, dependencies: self.dependencies })
+        Ok(Output {
+            code,
+            warnings: self.warnings,
+            dependencies: self.dependencies,
+            root_type: self.types[0].rust_name.clone(),
+        })
     }
 }

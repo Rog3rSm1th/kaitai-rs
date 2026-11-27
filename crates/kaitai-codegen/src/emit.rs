@@ -1044,6 +1044,12 @@ fn emit_enum(e: &EnumInfo) -> TokenStream {
                 v.to_i64()
             }
         }
+
+        impl ::kaitai_rt::KaitaiEnum for #name {
+            fn to_i64(self) -> i64 {
+                #name::to_i64(self)
+            }
+        }
     }
 }
 
