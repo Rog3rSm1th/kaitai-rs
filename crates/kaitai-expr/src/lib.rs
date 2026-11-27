@@ -25,6 +25,8 @@ pub enum Expr {
     Array(Vec<Expr>),
     /// `e.as<type>`: `ty` is the type name as written (`u4`, `a::b`...).
     Cast { e: Box<Expr>, ty: String },
+    /// `sizeof<type>` (in bytes) or `bitsizeof<type>` (in bits).
+    SizeOf { ty: String, bits: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -319,11 +321,7 @@ impl Parser {
             if self.eat(".") {
                 let name = self.ident()?;
                 if name == "as" && self.eat("<") {
-                    let mut ty = self.ident()?;
-                    while self.eat("::") {
-                        ty.push_str("::");
-                        ty.push_str(&self.ident()?);
-                    }
+                    let ty = self.type_name()?;
                     self.expect(">")?;
                     e = Expr::Cast { e: Box::new(e), ty };
                 } else if self.eat("(") {
@@ -340,6 +338,16 @@ impl Parser {
                 return Ok(e);
             }
         }
+    }
+
+    /// `name` or `a::b::name`.
+    fn type_name(&mut self) -> Result<String> {
+        let mut ty = self.ident()?;
+        while self.eat("::") {
+            ty.push_str("::");
+            ty.push_str(&self.ident()?);
+        }
+        Ok(ty)
     }
 
     fn list(&mut self, close: &str) -> Result<Vec<Expr>> {
@@ -364,6 +372,12 @@ impl Parser {
             Tok::Str(s) => Ok(Expr::Str(s)),
             Tok::Ident(s) if s == "true" => Ok(Expr::Bool(true)),
             Tok::Ident(s) if s == "false" => Ok(Expr::Bool(false)),
+            Tok::Ident(kw) if (kw == "sizeof" || kw == "bitsizeof") && matches!(self.peek(), Tok::Op("<")) => {
+                self.bump();
+                let ty = self.type_name()?;
+                self.expect(">")?;
+                Ok(Expr::SizeOf { ty, bits: kw == "bitsizeof" })
+            }
             Tok::Ident(first) => {
                 if !matches!(self.peek(), Tok::Op("::")) {
                     return Ok(Expr::Name(first));
@@ -500,6 +514,21 @@ mod tests {
             }
         );
         assert_eq!(parse("a.as<b::c>").unwrap(), Expr::Cast { e: n("a"), ty: "b::c".into() });
+    }
+
+    #[test]
+    fn sizeof() {
+        assert_eq!(
+            parse("_io.size - sizeof<tail>").unwrap(),
+            Expr::Binary {
+                op: BinOp::Sub,
+                l: Box::new(Expr::Attr { e: n("_io"), name: "size".into() }),
+                r: Box::new(Expr::SizeOf { ty: "tail".into(), bits: false })
+            }
+        );
+        assert_eq!(parse("bitsizeof<b3>").unwrap(), Expr::SizeOf { ty: "b3".into(), bits: true });
+        // `sizeof` alone is still a plain name.
+        assert_eq!(parse("sizeof + 1").unwrap(), Expr::Binary { op: BinOp::Add, l: n("sizeof"), r: i(1) });
     }
 
     #[test]

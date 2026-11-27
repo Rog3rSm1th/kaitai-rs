@@ -33,6 +33,10 @@ pub mod dynamic {
     kaitai_rt::include_ksy!("dynamic");
 }
 
+pub mod sizes {
+    kaitai_rt::include_ksy!("sizes");
+}
+
 pub mod exprs {
     kaitai_rt::include_ksy!("exprs");
 }

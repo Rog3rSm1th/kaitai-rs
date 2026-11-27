@@ -10,7 +10,7 @@ use quote::quote;
 use crate::emit::{int_lit, Cx};
 use crate::names::{self, ident};
 use crate::{
-    bail, check_encoding, variant_name, BytesSource, BytesSpec, Compiler, CtxParam, ElemTy, Enc, Field, InstKind, Instance,
+    bail, check_encoding, parse_prim, variant_name, BytesSource, BytesSpec, Compiler, CtxParam, ElemTy, Enc, Field, InstKind, Instance,
     Prim, Repeat, Result,
 };
 
@@ -27,6 +27,12 @@ fn ctx_chain(base: &Expr, name: &str) -> Option<Vec<String>> {
         return None;
     }
     Some(chain)
+}
+
+/// A size in bits, as a byte (rounded up) or bit literal.
+fn bits_to_lit(bits: u64, in_bits: bool) -> TokenStream {
+    let v = if in_bits { bits } else { bits.div_ceil(8) };
+    int_lit(v as i64)
 }
 
 /// `["a", "b"]` → `a.b`.
@@ -395,6 +401,10 @@ impl Compiler<'_> {
                     _ => bail!("{what}: ternary branches have different types ({} / {})", tt.name(), ft.name()),
                 }
             }
+            Expr::Attr { e, name } if name == "_sizeof" && ctx_chain(e, name).is_none() => {
+                let size = self.sizeof_of(e, cx)?;
+                (bits_to_lit(size, false), ETy::Int)
+            }
             Expr::Attr { e, name } => match ctx_chain(e, name) {
                 Some(chain) => self.ctx_value(&chain, cx)?,
                 None => self.attr(e, name, cx)?,
@@ -418,6 +428,16 @@ impl Compiler<'_> {
                 }
             }
             Expr::Cast { e, ty } => self.cast(e, ty, cx)?,
+            Expr::SizeOf { ty, bits } => {
+                let size = match parse_prim(ty, &crate::TypeEndian::Fixed(crate::Endian::Le), crate::Endian::Be, what)? {
+                    Some(elem) => self.elem_bits(&elem, what)?,
+                    None => {
+                        let id = self.resolve_type(cx.tid, ty, what)?;
+                        self.type_bits(id, what, 0)?
+                    }
+                };
+                (bits_to_lit(size, *bits), ETy::Int)
+            }
             Expr::Index { e, idx } => {
                 let (b, bty) = self.expr(e, cx)?;
                 let i = self.int_expr(idx, cx)?;
@@ -428,6 +448,100 @@ impl Compiler<'_> {
                 }
             }
         })
+    }
+
+    /// Static size of `e` for `e._sizeof`, in bits.
+    fn sizeof_of(&self, e: &Expr, cx: &Cx) -> Result<u64> {
+        let what = cx.what;
+        let field = match e {
+            Expr::Name(n) => cx.all.iter().find(|f| f.ks_id == *n),
+            Expr::Attr { e: base, name } => match self.expr(base, cx)?.1 {
+                ETy::User(uid) => self.types[uid].fields.iter().find(|f| f.ks_id == *name),
+                other => bail!("{what}: cannot take `._sizeof` through {}", other.name()),
+            },
+            _ => None,
+        };
+        match field {
+            Some(f) => self.field_bits(f, what),
+            None => bail!("{what}: `._sizeof` is only supported on fields"),
+        }
+    }
+
+    /// Static size of a field, in bits.
+    fn field_bits(&self, f: &Field, what: &str) -> Result<u64> {
+        if f.cond.is_some() {
+            bail!("{what}: `{}` is conditional, its size is not static", f.ks_id);
+        }
+        let elem = self.elem_bits(&f.elem, what)?;
+        match &f.repeat {
+            Repeat::None => Ok(elem),
+            Repeat::Expr(Expr::Int(n)) if *n >= 0 => Ok(elem * *n as u64),
+            _ => bail!("{what}: `{}` has a dynamic repeat count, its size is not static", f.ks_id),
+        }
+    }
+
+    /// Static size of an element, in bits.
+    fn elem_bits(&self, e: &ElemTy, what: &str) -> Result<u64> {
+        let literal = |e: &Expr| match e {
+            Expr::Int(n) if *n >= 0 => Some(*n as u64 * 8),
+            _ => None,
+        };
+        let dynamic = || -> Result<u64> { bail!("{what}: size is not static") };
+        Ok(match e {
+            ElemTy::Prim(p) => match p.rust {
+                "u8" | "i8" => 8,
+                "u16" | "i16" => 16,
+                "u32" | "i32" | "f32" => 32,
+                _ => 64,
+            },
+            ElemTy::Bits(n, _) => *n as u64,
+            ElemTy::Bytes(b) | ElemTy::Str(b, _) => match &b.source {
+                BytesSource::Contents(v) => v.len() as u64 * 8,
+                BytesSource::Size(s) => match literal(s) {
+                    Some(n) => n,
+                    None => return dynamic(),
+                },
+                _ => return dynamic(),
+            },
+            ElemTy::User { id, size, .. } => match size {
+                None => self.type_bits(*id, what, 0)?,
+                Some(crate::UserSize::Size(s)) => match literal(s) {
+                    Some(n) => n,
+                    None => return dynamic(),
+                },
+                Some(crate::UserSize::Eos) => return dynamic(),
+            },
+            ElemTy::Enum { src, .. } => self.elem_bits(src, what)?,
+            ElemTy::Switch(sid) => match &self.switches[*sid].size {
+                Some(crate::UserSize::Size(s)) => match literal(s) {
+                    Some(n) => n,
+                    None => return dynamic(),
+                },
+                _ => return dynamic(),
+            },
+        })
+    }
+
+    /// Static size of a type (sum of its fields), in bits.
+    fn type_bits(&self, tid: usize, what: &str, depth: u8) -> Result<u64> {
+        if depth >= MAX_DEPTH {
+            bail!("{what}: recursive type, its size is not static");
+        }
+        let mut total = 0;
+        for f in self.types[tid].fields.iter().filter(|f| !f.param) {
+            total += match &f.elem {
+                ElemTy::User { id, size: None, .. } if f.cond.is_none() => {
+                    let n = match &f.repeat {
+                        Repeat::None => 1,
+                        Repeat::Expr(Expr::Int(n)) if *n >= 0 => *n as u64,
+                        _ => bail!("{what}: `{}` has a dynamic size", f.ks_id),
+                    };
+                    self.type_bits(*id, what, depth + 1)? * n
+                }
+                _ => self.field_bits(f, what)?,
+            };
+        }
+        Ok(total)
     }
 
     /// `e.as<ty>`: integer conversion, switch-on variant extraction, or a

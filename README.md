@@ -72,6 +72,8 @@ Supported:
 - computed endianness (`meta/endian: {switch-on, cases}`), inherited by
   nested types
 - `.as<type>` casts (integers, switch-on variants)
+- `sizeof<type>`, `bitsizeof<type>` and `field._sizeof`, computed at compile
+  time (an error is reported when the size depends on the data)
 - `repeat: expr | eos | until` (`_`, `_index`)
 - `if`
 - `enum` (an `Unknown(i64)` variant catches unlisted values)
@@ -105,7 +107,7 @@ wrong parser), except `valid`, which is ignored with a warning.
 
 ### Official gallery coverage
 
-112 of the 192 formats of
+121 of the 192 formats of
 [kaitai_struct_formats](https://github.com/kaitai-io/kaitai_struct_formats)
 compile. The generated code for all of them type-checks; the only rustc
 diagnostic is a legitimate infinite-recursion warning caused by a bug in
@@ -117,7 +119,7 @@ data.
 In priority order (by number of gallery formats unblocked):
 
 1. `process` (xor, rol, zlib)
-2. `sizeof` / `._sizeof`, integer `.to_s`
+2. integer `.to_s`, string methods (`substring`...)
 3. non-scalar `_parent` / `_root` values (struct references, arrays)
 4. `valid`
 5. Conformance suite based on [`kaitai_struct_tests`](https://github.com/kaitai-io/kaitai_struct_tests)
