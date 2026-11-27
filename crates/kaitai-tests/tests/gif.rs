@@ -1,8 +1,8 @@
-//! `gif.ksy` de la galerie officielle : switch-on, instances, repeat-until.
+//! `gif.ksy` from the official gallery: switch-on, instances, repeat-until.
 
 use kaitai_tests::gif::*;
 
-/// GIF89a 1×1 transparent (le classique « pixel espion »).
+/// Transparent 1x1 GIF89a (the classic "tracking pixel").
 const PIXEL: &[u8] = &[
     0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00,
     0x00, 0xff, 0xff, 0xff, 0x21, 0xf9, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00,
@@ -24,11 +24,11 @@ fn pixel() {
     let types: Vec<_> = g.blocks.iter().map(|b| b.block_type).collect();
     assert_eq!(types, vec![BlockType::Extension, BlockType::LocalImageDescriptor, BlockType::EndOfFile]);
 
-    let BlockBody::Extension(ext) = &g.blocks[0].body else { panic!("extension attendue") };
-    let ExtensionBody::ExtGraphicControl(gce) = &ext.body else { panic!("GCE attendue") };
+    let BlockBody::Extension(ext) = &g.blocks[0].body else { panic!("expected an extension") };
+    let ExtensionBody::ExtGraphicControl(gce) = &ext.body else { panic!("expected a graphic control extension") };
     assert!(gce.transparent_color_flag().unwrap());
 
-    let BlockBody::LocalImageDescriptor(img) = &g.blocks[1].body else { panic!("image attendue") };
+    let BlockBody::LocalImageDescriptor(img) = &g.blocks[1].body else { panic!("expected an image") };
     assert_eq!((img.width, img.height), (1, 1));
     assert_eq!(img.image_data.lzw_min_code_size, 2);
 }

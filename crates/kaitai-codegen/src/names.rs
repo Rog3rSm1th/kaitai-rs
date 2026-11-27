@@ -1,4 +1,4 @@
-//! Conversion des identifiants Kaitai en identifiants Rust.
+//! Conversion of Kaitai identifiers into Rust identifiers.
 
 use proc_macro2::{Ident, Span};
 
@@ -9,17 +9,17 @@ const KEYWORDS: &[&str] = &[
     "return", "static", "struct", "trait", "true", "try", "type", "typeof", "unsafe", "unsized",
     "use", "virtual", "where", "while", "yield",
 ];
-/// Mots-clés qui ne peuvent pas être utilisés en `r#…`.
+/// Keywords that cannot be used as `r#...`.
 const NON_RAW: &[&str] = &["crate", "self", "super", "Self"];
 
-/// Identifiant Kaitai valide : `[a-z][a-z0-9_]*`.
+/// Valid Kaitai identifier: `[a-z][a-z0-9_]*`.
 pub fn is_valid_id(s: &str) -> bool {
     let mut c = s.chars();
     matches!(c.next(), Some(ch) if ch.is_ascii_lowercase())
         && c.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
 }
 
-/// Nom de champ de struct.
+/// Struct field name.
 pub fn field(id: &str) -> Ident {
     if NON_RAW.contains(&id) {
         Ident::new(&format!("{id}_"), Span::call_site())
@@ -30,12 +30,12 @@ pub fn field(id: &str) -> Ident {
     }
 }
 
-/// Variable locale utilisée pendant le parsing.
+/// Local variable used while parsing.
 pub fn local(id: &str) -> Ident {
     Ident::new(&format!("f_{id}"), Span::call_site())
 }
 
-/// `foo_bar` → `FooBar`.
+/// `foo_bar` -> `FooBar`.
 pub fn camel(s: &str) -> String {
     let mut out = String::new();
     for part in s.split('_').filter(|p| !p.is_empty()) {

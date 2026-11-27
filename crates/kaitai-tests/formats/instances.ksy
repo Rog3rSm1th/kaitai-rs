@@ -5,10 +5,10 @@ meta:
 seq:
   - id: header
     type: header
-  # Instance de valeur d'un sous-type utilisée dans le seq.
+  # Value instance of a subtype used in seq.
   - id: payload
     size: header.payload_len
-  # Instance du type courant utilisée dans le seq (recopiée dans le parsing).
+  # Instance of the current type used in seq (inlined into parsing).
   - id: trailer
     size: trailer_len
 instances:
@@ -16,13 +16,13 @@ instances:
     value: header.flags & 0x0f
   total_len:
     value: _io.size
-  # Instance qui dépend d'une autre instance.
+  # Instance depending on another instance.
   double_trailer:
     value: trailer_len * 2
   mode:
     value: header.flags >> 4
     enum: mode
-  # Lecture à une position absolue.
+  # Read at an absolute position.
   name:
     pos: header.name_ofs
     type: strz

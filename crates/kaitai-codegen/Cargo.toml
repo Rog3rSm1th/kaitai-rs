@@ -1,6 +1,6 @@
 [package]
 name = "kaitai-codegen"
-description = "Compilateur .ksy → Rust (à utiliser depuis build.rs)"
+description = ".ksy -> Rust compiler (meant to be used from build.rs)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

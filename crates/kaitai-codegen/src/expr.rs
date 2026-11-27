@@ -1,7 +1,7 @@
-//! Traduction des expressions Kaitai en Rust.
+//! Translation of Kaitai expressions into Rust.
 //!
-//! Convention : les entiers sont toujours évalués en `i64`, les flottants en
-//! `f64`. Les valeurs d'enum sont manipulées sous forme d'entiers.
+//! Convention: integers are always evaluated as `i64`, floats as `f64`. Enum
+//! values are handled as integers.
 
 use kaitai_expr::{BinOp, Expr, UnOp};
 use proc_macro2::{Literal, TokenStream};
@@ -11,7 +11,7 @@ use crate::emit::{int_lit, Cx};
 use crate::names::{self, ident};
 use crate::{bail, check_encoding, variant_name, Compiler, ElemTy, Field, InstKind, Instance, Repeat, Result};
 
-/// Limite d'expansion des instances qui se référencent entre elles.
+/// Expansion limit for instances that reference each other.
 const MAX_DEPTH: u8 = 32;
 
 #[derive(Debug, Clone)]
@@ -21,27 +21,27 @@ pub(crate) enum ETy {
     Bool,
     Bytes,
     Str,
-    /// Référence vers une struct générée.
+    /// Reference to a generated struct.
     User(usize),
-    /// Référence vers un `Vec` d'éléments.
+    /// Reference to a `Vec` of elements.
     Array(Box<ElemTy>),
     Io,
-    /// Référence vers l'enum d'un `switch-on` (non manipulable).
+    /// Reference to a `switch-on` enum (opaque in expressions).
     Opaque(usize),
 }
 
 impl ETy {
     pub(crate) fn name(&self) -> &'static str {
         match self {
-            ETy::Int => "entier",
-            ETy::Float => "flottant",
-            ETy::Bool => "booléen",
-            ETy::Bytes => "octets",
-            ETy::Str => "chaîne",
-            ETy::User(_) => "type utilisateur",
-            ETy::Array(_) => "tableau",
-            ETy::Io => "flux",
-            ETy::Opaque(_) => "valeur switch-on",
+            ETy::Int => "integer",
+            ETy::Float => "float",
+            ETy::Bool => "boolean",
+            ETy::Bytes => "bytes",
+            ETy::Str => "string",
+            ETy::User(_) => "user type",
+            ETy::Array(_) => "array",
+            ETy::Io => "stream",
+            ETy::Opaque(_) => "switch-on value",
         }
     }
     fn is_num(&self) -> bool {
@@ -82,7 +82,7 @@ fn op_tokens(op: BinOp) -> TokenStream {
 }
 
 impl Compiler<'_> {
-    /// Type Rust renvoyé par une méthode d'instance `value:`.
+    /// Rust type returned by a `value:` instance method.
     pub(crate) fn ety_rust_ty(&self, ety: &ETy, what: &str) -> Result<TokenStream> {
         Ok(match ety {
             ETy::Int => quote!(i64),
@@ -111,19 +111,19 @@ impl Compiler<'_> {
                     quote!(&#n)
                 }
             }
-            ETy::Io => bail!("{what} : une instance ne peut pas renvoyer un flux"),
+            ETy::Io => bail!("{what}: an instance cannot return a stream"),
         })
     }
 
-    /// Accès à une instance du type `uid`.
+    /// Access to an instance of type `uid`.
     ///
-    /// `recv` est le receveur de la méthode (`self`, `(&f_hdr)`…). `None`
-    /// signifie qu'on est en train de parser ce type : l'instance est alors
-    /// recopiée directement dans le code de parsing.
+    /// `recv` is the method receiver (`self`, `(&f_hdr)`...). `None` means
+    /// that this type is currently being parsed: the instance is then
+    /// inlined into the parsing code.
     fn instance_value(&self, uid: usize, inst: &Instance, recv: Option<TokenStream>, cx: &Cx) -> Result<Typed> {
         let what = cx.what;
         if cx.depth >= MAX_DEPTH {
-            bail!("{what} : instances récursives (`{}`)", inst.ks_id);
+            bail!("{what}: recursive instances (`{}`)", inst.ks_id);
         }
         let name = names::field(&inst.ks_id);
         match (&inst.kind, recv) {
@@ -137,8 +137,8 @@ impl Compiler<'_> {
                 self.place_value(quote!((#block)), field)
             }
             (InstKind::Value { expr, enum_id }, Some(r)) => {
-                // Type de la valeur : on génère l'expression dans le contexte de `uid`.
-                let label = format!("{} : instance `{}`", self.label(uid), inst.ks_id);
+                // Value type: generate the expression in the context of `uid`.
+                let label = format!("{}: instance `{}`", self.label(uid), inst.ks_id);
                 let scx = Cx::for_self(uid, &self.types[uid].fields, &label, cx.depth + 1);
                 let (_, ety) = self.expr(expr, &scx)?;
                 if enum_id.is_some() {
@@ -154,18 +154,18 @@ impl Compiler<'_> {
     pub(crate) fn int_expr(&self, e: &Expr, cx: &Cx) -> Result<TokenStream> {
         match self.expr(e, cx)? {
             (t, ETy::Int) => Ok(t),
-            (_, ty) => bail!("{} : entier attendu, trouvé {}", cx.what, ty.name()),
+            (_, ty) => bail!("{}: expected an integer, found {}", cx.what, ty.name()),
         }
     }
 
     pub(crate) fn bool_expr(&self, e: &Expr, cx: &Cx) -> Result<TokenStream> {
         match self.expr(e, cx)? {
             (t, ETy::Bool) => Ok(t),
-            (_, ty) => bail!("{} : booléen attendu, trouvé {}", cx.what, ty.name()),
+            (_, ty) => bail!("{}: expected a boolean, found {}", cx.what, ty.name()),
         }
     }
 
-    /// Valeur d'un champ à partir de son emplacement (`f_x`, `(&f_x).y`…).
+    /// Value of a field from its place (`f_x`, `(&f_x).y`...).
     fn place_value(&self, place: TokenStream, f: &Field) -> Result<Typed> {
         let id = &f.ks_id;
         let r = if f.cond.is_some() {
@@ -179,7 +179,7 @@ impl Compiler<'_> {
         Ok(self.ref_value(r, &f.elem))
     }
 
-    /// Valeur d'un élément à partir d'une référence `&T`.
+    /// Value of an element from a `&T` reference.
     fn ref_value(&self, r: TokenStream, elem: &ElemTy) -> Typed {
         match elem {
             ElemTy::Prim(p) if p.float => (quote!((*#r as f64)), ETy::Float),
@@ -205,7 +205,7 @@ impl Compiler<'_> {
                     let l = Literal::u64_suffixed(v);
                     (quote!((#l as i64)), ETy::Int)
                 } else {
-                    bail!("{what} : entier {v} trop grand")
+                    bail!("{what}: integer {v} is too large")
                 }
             }
             Expr::Float(v) => {
@@ -219,7 +219,7 @@ impl Compiler<'_> {
                 for it in items {
                     match it {
                         Expr::Int(v) if (0..=255).contains(v) => bytes.push(*v as u8),
-                        _ => bail!("{what} : seuls les tableaux d'octets littéraux sont supportés"),
+                        _ => bail!("{what}: only literal byte arrays are supported"),
                     }
                 }
                 (quote!((&[#(#bytes),*][..])), ETy::Bytes)
@@ -232,7 +232,7 @@ impl Compiler<'_> {
                 let info = &self.enums[eid];
                 match info.variants.iter().find(|(_, v, _)| *v == vname) {
                     Some((v, _, _)) => (int_lit(*v), ETy::Int),
-                    None => bail!("{what} : valeur `{value}` absente de l'enum `{}`", info.doc_path),
+                    None => bail!("{what}: value `{value}` is not in enum `{}`", info.doc_path),
                 }
             }
             Expr::Unary { op, e } => {
@@ -242,7 +242,7 @@ impl Compiler<'_> {
                     (UnOp::Neg, ETy::Float) => (quote!((-#t)), ETy::Float),
                     (UnOp::BitNot, ETy::Int) => (quote!((!#t)), ETy::Int),
                     (UnOp::Not, ETy::Bool) => (quote!((!#t)), ETy::Bool),
-                    _ => bail!("{what} : opérateur {op:?} invalide sur {}", ty.name()),
+                    _ => bail!("{what}: invalid operator {op:?} on {}", ty.name()),
                 }
             }
             Expr::Binary { op, l, r } => self.binary(*op, l, r, cx)?,
@@ -262,7 +262,7 @@ impl Compiler<'_> {
                         let f = to_f64(f, b);
                         (quote!((if #c { #t } else { #f })), ETy::Float)
                     }
-                    _ => bail!("{what} : branches du ternaire de types différents ({} / {})", tt.name(), ft.name()),
+                    _ => bail!("{what}: ternary branches have different types ({} / {})", tt.name(), ft.name()),
                 }
             }
             Expr::Attr { e, name } => self.attr(e, name, cx)?,
@@ -278,7 +278,7 @@ impl Compiler<'_> {
                         check_encoding(enc, what)?;
                         (quote!(::kaitai_rt::bytes_to_str(#b)?), ETy::Str)
                     }
-                    _ => bail!("{what} : méthode `.{name}(…)` non supportée sur {}", bty.name()),
+                    _ => bail!("{what}: method `.{name}(...)` is not supported on {}", bty.name()),
                 }
             }
             Expr::Index { e, idx } => {
@@ -287,7 +287,7 @@ impl Compiler<'_> {
                 match bty {
                     ETy::Array(el) => self.ref_value(quote!(::kaitai_rt::index(#b, #i)?), &el),
                     ETy::Bytes => (quote!((*::kaitai_rt::index(#b, #i)? as i64)), ETy::Int),
-                    other => bail!("{what} : indexation impossible sur {}", other.name()),
+                    other => bail!("{what}: cannot index {}", other.name()),
                 }
             }
         })
@@ -299,11 +299,11 @@ impl Compiler<'_> {
             "_io" => (quote!(io), ETy::Io),
             "_" => match cx.underscore {
                 Some(el) => self.ref_value(quote!((&_it)), el),
-                None => bail!("{what} : `_` n'est utilisable que dans `repeat-until`"),
+                None => bail!("{what}: `_` can only be used in `repeat-until`"),
             },
             "_index" if cx.in_repeat => (quote!((_v.len() as i64)), ETy::Int),
-            "_index" => bail!("{what} : `_index` n'est utilisable que dans une répétition"),
-            "_root" | "_parent" => bail!("{what} : `{n}` n'est pas encore supporté"),
+            "_index" => bail!("{what}: `_index` can only be used inside a repeat"),
+            "_root" | "_parent" => bail!("{what}: `{n}` is not supported yet"),
             _ => {
                 if let Some(f) = cx.prior.iter().find(|f| f.ks_id == n) {
                     if cx.self_mode {
@@ -317,9 +317,9 @@ impl Compiler<'_> {
                     let recv = if cx.self_mode { Some(quote!(self)) } else { None };
                     self.instance_value(cx.tid, inst, recv, cx)?
                 } else if cx.all.iter().any(|f| f.ks_id == n) {
-                    bail!("{what} : `{n}` est utilisé avant d'avoir été lu")
+                    bail!("{what}: `{n}` is used before being read")
                 } else {
-                    bail!("{what} : champ `{n}` inconnu")
+                    bail!("{what}: unknown field `{n}`")
                 }
             }
         })
@@ -339,7 +339,7 @@ impl Compiler<'_> {
                 } else if let Some(inst) = self.types[*uid].instances.iter().find(|i| i.ks_id == name) {
                     self.instance_value(*uid, inst, Some(b), cx)?
                 } else {
-                    bail!("{what} : `{}` n'a ni champ ni instance `{name}`", self.label(*uid))
+                    bail!("{what}: `{}` has no field or instance `{name}`", self.label(*uid))
                 }
             }
             (ETy::Array(_), "size" | "length") | (ETy::Bytes, "size" | "length") => {
@@ -351,7 +351,7 @@ impl Compiler<'_> {
             (ETy::Bytes, "last") => (quote!((*::kaitai_rt::last(#b)? as i64)), ETy::Int),
             (ETy::Str, "length") => (quote!((#b.chars().count() as i64)), ETy::Int),
             (ETy::Str, "to_i") => (quote!(::kaitai_rt::str_to_i(#b, 10)?), ETy::Int),
-            _ => bail!("{what} : propriété `.{name}` non supportée sur {}", bty.name()),
+            _ => bail!("{what}: property `.{name}` is not supported on {}", bty.name()),
         })
     }
 
@@ -361,7 +361,7 @@ impl Compiler<'_> {
         let (rt, rty) = self.expr(r, cx)?;
         let o = op_tokens(op);
         let mismatch = || -> Result<Typed> {
-            bail!("{what} : opérateur {op:?} invalide entre {} et {}", lty.name(), rty.name())
+            bail!("{what}: invalid operator {op:?} between {} and {}", lty.name(), rty.name())
         };
         Ok(match op {
             BinOp::And | BinOp::Or => match (&lty, &rty) {
@@ -385,7 +385,7 @@ impl Compiler<'_> {
                     (quote!((#l #o #r)), ETy::Float)
                 }
                 (ETy::Str, ETy::Str) if op == BinOp::Add => {
-                    bail!("{what} : la concaténation de chaînes n'est pas encore supportée")
+                    bail!("{what}: string concatenation is not supported yet")
                 }
                 _ => return mismatch(),
             },

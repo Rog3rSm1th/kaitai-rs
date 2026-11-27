@@ -1,10 +1,10 @@
-//! Formats copiés de https://github.com/kaitai-io/kaitai_struct_formats
+//! Formats copied from https://github.com/kaitai-io/kaitai_struct_formats
 
 use kaitai_tests::{tcp_segment::TcpSegment, udp_datagram::UdpDatagram};
 
 #[test]
 fn tcp_syn_with_options() {
-    // En-tête TCP de 24 octets (data_offset = 6) avec l'option MSS = 1460.
+    // 24-byte TCP header (data_offset = 6) with the MSS = 1460 option.
     let pkt: &[u8] = &[
         0xc3, 0x50, // src_port 50000
         0x01, 0xbb, // dst_port 443

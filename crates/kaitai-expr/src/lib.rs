@@ -1,6 +1,6 @@
-//! Parser du langage d'expressions de Kaitai Struct.
+//! Parser for the Kaitai Struct expression language.
 //!
-//! Priorités (de la plus faible à la plus forte), comme en Python :
+//! Precedence (lowest to highest), as in Python:
 //! `?:` < `or` < `and` < `not` < comparaisons < `|` < `^` < `&`
 //! < `<<` `>>` < `+` `-` < `*` `/` `%` < unaires `-` `~` < `.` `[]` `()`.
 
@@ -12,9 +12,9 @@ pub enum Expr {
     Float(f64),
     Bool(bool),
     Str(String),
-    /// Identifiant : champ, `_io`, `_root`, `_parent`, `_`, `_index`…
+    /// Identifier: field, `_io`, `_root`, `_parent`, `_`, `_index`...
     Name(String),
-    /// `a::b::valeur` : `path` contient les types puis le nom de l'enum.
+    /// `a::b::value`: `path` holds the types, then the enum name.
     EnumRef { path: Vec<String>, value: String },
     Unary { op: UnOp, e: Box<Expr> },
     Binary { op: BinOp, l: Box<Expr>, r: Box<Expr> },
@@ -68,7 +68,7 @@ pub struct ParseError {
 
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} (colonne {})", self.msg, self.pos + 1)
+        write!(f, "{} (column {})", self.msg, self.pos + 1)
     }
 }
 
@@ -143,10 +143,10 @@ fn lex(src: &str) -> Result<Vec<(usize, Tok)>> {
             }
             let text: String = src[ds..i].chars().filter(|&c| c != '_').collect();
             let tok = if is_float {
-                Tok::Float(text.parse().or_else(|_| err(start, "flottant invalide"))?)
+                Tok::Float(text.parse().or_else(|_| err(start, "invalid float"))?)
             } else {
                 Tok::Int(
-                    i128::from_str_radix(&text, radix).or_else(|_| err(start, "entier invalide"))?,
+                    i128::from_str_radix(&text, radix).or_else(|_| err(start, "invalid integer"))?,
                 )
             };
             out.push((start, tok));
@@ -160,9 +160,9 @@ fn lex(src: &str) -> Result<Vec<(usize, Tok)>> {
             continue;
         }
         if c == b'\'' {
-            // Chaîne simple : pas d'échappement.
+            // Single-quoted string: no escapes.
             let end = src[i + 1..].find('\'').map(|e| i + 1 + e);
-            let Some(end) = end else { return err(start, "chaîne non terminée") };
+            let Some(end) = end else { return err(start, "unterminated string") };
             out.push((start, Tok::Str(src[i + 1..end].to_string())));
             i = end + 1;
             continue;
@@ -185,12 +185,12 @@ fn lex(src: &str) -> Result<Vec<(usize, Tok)>> {
                         Some('\\') => s.push('\\'),
                         Some('"') => s.push('"'),
                         Some('\'') => s.push('\''),
-                        _ => return err(i + 1 + j, "échappement non supporté"),
+                        _ => return err(i + 1 + j, "unsupported escape sequence"),
                     },
                     _ => s.push(ch),
                 }
             }
-            let Some(end) = closed else { return err(start, "chaîne non terminée") };
+            let Some(end) = closed else { return err(start, "unterminated string") };
             out.push((start, Tok::Str(s)));
             i = end + 1;
             continue;
@@ -200,7 +200,7 @@ fn lex(src: &str) -> Result<Vec<(usize, Tok)>> {
                 out.push((start, Tok::Op(op)));
                 i += op.len();
             }
-            None => return err(start, format!("caractère inattendu `{}`", c as char)),
+            None => return err(start, format!("unexpected character `{}`", c as char)),
         }
     }
     out.push((src.len(), Tok::Eof));
@@ -238,13 +238,13 @@ impl Parser {
         if self.eat(op) {
             Ok(())
         } else {
-            err(self.pos(), format!("`{op}` attendu"))
+            err(self.pos(), format!("expected `{op}`"))
         }
     }
     fn ident(&mut self) -> Result<String> {
         match self.bump() {
             Tok::Ident(s) => Ok(s),
-            _ => err(self.toks[self.i.saturating_sub(1)].0, "identifiant attendu"),
+            _ => err(self.toks[self.i.saturating_sub(1)].0, "expected an identifier"),
         }
     }
 
@@ -362,7 +362,7 @@ impl Parser {
                 while self.eat("::") {
                     path.push(self.ident()?);
                 }
-                let value = path.pop().expect("au moins deux segments");
+                let value = path.pop().expect("at least two segments");
                 Ok(Expr::EnumRef { path, value })
             }
             Tok::Op("(") => {
@@ -371,18 +371,18 @@ impl Parser {
                 Ok(e)
             }
             Tok::Op("[") => Ok(Expr::Array(self.list("]")?)),
-            Tok::Eof => err(pos, "fin d'expression inattendue"),
-            t => err(pos, format!("jeton inattendu {t:?}")),
+            Tok::Eof => err(pos, "unexpected end of expression"),
+            t => err(pos, format!("unexpected token {t:?}")),
         }
     }
 }
 
-/// Analyse une expression Kaitai.
+/// Parses a Kaitai expression.
 pub fn parse(src: &str) -> Result<Expr> {
     let mut p = Parser { toks: lex(src)?, i: 0 };
     let e = p.expr()?;
     if *p.peek() != Tok::Eof {
-        return err(p.pos(), "jeton en trop");
+        return err(p.pos(), "unexpected trailing token");
     }
     Ok(e)
 }
@@ -408,7 +408,7 @@ mod tests {
                 r: Box::new(Expr::Binary { op: BinOp::Mul, l: n("b"), r: i(2) })
             }
         );
-        // `&` lie plus fort que `==` (comme en Python, contrairement au C).
+        // `&` binds tighter than `==` (as in Python, unlike C).
         assert_eq!(
             parse("flags & 1 == 1").unwrap(),
             Expr::Binary {

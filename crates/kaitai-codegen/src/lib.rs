@@ -1,11 +1,11 @@
-//! Compilateur `.ksy` → Rust.
+//! `.ksy` -> Rust compiler.
 //!
 //! ```ignore
 //! let out = kaitai_codegen::compile_str(include_str!("png.ksy"))?;
 //! std::fs::write("png.rs", out.code)?;
 //! ```
 //!
-//! Le code généré dépend du crate `kaitai-rt`.
+//! The generated code depends on the `kaitai-rt` crate.
 
 pub mod build;
 mod emit;
@@ -20,27 +20,27 @@ use indexmap::IndexMap;
 use kaitai_expr::Expr;
 use kaitai_ksy::{Attr, TypeSpec, Value};
 
-/// Résultat d'une compilation.
+/// Result of a compilation.
 #[derive(Debug, Clone)]
 pub struct Output {
-    /// Code Rust formaté.
+    /// Formatted Rust code.
     pub code: String,
-    /// Avertissements (fonctionnalités ignorées…).
+    /// Warnings (ignored features...).
     pub warnings: Vec<String>,
-    /// Fichiers importés (pour `cargo:rerun-if-changed`).
+    /// Imported files (for `cargo:rerun-if-changed`).
     pub dependencies: Vec<PathBuf>,
 }
 
-/// Options de compilation.
+/// Compilation options.
 #[derive(Debug, Clone, Default)]
 pub struct Options {
-    /// Dossiers où chercher les imports absolus (`/common/dos_datetime`),
-    /// comme l'option `-I` du compilateur officiel. Les imports relatifs sont
-    /// cherchés à côté du fichier qui importe, puis dans ces dossiers.
+    /// Directories searched for absolute imports (`/common/dos_datetime`),
+    /// like the `-I` option of the official compiler. Relative imports are
+    /// looked up next to the importing file, then in these directories.
     pub import_paths: Vec<PathBuf>,
 }
 
-/// Erreur de compilation.
+/// Compilation error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error(pub String);
 
@@ -59,25 +59,25 @@ macro_rules! bail {
 }
 pub(crate) use bail;
 
-/// Compile le contenu d'un fichier `.ksy`. Les imports relatifs ne sont
-/// cherchés que dans `opts.import_paths`.
+/// Compiles the contents of a `.ksy` file. Imports are only looked up in
+/// `Options::import_paths`.
 pub fn compile_str(src: &str) -> Result<Output> {
     compile_str_with(src, &Options::default())
 }
 
-/// Comme [`compile_str`], avec des options.
+/// Like [`compile_str`], with options.
 pub fn compile_str_with(src: &str, opts: &Options) -> Result<Output> {
-    let spec = kaitai_ksy::parse(src).map_err(|e| Error(format!("YAML invalide : {e}")))?;
+    let spec = kaitai_ksy::parse(src).map_err(|e| Error(format!("invalid YAML: {e}")))?;
     let loaded = load_imports(spec, None, opts)?;
     Compiler::new(&loaded)?.run()
 }
 
-/// Compile un fichier `.ksy`.
+/// Compiles a `.ksy` file.
 pub fn compile_file(path: impl AsRef<Path>) -> Result<Output> {
     compile_file_with(path, &Options::default())
 }
 
-/// Comme [`compile_file`], avec des options.
+/// Like [`compile_file`], with options.
 pub fn compile_file_with(path: impl AsRef<Path>, opts: &Options) -> Result<Output> {
     let path = path.as_ref();
     let spec = read_spec(path)?;
@@ -87,11 +87,11 @@ pub fn compile_file_with(path: impl AsRef<Path>, opts: &Options) -> Result<Outpu
 
 fn read_spec(path: &Path) -> Result<TypeSpec> {
     let src = std::fs::read_to_string(path)
-        .map_err(|e| Error(format!("lecture de {} impossible : {e}", path.display())))?;
-    kaitai_ksy::parse(&src).map_err(|e| Error(format!("{} : YAML invalide : {e}", path.display())))
+        .map_err(|e| Error(format!("cannot read {}: {e}", path.display())))?;
+    kaitai_ksy::parse(&src).map_err(|e| Error(format!("{}: invalid YAML: {e}", path.display())))
 }
 
-/// Un fichier `.ksy` chargé : la racine (indice 0) puis ses imports.
+/// A loaded `.ksy` file: the root (index 0), then its imports.
 struct Loaded {
     spec: TypeSpec,
     path: Option<PathBuf>,
@@ -111,14 +111,14 @@ fn resolve_import(imp: &str, dir: Option<&Path>, opts: &Options) -> Result<PathB
         None => {
             let tried: Vec<String> = candidates.iter().map(|c| c.display().to_string()).collect();
             if tried.is_empty() {
-                bail!("import `{imp}` introuvable : aucun dossier d'import configuré (Options::import_paths)");
+                bail!("import `{imp}` not found: no import directory configured (Options::import_paths)");
             }
-            bail!("import `{imp}` introuvable (cherché : {})", tried.join(", "))
+            bail!("import `{imp}` not found (searched: {})", tried.join(", "))
         }
     }
 }
 
-/// Charge récursivement les imports (chaque fichier une seule fois).
+/// Recursively loads imports (each file only once).
 fn load_imports(root: TypeSpec, root_path: Option<&Path>, opts: &Options) -> Result<Vec<Loaded>> {
     let mut seen = HashSet::new();
     if let Some(p) = root_path {
@@ -144,7 +144,7 @@ fn load_imports(root: TypeSpec, root_path: Option<&Path>, opts: &Options) -> Res
 }
 
 // ---------------------------------------------------------------------------
-// Modèle résolu
+// Resolved model
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,12 +153,12 @@ enum Endian {
     Be,
 }
 
-/// Entier ou flottant lu directement par une méthode du `Reader`.
+/// Integer or float read directly by a `Reader` method.
 #[derive(Debug, Clone)]
 struct Prim {
-    /// Type Rust (`u16`, `f32`…).
+    /// Rust type (`u16`, `f32`...).
     rust: &'static str,
-    /// Méthode du `Reader` (`read_u2le`…).
+    /// `Reader` method (`read_u2le`...).
     method: String,
     float: bool,
 }
@@ -175,7 +175,7 @@ enum BytesSource {
 struct BytesSpec {
     source: BytesSource,
     pad_right: Option<u8>,
-    /// Terminateur appliqué après une lecture de taille fixe.
+    /// Terminator applied after a fixed-size read.
     terminate: Option<(u8, bool)>,
 }
 
@@ -193,18 +193,18 @@ enum ElemTy {
     Str(BytesSpec),
     User { id: usize, size: Option<UserSize> },
     Enum { src: Box<ElemTy>, id: usize },
-    /// `type: { switch-on: …, cases: … }`, indice dans `Compiler::switches`.
+    /// `type: { switch-on: ..., cases: ... }`, index into `Compiler::switches`.
     Switch(usize),
 }
 
-/// Ce que produit un `switch-on` quand aucun cas ne correspond.
+/// What a `switch-on` produces when no case matches.
 #[derive(Debug, Clone, Copy)]
 enum SwitchFallback {
-    /// Le cas `_` (indice de variante).
+    /// The `_` case (variant index).
     Default(usize),
-    /// Pas de `_` mais une taille connue : octets bruts.
+    /// No `_` but a known size: raw bytes.
     Raw,
-    /// Pas de `_` ni de taille : rien n'est lu.
+    /// Neither `_` nor a size: nothing is read.
     Unmatched,
 }
 
@@ -212,9 +212,9 @@ struct SwitchInfo {
     rust_name: String,
     label: String,
     on: Expr,
-    /// (clé, indice de variante)
+    /// (key, variant index)
     arms: Vec<(Expr, usize)>,
-    /// (nom de variante, type lu)
+    /// (variant name, element type)
     variants: Vec<(String, ElemTy)>,
     fallback: SwitchFallback,
     size: Option<UserSize>,
@@ -231,9 +231,9 @@ enum Repeat {
 
 #[derive(Debug, Clone)]
 enum InstKind {
-    /// `value:` : expression pure, éventuellement convertie en enum.
+    /// `value:`: pure expression, optionally converted to an enum.
     Value { expr: Expr, enum_id: Option<usize> },
-    /// `pos:` : champ lu à une position absolue du flux du type.
+    /// `pos:`: field read at an absolute position of the type's stream.
     Parse { field: Box<Field>, pos: Expr },
 }
 
@@ -255,9 +255,9 @@ struct Field {
 
 struct TypeInfo<'s> {
     spec: &'s TypeSpec,
-    /// `meta/id` du fichier qui définit ce type.
+    /// `meta/id` of the file defining this type.
     ns: String,
-    /// Chemin depuis la racine (vide pour la racine).
+    /// Path from the root (empty for the root itself).
     path: Vec<String>,
     rust_name: String,
     parent: Option<usize>,
@@ -271,7 +271,7 @@ struct TypeInfo<'s> {
 }
 
 impl TypeInfo<'_> {
-    /// Le type conserve son flux (`_io`) pour évaluer ses instances.
+    /// The type keeps its stream (`_io`) to evaluate its instances.
     fn has_io(&self) -> bool {
         !self.instances.is_empty()
     }
@@ -280,13 +280,13 @@ impl TypeInfo<'_> {
 struct EnumInfo {
     rust_name: String,
     doc_path: String,
-    /// (valeur, nom de variante, doc)
+    /// (value, variant name, doc)
     variants: Vec<(i64, String, Option<String>)>,
 }
 
 struct Compiler<'s> {
     root_id: String,
-    /// Types racines de chaque fichier (`meta/id` → type), imports compris.
+    /// Root type of each file (`meta/id` -> type), imports included.
     roots: IndexMap<String, usize>,
     dependencies: Vec<PathBuf>,
     title: Option<String>,
@@ -297,32 +297,32 @@ struct Compiler<'s> {
     warnings: Vec<String>,
 }
 
-/// Valeur YAML scalaire → texte d'expression.
+/// Scalar YAML value -> expression text.
 fn value_expr(v: &Value, what: &str) -> Result<kaitai_ksy::Expr> {
     Ok(kaitai_ksy::Expr(match v {
         Value::String(s) => s.clone(),
         Value::Number(n) => n.to_string(),
         Value::Bool(b) => b.to_string(),
-        other => bail!("{what} : expression attendue, trouvé {other:?}"),
+        other => bail!("{what}: expected an expression, found {other:?}"),
     }))
 }
 
 fn parse_expr(src: &kaitai_ksy::Expr, what: &str) -> Result<Expr> {
-    kaitai_expr::parse(&src.0).map_err(|e| Error(format!("{what} : expression `{}` : {e}", src.0)))
+    kaitai_expr::parse(&src.0).map_err(|e| Error(format!("{what}: expression `{}`: {e}", src.0)))
 }
 
 fn value_to_byte(v: &Value, what: &str) -> Result<u8> {
     match v.as_i64() {
         Some(n) if (0..=255).contains(&n) => Ok(n as u8),
-        _ => bail!("{what} : octet attendu, trouvé {v:?}"),
+        _ => bail!("{what}: expected a byte, found {v:?}"),
     }
 }
 
 fn int_to_u8(v: i64, what: &str) -> Result<u8> {
-    u8::try_from(v).map_err(|_| Error(format!("{what} : {v} n'est pas un octet")))
+    u8::try_from(v).map_err(|_| Error(format!("{what}: {v} is not a byte")))
 }
 
-/// Nom de variante Rust d'une valeur d'enum (`Unknown` est réservé).
+/// Rust variant name of an enum value (`Unknown` is reserved).
 fn variant_name(vid: &str) -> String {
     match names::camel(vid) {
         v if v == "Unknown" => "UnknownValue".into(),
@@ -334,18 +334,18 @@ fn parse_endian(v: &Value) -> Result<Endian> {
     match v.as_str() {
         Some("le") => Ok(Endian::Le),
         Some("be") => Ok(Endian::Be),
-        _ => bail!("meta/endian : seules les valeurs `le` et `be` sont supportées (pas d'endianness calculée)"),
+        _ => bail!("meta/endian: only `le` and `be` are supported (no computed endianness yet)"),
     }
 }
 
 fn check_encoding(enc: &str, what: &str) -> Result<()> {
     match enc.to_ascii_uppercase().replace('_', "-").as_str() {
         "UTF-8" | "UTF8" | "ASCII" | "US-ASCII" => Ok(()),
-        _ => bail!("{what} : encodage `{enc}` non supporté (seuls UTF-8 et ASCII le sont pour l'instant)"),
+        _ => bail!("{what}: encoding `{enc}` is not supported (only UTF-8 and ASCII for now)"),
     }
 }
 
-/// `u4le`, `s2`, `f8be`, `b3`… → `ElemTy`, ou `None` si ce n'est pas une primitive.
+/// `u4le`, `s2`, `f8be`, `b3`... -> `ElemTy`, or `None` if not a primitive.
 fn parse_prim(s: &str, endian: Option<Endian>, what: &str) -> Result<Option<ElemTy>> {
     if let Some(rest) = s.strip_prefix('b') {
         let (digits, suffix) = match rest.len().checked_sub(2) {
@@ -354,10 +354,10 @@ fn parse_prim(s: &str, endian: Option<Endian>, what: &str) -> Result<Option<Elem
         };
         if let Ok(n) = digits.parse::<u32>() {
             if suffix == Some("le") {
-                bail!("{what} : les champs de bits little-endian (`{s}`) ne sont pas encore supportés");
+                bail!("{what}: little-endian bit fields (`{s}`) are not supported yet");
             }
             if !(1..=64).contains(&n) {
-                bail!("{what} : largeur de bits invalide `{s}`");
+                bail!("{what}: invalid bit width `{s}`");
             }
             return Ok(Some(ElemTy::Bits(n)));
         }
@@ -381,7 +381,7 @@ fn parse_prim(s: &str, endian: Option<Endian>, what: &str) -> Result<Option<Elem
     };
     let method = if width == 1 {
         if suffix.is_some() {
-            bail!("{what} : `{s}` : pas d'endianness pour un type d'un octet");
+            bail!("{what}: `{s}`: a one-byte type has no endianness");
         }
         format!("read_{base}")
     } else {
@@ -390,7 +390,7 @@ fn parse_prim(s: &str, endian: Option<Endian>, what: &str) -> Result<Option<Elem
             None => match endian {
                 Some(Endian::Le) => "le",
                 Some(Endian::Be) => "be",
-                None => bail!("{what} : `{s}` sans endianness et `meta/endian` absent"),
+                None => bail!("{what}: `{s}` has no endianness and `meta/endian` is missing"),
             },
         };
         format!("read_{base}{e}")
@@ -401,11 +401,11 @@ fn parse_prim(s: &str, endian: Option<Endian>, what: &str) -> Result<Option<Elem
 impl<'s> Compiler<'s> {
     fn new(loaded: &'s [Loaded]) -> Result<Self> {
         let file_id = |l: &Loaded| -> Result<String> {
-            let origin = l.path.as_ref().map(|p| format!("{} : ", p.display())).unwrap_or_default();
+            let origin = l.path.as_ref().map(|p| format!("{}: ", p.display())).unwrap_or_default();
             match l.spec.meta.as_ref().and_then(|m| m.id.clone()) {
                 Some(id) if names::is_valid_id(&id) => Ok(id),
-                Some(id) => bail!("{origin}meta/id : identifiant invalide `{id}`"),
-                None => bail!("{origin}meta/id est obligatoire"),
+                Some(id) => bail!("{origin}meta/id: invalid identifier `{id}`"),
+                None => bail!("{origin}meta/id is required"),
             }
         };
         let root = &loaded[0].spec;
@@ -425,7 +425,7 @@ impl<'s> Compiler<'s> {
         for l in &loaded[1..] {
             let id = file_id(l)?;
             if c.roots.contains_key(&id) {
-                bail!("{} : `meta/id: {id}` déjà défini par un autre fichier", l.path.as_ref().map_or(String::new(), |p| p.display().to_string()));
+                bail!("{}: `meta/id: {id}` is already defined by another file", l.path.as_ref().map_or(String::new(), |p| p.display().to_string()));
             }
             c.collect(&l.spec, Vec::new(), None, &id, true)?;
         }
@@ -443,12 +443,12 @@ impl<'s> Compiler<'s> {
 
     fn reserve_name(&mut self, name: &str, what: &str) -> Result<()> {
         if !self.used_names.insert(name.to_string()) {
-            bail!("{what} : le nom Rust `{name}` est déjà utilisé");
+            bail!("{what}: Rust name `{name}` is already used");
         }
         Ok(())
     }
 
-    // Phase 1 : types et enums.
+    // Phase 1: types and enums.
     fn collect(
         &mut self,
         spec: &'s TypeSpec,
@@ -458,7 +458,7 @@ impl<'s> Compiler<'s> {
         imported: bool,
     ) -> Result<usize> {
         let id = self.types.len();
-        // Les types importés sont préfixés par l'id de leur fichier.
+        // Imported types are prefixed with their file's id.
         let name_path: Vec<String> =
             if imported { std::iter::once(ns.to_string()).chain(path.iter().cloned()).collect() } else { path.clone() };
         let rust_name = if path.is_empty() { names::camel(ns) } else { names::camel(&name_path.join("_")) };
@@ -471,7 +471,7 @@ impl<'s> Compiler<'s> {
         let meta = spec.meta.as_ref();
         if let Some(m) = meta {
             if m.bit_endian.as_deref() == Some("le") {
-                bail!("{label} : `meta/bit-endian: le` n'est pas encore supporté");
+                bail!("{label}: `meta/bit-endian: le` is not supported yet");
             }
         }
         let endian = match meta.and_then(|m| m.endian.as_ref()) {
@@ -483,11 +483,11 @@ impl<'s> Compiler<'s> {
             .or_else(|| parent.and_then(|p| self.types[p].encoding.clone()));
 
         if !spec.params.is_empty() {
-            bail!("{label} : `params` n'est pas encore supporté");
+            bail!("{label}: `params` is not supported yet");
         }
         for k in spec.extra.keys() {
             if !(k.starts_with('-') || k == "doc-ref" || k == "to-string") {
-                bail!("{label} : clé `{k}` inconnue ou non supportée");
+                bail!("{label}: unknown or unsupported key `{k}`");
             }
         }
 
@@ -508,14 +508,14 @@ impl<'s> Compiler<'s> {
 
         for (ename, values) in &spec.enums {
             if !names::is_valid_id(ename) {
-                bail!("{label} : nom d'enum invalide `{ename}`");
+                bail!("{label}: invalid enum name `{ename}`");
             }
             let eid = self.collect_enum(&name_path, &label, ename, values)?;
             self.types[id].enums.insert(ename.clone(), eid);
         }
         for (cname, cspec) in &spec.types {
             if !names::is_valid_id(cname) {
-                bail!("{label} : nom de type invalide `{cname}`");
+                bail!("{label}: invalid type name `{cname}`");
             }
             let mut p = path.clone();
             p.push(cname.clone());
@@ -535,7 +535,7 @@ impl<'s> Compiler<'s> {
         let mut full = path.to_vec();
         full.push(name.to_string());
         let rust_name = names::camel(&full.join("_"));
-        let what = format!("{label} : enum `{name}`");
+        let what = format!("{label}: enum `{name}`");
         self.reserve_name(&rust_name, &what)?;
         let mut variants = Vec::new();
         let mut seen = HashSet::new();
@@ -544,9 +544,9 @@ impl<'s> Compiler<'s> {
                 Value::Number(n) => match (n.as_i64(), n.as_u64()) {
                     (Some(i), _) => i,
                     (None, Some(u)) => u as i64,
-                    _ => bail!("{what} : clé non entière {k:?}"),
+                    _ => bail!("{what}: non-integer key {k:?}"),
                 },
-                _ => bail!("{what} : clé non entière {k:?}"),
+                _ => bail!("{what}: non-integer key {k:?}"),
             };
             let (vid, doc) = match v {
                 Value::String(s) => (s.clone(), None),
@@ -555,17 +555,17 @@ impl<'s> Compiler<'s> {
                     let doc = m.get("doc").and_then(Value::as_str).map(str::to_string);
                     match id {
                         Some(id) => (id.to_string(), doc),
-                        None => bail!("{what} : `id` manquant pour la valeur {val}"),
+                        None => bail!("{what}: missing `id` for value {val}"),
                     }
                 }
-                _ => bail!("{what} : valeur invalide pour {val}"),
+                _ => bail!("{what}: invalid entry for value {val}"),
             };
             if !names::is_valid_id(&vid) {
-                bail!("{what} : identifiant invalide `{vid}`");
+                bail!("{what}: invalid identifier `{vid}`");
             }
             let variant = variant_name(&vid);
             if !seen.insert(variant.clone()) {
-                bail!("{what} : variante `{vid}` en double");
+                bail!("{what}: duplicate variant `{vid}`");
             }
             variants.push((val, variant, doc));
         }
@@ -573,10 +573,10 @@ impl<'s> Compiler<'s> {
         Ok(self.enums.len() - 1)
     }
 
-    /// Cherche le premier segment de `segs` dans la portée de `tid` et ses parents,
-    /// puis descend dans les types imbriqués. Renvoie l'id du type atteint.
+    /// Looks up the first segment of `segs` in the scope of `tid` and its
+    /// parents, then walks down nested types. Returns the reached type id.
     fn resolve_scope(&self, tid: usize, segs: &[&str], what: &str) -> Result<usize> {
-        let (first, rest) = segs.split_first().expect("au moins un segment");
+        let (first, rest) = segs.split_first().expect("at least one segment");
         let mut t = tid;
         let mut found = loop {
             if let Some(&c) = self.types[t].children.get(*first) {
@@ -587,14 +587,14 @@ impl<'s> Compiler<'s> {
                 None if *first == self.types[t].ns => break t,
                 None => match self.roots.get(*first) {
                     Some(&r) => break r,
-                    None => bail!("{what} : type `{first}` introuvable"),
+                    None => bail!("{what}: type `{first}` not found"),
                 },
             }
         };
         for seg in rest {
             found = match self.types[found].children.get(*seg) {
                 Some(&c) => c,
-                None => bail!("{what} : type `{seg}` introuvable dans `{}`", self.label(found)),
+                None => bail!("{what}: type `{seg}` not found in `{}`", self.label(found)),
             };
         }
         Ok(found)
@@ -606,7 +606,7 @@ impl<'s> Compiler<'s> {
     }
 
     fn resolve_enum(&self, tid: usize, segs: &[&str], what: &str) -> Result<usize> {
-        let (last, scope) = segs.split_last().expect("au moins un segment");
+        let (last, scope) = segs.split_last().expect("at least one segment");
         if scope.is_empty() {
             let mut t = tid;
             loop {
@@ -615,18 +615,18 @@ impl<'s> Compiler<'s> {
                 }
                 match self.types[t].parent {
                     Some(p) => t = p,
-                    None => bail!("{what} : enum `{last}` introuvable"),
+                    None => bail!("{what}: enum `{last}` not found"),
                 }
             }
         }
         let owner = self.resolve_scope(tid, scope, what)?;
         match self.types[owner].enums.get(*last) {
             Some(&e) => Ok(e),
-            None => bail!("{what} : enum `{last}` introuvable dans `{}`", self.label(owner)),
+            None => bail!("{what}: enum `{last}` not found in `{}`", self.label(owner)),
         }
     }
 
-    // Phase 2 : champs.
+    // Phase 2: fields.
     fn resolve_fields(&mut self) -> Result<()> {
         for tid in 0..self.types.len() {
             let spec = self.types[tid].spec;
@@ -634,24 +634,24 @@ impl<'s> Compiler<'s> {
             let mut fields = Vec::new();
             for (i, attr) in spec.seq.iter().enumerate() {
                 let ks_id = attr.id.clone().unwrap_or_else(|| format!("unnamed{i}"));
-                let what = format!("{} : seq[{i}] `{ks_id}`", self.label(tid));
+                let what = format!("{}: seq[{i}] `{ks_id}`", self.label(tid));
                 if attr.pos.is_some() || attr.io.is_some() || attr.value.is_some() {
-                    bail!("{what} : `pos`, `io` et `value` sont réservés aux instances");
+                    bail!("{what}: `pos`, `io` and `value` are only allowed in instances");
                 }
                 let f = self.resolve_field(tid, ks_id, attr, &what)?;
                 if !seen.insert(f.ks_id.clone()) {
-                    bail!("{} : champ `{}` en double", self.label(tid), f.ks_id);
+                    bail!("{}: duplicate field `{}`", self.label(tid), f.ks_id);
                 }
                 fields.push(f);
             }
             let mut instances = Vec::new();
             for (name, attr) in &spec.instances {
-                let what = format!("{} : instance `{name}`", self.label(tid));
+                let what = format!("{}: instance `{name}`", self.label(tid));
                 if !seen.insert(name.clone()) {
-                    bail!("{what} : nom déjà utilisé par un champ");
+                    bail!("{what}: name already used by a field");
                 }
                 if matches!(name.as_str(), "parse" | "read") {
-                    bail!("{what} : nom réservé");
+                    bail!("{what}: reserved name");
                 }
                 instances.push(self.resolve_instance(tid, name, attr, &what)?);
             }
@@ -663,14 +663,14 @@ impl<'s> Compiler<'s> {
 
     fn resolve_instance(&mut self, tid: usize, name: &str, attr: &Attr, what: &str) -> Result<Instance> {
         if !names::is_valid_id(name) {
-            bail!("{what} : identifiant invalide");
+            bail!("{what}: invalid identifier");
         }
         if attr.io.is_some() {
-            bail!("{what} : `io` n'est pas encore supporté");
+            bail!("{what}: `io` is not supported yet");
         }
         let kind = if let Some(v) = &attr.value {
             if attr.pos.is_some() || attr.ty.is_some() || attr.if_.is_some() || attr.repeat.is_some() {
-                bail!("{what} : une instance `value` n'accepte que `enum` et `doc`");
+                bail!("{what}: a `value` instance only accepts `enum` and `doc`");
             }
             let enum_id = match &attr.enum_ {
                 Some(en) => {
@@ -685,7 +685,7 @@ impl<'s> Compiler<'s> {
             let field = self.resolve_field(tid, name.to_string(), attr, what)?;
             InstKind::Parse { field: Box::new(field), pos }
         } else {
-            bail!("{what} : il faut `value` ou `pos`");
+            bail!("{what}: `value` or `pos` is required");
         };
         Ok(Instance { ks_id: name.to_string(), doc: attr.doc.clone(), kind })
     }
@@ -693,41 +693,41 @@ impl<'s> Compiler<'s> {
     fn resolve_field(&mut self, tid: usize, ks_id: String, attr: &Attr, what: &str) -> Result<Field> {
         let what = what.to_string();
         if !names::is_valid_id(&ks_id) {
-            bail!("{what} : identifiant invalide");
+            bail!("{what}: invalid identifier");
         }
         for k in attr.extra.keys() {
             match k.as_str() {
-                "valid" => self.warnings.push(format!("{what} : `valid` n'est pas encore vérifié")),
+                "valid" => self.warnings.push(format!("{what}: `valid` is not checked yet")),
                 k if k.starts_with('-') || k == "doc-ref" => {}
                 "process" => {
-                    bail!("{what} : `{k}` n'est pas encore supporté")
+                    bail!("{what}: `{k}` is not supported yet")
                 }
-                _ => bail!("{what} : clé `{k}` inconnue ou non supportée"),
+                _ => bail!("{what}: unknown or unsupported key `{k}`"),
             }
         }
         let repeat = match attr.repeat.as_deref() {
             None => {
                 if attr.repeat_expr.is_some() || attr.repeat_until.is_some() {
-                    bail!("{what} : `repeat-expr`/`repeat-until` sans `repeat`");
+                    bail!("{what}: `repeat-expr`/`repeat-until` without `repeat`");
                 }
                 Repeat::None
             }
             Some("expr") => match &attr.repeat_expr {
                 Some(e) => Repeat::Expr(parse_expr(e, &what)?),
-                None => bail!("{what} : `repeat: expr` sans `repeat-expr`"),
+                None => bail!("{what}: `repeat: expr` without `repeat-expr`"),
             },
             Some("until") => match &attr.repeat_until {
                 Some(e) => Repeat::Until(parse_expr(e, &what)?),
-                None => bail!("{what} : `repeat: until` sans `repeat-until`"),
+                None => bail!("{what}: `repeat: until` without `repeat-until`"),
             },
             Some("eos") => Repeat::Eos,
-            Some(o) => bail!("{what} : `repeat: {o}` inconnu"),
+            Some(o) => bail!("{what}: unknown `repeat: {o}`"),
         };
         let cond = attr.if_.as_ref().map(|e| parse_expr(e, &what)).transpose()?;
         let mut elem = self.resolve_elem(tid, attr, &what)?;
         if let Some(en) = &attr.enum_ {
             if !matches!(elem, ElemTy::Prim(Prim { float: false, .. }) | ElemTy::Bits(_)) {
-                bail!("{what} : `enum` ne s'applique qu'à un entier");
+                bail!("{what}: `enum` only applies to integers");
             }
             let segs: Vec<&str> = en.split("::").collect();
             let id = self.resolve_enum(tid, &segs, &what)?;
@@ -750,15 +750,15 @@ impl<'s> Compiler<'s> {
     ) -> Result<ElemTy> {
         for k in m.keys() {
             if !matches!(k.as_str(), Some("switch-on" | "cases")) {
-                bail!("{what} : clé `{k:?}` inattendue dans `type`");
+                bail!("{what}: unexpected key `{k:?}` in `type`");
             }
         }
         let on = match m.get("switch-on") {
             Some(v) => parse_expr(&value_expr(v, what)?, what)?,
-            None => bail!("{what} : `switch-on` manquant"),
+            None => bail!("{what}: missing `switch-on`"),
         };
         let Some(Value::Mapping(cases)) = m.get("cases") else {
-            bail!("{what} : `cases` manquant ou invalide");
+            bail!("{what}: missing or invalid `cases`");
         };
         let size = if let Some(sz) = &attr.size {
             Some(UserSize::Size(parse_expr(sz, what)?))
@@ -773,13 +773,13 @@ impl<'s> Compiler<'s> {
         let mut default = None;
         for (k, v) in cases {
             let Some(tyname) = v.as_str() else {
-                bail!("{what} : le cas {k:?} doit désigner un type");
+                bail!("{what}: case {k:?} must name a type");
             };
             let vi = match by_type.get(tyname) {
                 Some(&i) => i,
                 None => {
-                    // Avec une taille, chaque cas lit dans un sous-flux : les
-                    // chaînes vont donc jusqu'à la fin de ce sous-flux.
+                    // With a size, every case reads from a substream, so
+                    // strings extend to the end of that substream.
                     let case_attr = Attr {
                         ty: Some(Value::String(tyname.to_string())),
                         size: None,
@@ -830,16 +830,16 @@ impl<'s> Compiler<'s> {
             None => None,
             Some(Value::String(s)) => Some(s.as_str()),
             Some(Value::Mapping(m)) => return self.resolve_switch(tid, attr, m, what),
-            Some(v) => bail!("{what} : `type` invalide {v:?}"),
+            Some(v) => bail!("{what}: invalid `type` {v:?}"),
         };
         if attr.contents.is_some() && ty.is_some() {
-            bail!("{what} : `contents` et `type` sont incompatibles");
+            bail!("{what}: `contents` and `type` are mutually exclusive");
         }
         let str_elem = |strz: bool| -> Result<ElemTy> {
             let enc = attr.encoding.as_ref().or(self.types[tid].encoding.as_ref());
             match enc {
                 Some(e) => check_encoding(e, what)?,
-                None => bail!("{what} : chaîne sans `encoding` (ni `meta/encoding`)"),
+                None => bail!("{what}: string without `encoding` (nor `meta/encoding`)"),
             }
             Ok(ElemTy::Str(self.bytes_spec(attr, strz, what)?))
         };
@@ -850,7 +850,7 @@ impl<'s> Compiler<'s> {
             Some(s) => {
                 if let Some(p) = parse_prim(s, self.types[tid].endian, what)? {
                     if attr.size.is_some() || attr.size_eos {
-                        bail!("{what} : `size` n'a pas de sens pour `{s}`");
+                        bail!("{what}: `size` makes no sense for `{s}`");
                     }
                     return Ok(p);
                 }
@@ -902,7 +902,7 @@ impl<'s> Compiler<'s> {
             };
             (source, None)
         } else {
-            bail!("{what} : taille inconnue (il faut `size`, `size-eos`, `terminator` ou `contents`)");
+            bail!("{what}: unknown size (`size`, `size-eos`, `terminator` or `contents` is required)");
         };
         Ok(BytesSpec { source, pad_right, terminate })
     }
@@ -916,7 +916,7 @@ impl<'s> Compiler<'s> {
         }
     }
 
-    // Phase 3 : quels types ont besoin de la durée de vie `'a` ?
+    // Phase 3: which types need the `'a` lifetime?
     fn compute_lifetimes(&mut self) {
         loop {
             let mut changed = false;
@@ -948,9 +948,9 @@ impl<'s> Compiler<'s> {
         self.compute_lifetimes();
         let tokens = self.emit()?;
         let file: syn::File = syn::parse2(tokens)
-            .map_err(|e| Error(format!("bug interne : code généré invalide : {e}")))?;
+            .map_err(|e| Error(format!("internal bug: generated code is invalid: {e}")))?;
         let code = format!(
-            "// Généré par kaitai-rs à partir de `{}.ksy`. Ne pas modifier.\n\n{}",
+            "// Generated by kaitai-rs from `{}.ksy`. Do not edit.\n\n{}",
             self.root_id,
             prettyplease::unparse(&file)
         );

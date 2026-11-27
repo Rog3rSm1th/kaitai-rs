@@ -1,9 +1,9 @@
-//! `ksc-rs fichier.ksy [-o sortie.rs] [-I dossier]…`
+//! `ksc-rs file.ksy [-o output.rs] [-I dir]...`
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage : ksc-rs <fichier.ksy> [-o <sortie.rs>] [-I <dossier d'import>]…";
+const USAGE: &str = "usage: ksc-rs <file.ksy> [-o <output.rs>] [-I <import dir>]...";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -26,7 +26,7 @@ fn main() -> ExitCode {
             }
             _ if input.is_none() => input = Some(a),
             _ => {
-                eprintln!("argument inattendu : {a}\n{USAGE}");
+                eprintln!("unexpected argument: {a}\n{USAGE}");
                 return ExitCode::from(2);
             }
         }
@@ -38,12 +38,12 @@ fn main() -> ExitCode {
     match kaitai_codegen::compile_file_with(&input, &opts) {
         Ok(out) => {
             for w in &out.warnings {
-                eprintln!("avertissement : {w}");
+                eprintln!("warning: {w}");
             }
             match output {
                 Some(path) => {
                     if let Err(e) = std::fs::write(&path, out.code) {
-                        eprintln!("écriture de {path} : {e}");
+                        eprintln!("cannot write {path}: {e}");
                         return ExitCode::FAILURE;
                     }
                 }
@@ -52,7 +52,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("erreur : {e}");
+            eprintln!("error: {e}");
             ExitCode::FAILURE
         }
     }

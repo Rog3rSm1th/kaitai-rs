@@ -1,5 +1,5 @@
-//! Tests de bout en bout : les `.ksy` de `formats/` sont compilés par
-//! `build.rs`, puis parsés dans `tests/`.
+//! End-to-end tests: the `.ksy` files of `formats/` are compiled by
+//! `build.rs`, then parsed in `tests/`.
 
 pub mod basic {
     kaitai_rt::include_ksy!("basic");
@@ -21,7 +21,7 @@ pub mod exprs {
     kaitai_rt::include_ksy!("exprs");
 }
 
-/// Formats de la galerie officielle (CC0-1.0), copiés tels quels.
+/// Formats from the official gallery (CC0-1.0), copied verbatim.
 pub mod tcp_segment {
     kaitai_rt::include_ksy!("tcp_segment");
 }

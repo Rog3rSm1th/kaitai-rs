@@ -1,10 +1,10 @@
 # kaitai-rs
 
-Réécriture en Rust de [Kaitai Struct](https://kaitai.io/) : un compilateur
-`.ksy` → Rust, utilisable directement depuis `build.rs` (pas de Java), qui
-génère des parsers **zero-copy** (`&'a [u8]`, `&'a str`, sans `Rc`/`RefCell`).
+A Rust rewrite of [Kaitai Struct](https://kaitai.io/): a `.ksy` -> Rust
+compiler that runs straight from `build.rs` (no Java), generating **zero-copy**
+parsers (`&'a [u8]`, `&'a str`, no `Rc`/`RefCell`).
 
-## Utilisation
+## Usage
 
 ```toml
 # Cargo.toml
@@ -19,7 +19,11 @@ kaitai-codegen = { path = "…/crates/kaitai-codegen" }
 // build.rs
 fn main() {
     kaitai_codegen::build::compile("formats/tcp_segment.ksy");
-    // ou : kaitai_codegen::build::compile_dir("formats");
+    // or: kaitai_codegen::build::compile_dir("formats");
+    // with absolute imports (`/common/...`):
+    // kaitai_codegen::build::compile_with("formats/zip.ksy", &kaitai_codegen::Options {
+    //     import_paths: vec!["path/to/kaitai_struct_formats".into()],
+    // });
 }
 ```
 
@@ -30,68 +34,85 @@ mod tcp {
 }
 
 fn main() -> Result<(), kaitai_rt::Error> {
-    let data = std::fs::read("paquet.bin").unwrap();
+    let data = std::fs::read("packet.bin").unwrap();
     let seg = tcp::TcpSegment::parse(&data)?;
     println!("{} -> {} syn={}", seg.src_port, seg.dst_port, seg.flags.syn);
     Ok(())
 }
 ```
 
-En ligne de commande : `cargo run -p ksc-rs -- format.ksy -o format.rs`.
+From the command line: `cargo run -p ksc-rs -- format.ksy -o format.rs [-I import_dir]`.
 
-## Organisation
+## Layout
 
-| Crate | Rôle |
+| Crate | Role |
 |---|---|
-| `kaitai-rt` | Runtime : `Reader` zero-copy, primitives, bits, erreurs |
-| `kaitai-ksy` | Modèle serde des fichiers `.ksy` |
-| `kaitai-expr` | Parser du langage d'expressions |
-| `kaitai-codegen` | Résolution des types et génération de code (`quote` + `prettyplease`) |
+| `kaitai-rt` | Runtime: zero-copy `Reader`, primitives, bit fields, errors |
+| `kaitai-ksy` | serde model of `.ksy` files |
+| `kaitai-expr` | Expression language parser |
+| `kaitai-codegen` | Type resolution and code generation (`quote` + `prettyplease`) |
 | `ksc-rs` | CLI |
-| `kaitai-tests` | Tests de bout en bout (`formats/*.ksy` compilés par `build.rs`) |
+| `kaitai-tests` | End-to-end tests (`formats/*.ksy` compiled by `build.rs`) |
 
-`cargo test` lance l'ensemble.
+`cargo test` runs everything.
 
-## État d'avancement
+## Status
 
-Supporté :
+Supported:
 
-- `seq` ; types imbriqués (résolution de portée comme Kaitai, chemins `a::b`)
-- entiers `u1`…`s8`, flottants `f4`/`f8`, `le`/`be` (suffixe ou `meta/endian`)
-- champs de bits big-endian `b1`…`b64` (`b1` → `bool`)
-- octets et chaînes (`str`, `strz`) : `size`, `size-eos`, `terminator`,
+- `seq`; nested types (Kaitai scoping rules, `a::b` paths)
+- integers `u1`…`s8`, floats `f4`/`f8`, `le`/`be` (suffix or `meta/endian`)
+- big-endian bit fields `b1`…`b64` (`b1` -> `bool`)
+- bytes and strings (`str`, `strz`): `size`, `size-eos`, `terminator`,
   `include`, `consume`, `eos-error`, `pad-right`, `contents`
-- encodages UTF-8 / ASCII
+- UTF-8 / ASCII encodings
 - `repeat: expr | eos | until` (`_`, `_index`)
-- `type: { switch-on, cases }` → un enum Rust par champ (`Raw(&[u8])` ou
-  `Unmatched` si aucun cas ne correspond et pas de `_`)
 - `if`
-- `enum` (variante `Unknown(i64)` pour les valeurs non prévues)
-- types utilisateurs avec `size` / `size-eos` (sous-flux)
-- `instances` :
-  - `value:` → méthode `fn x(&self) -> Result<T>` ; utilisées dans le `seq`,
-    elles sont recopiées dans le code de parsing (rien n'est stocké)
-  - `pos:` → méthode qui relit le flux à la demande depuis une copie du
-    `Reader` (pas de cache, donc pas de `RefCell` : appeler une fois et
-    garder le résultat si c'est coûteux)
-- expressions : arithmétique, bits, comparaisons, `and`/`or`/`not`, ternaire,
+- `enum` (an `Unknown(i64)` variant catches unlisted values)
+- `type: { switch-on, cases }` -> one Rust enum per field (`Raw(&[u8])` or
+  `Unmatched` when no case matches and there is no `_`)
+- user types with `size` / `size-eos` (substreams)
+- `instances`:
+  - `value:` -> a method `fn x(&self) -> Result<T>`; when referenced from
+    `seq`, the expression is inlined into the parsing code (nothing is stored)
+  - `pos:` -> a method that re-reads the stream on demand from a clone of the
+    `Reader` (no cache, hence no `RefCell`: call it once and keep the result
+    if it is expensive)
+- `meta/imports`: imported types are compiled into the same output, prefixed
+  with the imported file's id (`Vec2`, `Vec2Unit`...)
+- expressions: arithmetic, bitwise, comparisons, `and`/`or`/`not`, ternary,
   `a.b`, `a[i]`, `.size`, `.length`, `.first`, `.last`, `.to_i`, `.to_s`,
-  `enum::valeur`, `_io.pos`/`.size`/`.eof`, tableaux d'octets littéraux
+  `enum::value`, `_io.pos`/`.size`/`.eof`, literal byte arrays
 
-Les fonctionnalités non supportées produisent une **erreur de compilation
-explicite** (jamais un parser silencieusement faux), sauf `valid`, ignoré
-avec un avertissement.
+Unsupported features produce an **explicit compile error** (never a silently
+wrong parser), except `valid`, which is ignored with a warning.
 
-Formats de la galerie officielle testés : `gif`, `tcp_segment`, `udp_datagram`.
+### Official gallery coverage
 
-## Feuille de route
+62 of the 192 formats of
+[kaitai_struct_formats](https://github.com/kaitai-io/kaitai_struct_formats)
+compile, and the generated code for all of them type-checks with no errors or
+warnings. `gif`, `tcp_segment` and `udp_datagram` are tested on real data.
 
-Par ordre de priorité (ce qui débloque le plus de formats de la galerie) :
+Main blockers for the remaining formats:
 
-1. `meta/imports`
-2. `_parent` / `_root` (contexte passé en paramètre)
-3. `params`
-4. `io:` sur les instances
-5. `valid`, `process` (xor, rol, zlib), autres encodages, bits little-endian
-6. Banc de conformité sur [`kaitai_struct_tests`](https://github.com/kaitai-io/kaitai_struct_tests)
-7. Benchmarks face au runtime Rust officiel
+| Feature | Formats blocked |
+|---|---|
+| `params` | 36 |
+| `io:` on instances | 27 |
+| little-endian bits (`bit-endian: le`, `b12le`) | 13 |
+| `_root` / `_parent` | 13 |
+| computed endianness | 4 |
+| `process`, UTF-16 / cp437 encodings, `sizeof`, misc. | ~15 |
+
+## Roadmap
+
+In priority order (by number of gallery formats unblocked):
+
+1. `params`
+2. `_root` / `_parent` (context passed as parameters)
+3. `io:` on instances
+4. little-endian bit fields
+5. `valid`, `process` (xor, rol, zlib), other encodings, computed endianness
+6. Conformance suite based on [`kaitai_struct_tests`](https://github.com/kaitai-io/kaitai_struct_tests)
+7. Benchmarks against the official Rust runtime

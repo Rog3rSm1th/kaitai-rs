@@ -1,4 +1,4 @@
-//! Génération des structs, enums et fonctions de parsing.
+//! Generation of structs, enums and parsing functions.
 
 use proc_macro2::{Literal, TokenStream};
 use quote::quote;
@@ -12,29 +12,29 @@ use kaitai_expr::{Expr, UnOp};
 
 use crate::expr::ETy;
 
-/// Contexte de génération d'une expression.
+/// Context used to generate an expression.
 #[derive(Clone, Copy)]
 pub(crate) struct Cx<'f> {
-    /// Type en cours de génération.
+    /// Type being generated.
     pub tid: usize,
-    /// Champs déjà lus (utilisables dans les expressions).
+    /// Fields already read (usable in expressions).
     pub prior: &'f [Field],
-    /// Tous les champs du type (pour les messages d'erreur).
+    /// All fields of the type (for error messages).
     pub all: &'f [Field],
-    /// Élément courant pour `_` dans `repeat-until`.
+    /// Current element for `_` in `repeat-until`.
     pub underscore: Option<&'f ElemTy>,
-    /// Vrai à l'intérieur d'une boucle de répétition (`_index` disponible).
+    /// True inside a repeat loop (`_index` is available).
     pub in_repeat: bool,
-    /// Contexte pour les messages d'erreur.
+    /// Context for error messages.
     pub what: &'f str,
-    /// Vrai dans une méthode d'instance : les champs se lisent sur `self`.
+    /// True inside an instance method: fields are read from `self`.
     pub self_mode: bool,
-    /// Profondeur d'expansion des instances (détection de cycles).
+    /// Instance expansion depth (cycle detection).
     pub depth: u8,
 }
 
 impl<'f> Cx<'f> {
-    /// Contexte d'une méthode d'instance du type `tid`.
+    /// Context of an instance method of type `tid`.
     pub fn for_self(tid: usize, all: &'f [Field], what: &'f str, depth: u8) -> Self {
         Cx { tid, prior: all, all, underscore: None, in_repeat: false, what, self_mode: true, depth }
     }
@@ -45,7 +45,7 @@ pub(crate) fn int_lit(v: i64) -> TokenStream {
         let l = Literal::i64_suffixed(v);
         quote!(#l)
     } else {
-        let l: Literal = format!("{}i64", (v as i128).unsigned_abs()).parse().expect("littéral valide");
+        let l: Literal = format!("{}i64", (v as i128).unsigned_abs()).parse().expect("valid literal");
         quote!(- #l)
     }
 }
@@ -120,7 +120,7 @@ impl Compiler<'_> {
         let sw = &self.switches[sid];
         let name = ident(&sw.rust_name);
         let lt = if sw.needs_lt { quote!(<'a>) } else { quote!() };
-        let doc = format!(" Valeurs possibles de {}.", sw.label);
+        let doc = format!(" Possible values of {}.", sw.label);
         let vars = sw.variants.iter().map(|(v, e)| {
             let v = ident(v);
             let t = self.elem_rust_ty(e);
@@ -129,11 +129,11 @@ impl Compiler<'_> {
         let extra = match sw.fallback {
             SwitchFallback::Default(_) => quote!(),
             SwitchFallback::Raw => quote! {
-                /// Aucun cas ne correspond : octets bruts.
+                /// No case matched: raw bytes.
                 Raw(&'a [u8]),
             },
             SwitchFallback::Unmatched => quote! {
-                /// Aucun cas ne correspond : rien n'a été lu.
+                /// No case matched: nothing was read.
                 Unmatched,
             },
         };
@@ -147,25 +147,25 @@ impl Compiler<'_> {
         }
     }
 
-    /// Clé d'un cas de `switch-on` → motif de `match`.
+    /// `switch-on` case key -> `match` pattern.
     fn case_pattern(&self, key: &Expr, on: &ETy, cx: &Cx) -> Result<TokenStream> {
         let what = cx.what;
         let int = |v: i128| -> Result<TokenStream> {
             match i64::try_from(v).ok().or_else(|| u64::try_from(v).ok().map(|u| u as i64)) {
                 Some(v) => Ok(int_lit(v)),
-                None => bail!("{what} : clé {v} hors limites"),
+                None => bail!("{what}: case key {v} is out of range"),
             }
         };
         Ok(match (key, on) {
             (Expr::Int(v), ETy::Int) => int(*v)?,
             (Expr::Unary { op: UnOp::Neg, e }, ETy::Int) => match &**e {
                 Expr::Int(v) => int(-*v)?,
-                _ => bail!("{what} : clé de cas non constante"),
+                _ => bail!("{what}: case key is not a constant"),
             },
             (Expr::EnumRef { .. }, ETy::Int) => self.expr(key, cx)?.0,
             (Expr::Str(s), ETy::Str) => quote!(#s),
             (Expr::Bool(b), ETy::Bool) => quote!(#b),
-            _ => bail!("{what} : clé de cas {key:?} incompatible avec `switch-on` ({})", on.name()),
+            _ => bail!("{what}: case key {key:?} does not match the `switch-on` type ({})", on.name()),
         })
     }
 
@@ -197,7 +197,7 @@ impl Compiler<'_> {
         let mut reads = Vec::new();
         let mut inits = Vec::new();
         for (i, f) in fields.iter().enumerate() {
-            let what = format!("{} : `{}`", self.label(tid), f.ks_id);
+            let what = format!("{}: `{}`", self.label(tid), f.ks_id);
             let cx = Cx {
                 tid,
                 prior: &fields[..i],
@@ -241,12 +241,12 @@ impl Compiler<'_> {
 
             #[allow(unused_parens, unused_variables, unused_mut, unreachable_patterns, clippy::all)]
             impl #lt #name #lt {
-                /// Parse depuis un buffer en mémoire (sans copie).
+                /// Parses from an in-memory buffer (zero-copy).
                 pub fn parse(#parse_sig) -> ::kaitai_rt::Result<Self> {
                     Self::read(&mut ::kaitai_rt::Reader::new(data))
                 }
 
-                /// Parse depuis un flux, à partir de sa position courante.
+                /// Parses from a stream, starting at its current position.
                 pub fn read(io: &mut #io_ty) -> ::kaitai_rt::Result<Self> {
                     #(#reads)*
                     Ok(Self { #(#inits),* })
@@ -260,7 +260,7 @@ impl Compiler<'_> {
     fn emit_instance_method(&self, tid: usize, inst: &crate::Instance) -> Result<TokenStream> {
         let name = names::field(&inst.ks_id);
         let doc = crate::emit::doc_attr(inst.doc.as_deref());
-        let what = format!("{} : instance `{}`", self.label(tid), inst.ks_id);
+        let what = format!("{}: instance `{}`", self.label(tid), inst.ks_id);
         let cx = Cx::for_self(tid, &self.types[tid].fields, &what, 0);
         Ok(match &inst.kind {
             InstKind::Value { expr, enum_id } => {
@@ -268,7 +268,7 @@ impl Compiler<'_> {
                 let (ret, val) = match enum_id {
                     Some(eid) => {
                         if !matches!(ety, ETy::Int) {
-                            bail!("{what} : `enum` sur une valeur non entière");
+                            bail!("{what}: `enum` on a non-integer value");
                         }
                         let e = ident(&self.enums[*eid].rust_name);
                         (quote!(#e), quote!(#e::from_i64(#val)))
@@ -297,7 +297,7 @@ impl Compiler<'_> {
         })
     }
 
-    /// Lecture d'une instance `pos:` dans une copie du flux courant `io`.
+    /// Reads a `pos:` instance from a copy of the current stream `io`.
     pub(crate) fn emit_positioned(&self, field: &Field, pos: &Expr, cx: &Cx) -> Result<TokenStream> {
         let p = self.int_expr(pos, cx)?;
         let value = self.emit_field_value(field, cx)?;
@@ -408,7 +408,7 @@ impl Compiler<'_> {
                 let sw = &self.switches[*id];
                 let name = ident(&sw.rust_name);
                 let (on, on_ty) = self.expr(&sw.on, cx)?;
-                // `switch-on` est évalué dans le flux parent, les cas dans le sous-flux.
+                // `switch-on` is evaluated in the parent stream, cases in the substream.
                 let sub = match &sw.size {
                     None => quote!(),
                     Some(UserSize::Size(e)) => {
@@ -486,7 +486,7 @@ fn emit_enum(e: &EnumInfo) -> TokenStream {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum #name {
             #(#docs #vars,)*
-            /// Valeur absente de la définition.
+            /// Value missing from the definition.
             Unknown(i64),
         }
 

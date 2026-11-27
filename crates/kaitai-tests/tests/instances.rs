@@ -2,7 +2,7 @@ use kaitai_tests::instances::*;
 
 fn sample() -> Vec<u8> {
     let mut d = vec![
-        0x23, // flags : mode 2 (slow), trailer_len 3
+        0x23, // flags: mode 2 (slow), trailer_len 3
         2,    // len_words -> payload_len 4
         12,   // name_ofs
         16,   // table_ofs
@@ -10,8 +10,8 @@ fn sample() -> Vec<u8> {
     ];
     d.extend_from_slice(b"PAYL"); // payload (5..9)
     d.extend_from_slice(b"TRL"); // trailer (9..12)
-    d.extend_from_slice(b"nom\0"); // name à 12
-    d.extend_from_slice(&[1, 2, 10, 20]); // table à 16
+    d.extend_from_slice(b"abc\0"); // name at 12
+    d.extend_from_slice(&[1, 2, 10, 20]); // table at 16
     d
 }
 
@@ -32,7 +32,7 @@ fn value_instances() {
 fn positional_instances() {
     let data = sample();
     let i = Instances::parse(&data).unwrap();
-    assert_eq!(i.name().unwrap(), "nom");
+    assert_eq!(i.name().unwrap(), "abc");
     let table = i.table().unwrap();
     assert_eq!(table.len(), 2);
     assert_eq!((table[1].key, table[1].val), (10, 20));
@@ -43,8 +43,8 @@ fn positional_instances() {
 #[test]
 fn positional_out_of_bounds_is_lazy() {
     let mut data = sample();
-    data[2] = 200; // name_ofs hors du fichier
-    // Le parsing réussit : l'instance n'est lue qu'à la demande.
+    data[2] = 200; // name_ofs outside the file
+    // Parsing succeeds: the instance is only read on demand.
     let i = Instances::parse(&data).unwrap();
     assert!(matches!(i.name(), Err(kaitai_rt::Error::SeekOutOfBounds { pos: 200, .. })));
 }

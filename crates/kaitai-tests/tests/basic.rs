@@ -13,14 +13,14 @@ fn sample(version: u16, with_tail: bool) -> Vec<u8> {
         d.extend_from_slice(&0xdead_beefu32.to_be_bytes());
     }
     d.push(1); // color = green
-    d.extend_from_slice(b"titre\0");
+    d.extend_from_slice(b"hello\0");
     d.extend_from_slice(b"ab    ");
     d.extend_from_slice(&[0x01, 0x00, 0xff, 0xff]); // words
     d.push(4); // body_len
     d.extend_from_slice(&[0x00, 0x0a, 0x00, 0x0b]);
     d.push(with_tail as u8);
     if with_tail {
-        d.extend_from_slice(b"reste");
+        d.extend_from_slice(b"tail");
     }
     d
 }
@@ -41,11 +41,11 @@ fn parse_v2() {
     assert_eq!(b.entries[1].value, None);
     assert_eq!(b.extra, Some(0xdead_beef));
     assert_eq!(b.color, Color::Green);
-    assert_eq!(b.title, "titre");
+    assert_eq!(b.title, "hello");
     assert_eq!(b.padded, "ab");
     assert_eq!(b.words, vec![1, 0xffff]);
     assert_eq!(b.body.items, vec![10, 11]);
-    assert_eq!(b.tail, Some(&b"reste"[..]));
+    assert_eq!(b.tail, Some(&b"tail"[..]));
 }
 
 #[test]
@@ -60,7 +60,7 @@ fn parse_v1_without_tail() {
 fn zero_copy() {
     let data = sample(2, true);
     let b = Basic::parse(&data).unwrap();
-    // Les chaînes pointent dans le buffer d'origine.
+    // Strings point into the original buffer.
     let range = data.as_ptr_range();
     assert!(range.contains(&b.title.as_ptr()));
     assert!(range.contains(&b.entries[0].name.as_ptr()));

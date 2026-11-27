@@ -1,10 +1,10 @@
 meta:
   id: basic
-  title: Format de test couvrant le MVP
+  title: Test format covering the MVP
   endian: le
   encoding: UTF-8
 doc: |
-  Format inventé pour tester le compilateur de bout en bout.
+  Made-up format used to test the compiler end to end.
 seq:
   - id: magic
     contents: ["KT", 0x01]
@@ -81,4 +81,4 @@ enums:
     1: green
     0xff:
       id: unknown
-      doc: Couleur inconnue (renommée UnknownValue en Rust)
+      doc: Unknown color (renamed UnknownValue in Rust)

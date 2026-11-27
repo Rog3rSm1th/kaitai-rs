@@ -1,13 +1,13 @@
-//! Modèle de données d'un fichier `.ksy`, désérialisé depuis le YAML.
+//! Data model of a `.ksy` file, deserialized from YAML.
 //!
-//! Les clés inconnues ne sont pas rejetées ici : elles sont conservées dans
-//! les champs `extra` pour que le compilateur décide (ignorer ou refuser).
+//! Unknown keys are not rejected here: they are kept in the `extra` fields so
+//! that the compiler can decide whether to ignore or reject them.
 
 use indexmap::IndexMap;
 use serde::{de, Deserialize, Deserializer};
 pub use serde_yaml::{Mapping, Value};
 
-/// Un type : la racine du fichier ou une entrée de `types:`.
+/// A type: the file root or an entry of `types:`.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct TypeSpec {
@@ -41,7 +41,7 @@ pub struct Meta {
     pub extra: IndexMap<String, Value>,
 }
 
-/// Un attribut de `seq:`.
+/// An attribute of `seq:` (also used for `instances:`).
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct Attr {
@@ -66,20 +66,20 @@ pub struct Attr {
     pub if_: Option<Expr>,
     #[serde(rename = "enum")]
     pub enum_: Option<String>,
-    /// Instances uniquement : position de lecture.
+    /// Instances only: position to read at.
     pub pos: Option<Expr>,
-    /// Instances uniquement : flux de lecture.
+    /// Instances only: stream to read from.
     pub io: Option<Expr>,
-    /// Instances uniquement : valeur calculée.
+    /// Instances only: computed value.
     pub value: Option<Expr>,
     #[serde(flatten)]
     pub extra: IndexMap<String, Value>,
 }
 
-/// Une expression Kaitai, telle qu'écrite dans le YAML.
+/// A Kaitai expression, as written in the YAML.
 ///
-/// En YAML, `size: 4` est un entier et `if: true` un booléen : on ramène
-/// tout à du texte, que `kaitai-expr` analysera.
+/// In YAML, `size: 4` is an integer and `if: true` a boolean: everything is
+/// brought back to text, to be parsed by `kaitai-expr`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Expr(pub String);
 
@@ -89,12 +89,12 @@ impl<'de> Deserialize<'de> for Expr {
             Value::String(s) => Ok(Expr(s)),
             Value::Number(n) => Ok(Expr(n.to_string())),
             Value::Bool(b) => Ok(Expr(b.to_string())),
-            other => Err(de::Error::custom(format!("expression attendue, trouvé {other:?}"))),
+            other => Err(de::Error::custom(format!("expected an expression, found {other:?}"))),
         }
     }
 }
 
-/// Analyse le contenu d'un fichier `.ksy`.
+/// Parses the contents of a `.ksy` file.
 pub fn parse(src: &str) -> Result<TypeSpec, serde_yaml::Error> {
     serde_yaml::from_str(src)
 }
@@ -123,7 +123,7 @@ enums:
     0x10: red
     2:
       id: green
-      doc: vert
+      doc: the green one
 "#,
         )
         .unwrap();
