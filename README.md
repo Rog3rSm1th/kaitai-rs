@@ -43,6 +43,9 @@ fn main() -> Result<(), kaitai_rt::Error> {
 
 From the command line: `cargo run -p ksc-rs -- format.ksy -o format.rs [-I import_dir]`.
 
+The official format gallery is a git submodule: clone with
+`git clone --recurse-submodules`, or run `git submodule update --init`.
+
 ## Layout
 
 | Crate | Role |
@@ -53,6 +56,7 @@ From the command line: `cargo run -p ksc-rs -- format.ksy -o format.rs [-I impor
 | `kaitai-codegen` | Type resolution and code generation (`quote` + `prettyplease`) |
 | `ksc-rs` | CLI |
 | `kaitai-tests` | End-to-end tests (`formats/*.ksy` compiled by `build.rs`) |
+| `kaitai-gallery` | Compiles every format of `vendor/kaitai_struct_formats` (submodule) |
 
 `cargo test` runs everything.
 
@@ -71,7 +75,11 @@ Supported:
   `Cow<'a, str>` (borrowed when the text is pure ASCII)
 - computed endianness (`meta/endian: {switch-on, cases}`), inherited by
   nested types
-- `.as<type>` casts (integers, switch-on variants)
+- `.as<type>` casts (integers, switch-on variants); switch-on values whose
+  cases are all numbers are usable as numbers
+- computed strings (`.to_s`, `+`, `.reverse`, `.substring`) and literal arrays
+  of any shape; `value` instances return owned copies (`String`, `Vec<u8>`, a
+  clone) when their result borrows a temporary
 - `sizeof<type>`, `bitsizeof<type>` and `field._sizeof`, computed at compile
   time (an error is reported when the size depends on the data)
 - `repeat: expr | eos | until` (`_`, `_index`)
@@ -90,15 +98,20 @@ Supported:
   with the imported file's id (`Vec2`, `Vec2Unit`...)
 - `params` (integers, floats, `bool`, `str`, `bytes`, enums) and
   `type: name(args)`; they become arguments of `read`/`parse` and struct fields
-- `_parent.x` / `_root.x` as **implicit parameters**: the caller evaluates the
-  value in its own context and passes it down, so there are no back-pointers.
-  Streams (`_parent._io`, `_root.x._io`) are passed the same way. Limits:
-  scalar values and streams only, `_parent` must be unambiguous (one parent type),
-  and the value must already be parsed when the child is. When a type is
-  parsed on its own, these values are extra `parse` arguments (sorted by name,
-  after the explicit parameters)
+- `_parent.x` / `_root.x` without back-pointers: the caller evaluates the
+  value in its own context and passes it down.
+  - scalars and streams are **implicit parameters** of `read`/`parse`, stored
+    in the struct (sorted by name, after the explicit parameters);
+  - structs and arrays read while parsing are passed to `_read` by reference;
+  - in instances, structs, arrays and values not parsed yet when the child is
+    read become **method arguments**: `entry.name(&file.names)`. Each method
+    only takes the values it uses.
+  The receiver of a method call knows its `_parent` (the struct it was read
+  from); `parent:` overrides it. `_parent` must be unambiguous.
 - `io:` on instances (`_root._io`, `_io`, `field._io`), instances without `pos`
-- recursive types (fields closing a containment cycle are boxed)
+- recursive types (fields closing a containment cycle are boxed); a type that
+  contains itself unconditionally (a format bug) fails with
+  `Error::InfiniteRecursion` instead of overflowing the stack
 - `process: zlib | xor(key) | rol(n) | ror(n)`: the field stores the processed
   bytes as `Vec<u8>`; for a user type, a method of the same name parses them on
   demand (`chunk.text` is the decompressed data, `chunk.text()` the parsed
@@ -115,21 +128,17 @@ wrong parser.
 
 ### Official gallery coverage
 
-134 of the 192 formats of
+**All 192 formats** of
 [kaitai_struct_formats](https://github.com/kaitai-io/kaitai_struct_formats)
-compile. The generated code for all of them type-checks; the only rustc
-diagnostic is a legitimate infinite-recursion warning caused by a bug in
-`lvm2.ksy` itself. `png`, `gif`, `tcp_segment` and `udp_datagram` are tested on
-real data.
+(vendored as a submodule) compile, and the generated code builds without any
+rustc or clippy warning: `cargo build -p kaitai-gallery` checks it, and it is
+part of `cargo test`. `png`, `gif`, `tcp_segment` and `udp_datagram` are also
+tested on real data.
 
 ## Roadmap
 
-In priority order (by number of gallery formats unblocked):
-
-1. integer `.to_s` and other methods returning owned strings
-2. arrays and structs through `_parent` / `_root` (e.g.
-   `_root.constant_pool[idx]` in instances): probably by passing the context
-   explicitly to instance methods (`entry.name(&root)`), keeping the
-   no-back-pointer design
-3. Conformance suite based on [`kaitai_struct_tests`](https://github.com/kaitai-io/kaitai_struct_tests)
-4. Benchmarks against the official Rust runtime
+1. Conformance suite: run the parsers on the binaries and expected values of
+   [`kaitai_struct_tests`](https://github.com/kaitai-io/kaitai_struct_tests)
+2. Benchmarks against the official Rust runtime
+3. Caching for lazily parsed `pos:` instances (opt-in, without `RefCell` in
+   the default API)

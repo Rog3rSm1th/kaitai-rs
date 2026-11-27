@@ -41,6 +41,10 @@ pub mod valids {
     kaitai_rt::include_ksy!("valids");
 }
 
+pub mod lazyctx {
+    kaitai_rt::include_ksy!("lazyctx");
+}
+
 pub mod exprs {
     kaitai_rt::include_ksy!("exprs");
 }

@@ -223,7 +223,7 @@ impl Compiler<'_> {
             }
             ETy::Array(el) => {
                 let t = self.elem_rust_ty(el);
-                quote!(&::std::vec::Vec<#t>)
+                quote!(&[#t])
             }
             ETy::Opaque(sid) => {
                 let sw = &self.switches[*sid];
@@ -330,6 +330,28 @@ impl Compiler<'_> {
                 let block = self.emit_positioned(field, pos.as_ref(), io.as_ref(), &icx)?;
                 self.mark_temp(field);
                 self.place_value(quote!((#block)), field)
+            }
+            // An own instance yielding a struct: inline its (pure) expression,
+            // which keeps track of where the struct comes from.
+            (InstKind::Value { expr, cond, enum_id: None }, Some(r))
+                if r.to_string() == "self"
+                    && matches!(self.value_result(expr, cx)?.1, ETy::User(_) | ETy::Array(_)) =>
+            {
+                let icx = Cx { underscore: None, in_repeat: false, depth: cx.depth + 1, ..*cx };
+                let (t, ety) = self.expr(expr, &icx)?;
+                match cond {
+                    Some(c) => {
+                        let c = self.bool_expr(c, &icx)?;
+                        let id = &inst.ks_id;
+                        let owner = self.owner_of(cx, &t);
+                        let t = quote!((if #c { #t } else { return Err(::kaitai_rt::Error::MissingField(#id)) }));
+                        if let Some((ot, otid)) = owner {
+                            self.set_owner(cx, &t, ot, otid);
+                        }
+                        Ok((t, ety))
+                    }
+                    None => Ok((t, ety)),
+                }
             }
             (InstKind::Value { expr, enum_id, cond }, Some(r)) => {
                 // Value type: generate the expression in the context of `uid`.
@@ -646,6 +668,8 @@ impl Compiler<'_> {
     /// Return type and value of a `value` instance method.
     pub(crate) fn owned_return(&self, val: TokenStream, ety: &ETy, owned: Owned, what: &str) -> Result<Typed2> {
         Ok(match owned {
+            // `&Vec<T>` or `&[T]`: return a slice either way.
+            Owned::No if matches!(ety, ETy::Array(_)) => (self.ety_rust_ty(ety, what)?, quote!(&(#val)[..])),
             Owned::No => (self.ety_rust_ty(ety, what)?, val),
             Owned::Bytes => (quote!(::std::vec::Vec<u8>), quote!((#val).to_vec())),
             Owned::Str => (quote!(::std::string::String), quote!((#val).to_string())),
@@ -666,7 +690,12 @@ impl Compiler<'_> {
                     }
                     _ => unreachable!("only structs are returned as clones"),
                 };
-                (ty, quote!(::core::clone::Clone::clone(#val)))
+                let val = if matches!(ety, ETy::Array(_)) {
+                    quote!((#val).to_vec())
+                } else {
+                    quote!(::core::clone::Clone::clone(#val))
+                };
+                (ty, val)
             }
         })
     }
@@ -812,7 +841,7 @@ impl Compiler<'_> {
                     .collect();
                 match bytes {
                     // Byte values only: a byte array, as in Kaitai.
-                    Some(bytes) if !bytes.is_empty() => (quote!((&[#(#bytes),*][..])), ETy::Bytes),
+                    Some(bytes) if !bytes.is_empty() => (quote!((&[#(#bytes),*] as &[u8])), ETy::Bytes),
                     _ => {
                         let mut vals = Vec::new();
                         for it in items {
@@ -886,6 +915,17 @@ impl Compiler<'_> {
                     | (ETy::Str, ETy::Str)
                     | (ETy::Bytes, ETy::Bytes) => (quote!((if #c { #t } else { #f })), tt),
                     (ETy::User(a), ETy::User(b)) if a == b => (quote!((if #c { #t } else { #f })), tt),
+                    // An array read from the input and a literal table of
+                    // byte arrays: both become `&[&[u8]]`.
+                    (ETy::Array(el), ETy::LitArray(inner, _)) | (ETy::LitArray(inner, _), ETy::Array(el))
+                        if matches!(**el, ElemTy::Bytes(_)) && matches!(**inner, ETy::Bytes) =>
+                    {
+                        let el = el.clone();
+                        // A literal is promoted to a constant by `&lit as &[_]`.
+                        let slice = |v: &TokenStream, lit: bool| if lit { quote!((&#v as &[_])) } else { quote!(&(#v)[..]) };
+                        let (t, f) = (slice(&t, matches!(tt, ETy::LitArray(..))), slice(&f, matches!(ft, ETy::LitArray(..))));
+                        (quote!((if #c { #t } else { #f })), ETy::Array(el))
+                    }
                     // Streams may be `&mut Reader` or `&Reader`: reborrow both as shared.
                     (ETy::Io, ETy::Io) => (quote!((if #c { &*#t } else { &*#f })), ETy::Io),
                     (a, b) if a.is_num() && b.is_num() => {
@@ -1165,7 +1205,8 @@ impl Compiler<'_> {
                     } else if cx.self_mode {
                         let fid = names::field(n);
                         let v = self.place_value(quote!(self.#fid), f)?;
-                        if matches!(v.1, ETy::User(_) | ETy::Array(_)) {
+                        // A struct parameter keeps the parent it was read in.
+                        if !f.param && matches!(v.1, ETy::User(_) | ETy::Array(_)) {
                             self.set_owner(cx, &v.0, quote!(self), cx.tid);
                         }
                         v

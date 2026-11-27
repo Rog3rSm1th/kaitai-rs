@@ -82,8 +82,72 @@ fn name_lifetimes(ret: TokenStream, generics: &TokenStream) -> TokenStream {
 
 pub(crate) fn doc_attr(s: Option<&str>) -> TokenStream {
     let Some(s) = s else { return quote!() };
-    let lines = s.trim_end().lines().map(|l| format!(" {l}"));
+    let lines = text_code_blocks(s.trim_end()).into_iter().map(|l| format!(" {l}"));
     quote!(#(#[doc = #lines])*)
+}
+
+/// Code blocks in `.ksy` docs are not Rust: mark them `text` so rustdoc
+/// does not run them as doctests. Indented blocks become fenced blocks.
+fn text_code_blocks(doc: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_fence = false;
+    let mut in_indented = false;
+    let mut prev_blank = true;
+    for line in doc.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            if in_fence {
+                in_fence = false;
+                out.push(line.to_string());
+            } else {
+                in_fence = true;
+                let fence = &trimmed[..3];
+                let lang = trimmed[3..].trim();
+                let indent = &line[..line.len() - trimmed.len()];
+                if lang.is_empty() || lang != "rust" {
+                    out.push(format!("{indent}{fence}text"));
+                } else {
+                    out.push(format!("{indent}{fence}rust,ignore"));
+                }
+            }
+            prev_blank = false;
+            continue;
+        }
+        if in_fence {
+            out.push(line.to_string());
+            continue;
+        }
+        let blank = trimmed.is_empty();
+        let indented = line.starts_with("    ") || line.starts_with('\t');
+        if in_indented && !indented && !blank {
+            out.push("```".into());
+            in_indented = false;
+        }
+        if !in_indented && indented && !blank && prev_blank {
+            out.push("```text".into());
+            in_indented = true;
+        }
+        out.push(if in_indented { line.strip_prefix("    ").unwrap_or(line).to_string() } else { line.to_string() });
+        prev_blank = blank;
+    }
+    if in_indented || in_fence {
+        out.push("```".into());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::text_code_blocks;
+
+    #[test]
+    fn code_blocks_become_text() {
+        assert_eq!(text_code_blocks("a\n```\nx\n```"), vec!["a", "```text", "x", "```"]);
+        assert_eq!(text_code_blocks("```c\nx\n```"), vec!["```text", "x", "```"]);
+        assert_eq!(text_code_blocks("a\n\n    x = 1\n    y\nb"), vec!["a", "", "```text", "x = 1", "y", "```", "b"]);
+        // Indented continuation lines right after text are not code.
+        assert_eq!(text_code_blocks("a\n    b"), vec!["a", "    b"]);
+    }
 }
 
 fn bits_ty(n: u32) -> TokenStream {
@@ -267,6 +331,11 @@ impl Compiler<'_> {
             if f.param {
                 params.push(quote!(#local: #ty));
                 param_names.push(local.clone());
+            } else if self.infinite.contains(&(tid, i)) {
+                let tname = self.label(tid);
+                reads.push(quote! {
+                    let #local: #ty = return Err(::kaitai_rt::Error::InfiniteRecursion { type_name: #tname });
+                });
             } else {
                 reads.push(self.emit_field_read(f, &cx)?);
             }
@@ -367,7 +436,7 @@ impl Compiler<'_> {
                 #(#decls)*
             }
 
-            #[allow(unused_parens, unused_variables, unused_mut, unreachable_patterns, clippy::all)]
+            #[allow(unused_parens, unused_variables, unused_mut, unreachable_patterns, unreachable_code, clippy::all)]
             impl #lt #name #lt {
                 /// Parses from an in-memory buffer (zero-copy).
                 pub fn parse(#parse_sig #(, #params)*) -> ::kaitai_rt::Result<Self> {

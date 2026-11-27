@@ -41,6 +41,9 @@ pub enum Error {
     Decompression,
     /// A `valid:` constraint does not hold.
     ValidationFailed { field: &'static str },
+    /// The type contains itself unconditionally (a bug in the format): it
+    /// can never be parsed.
+    InfiniteRecursion { type_name: &'static str },
 }
 
 impl fmt::Display for Error {
@@ -71,6 +74,9 @@ impl fmt::Display for Error {
             Error::InvalidUtf16 => write!(f, "invalid UTF-16 string"),
             Error::Decompression => write!(f, "zlib decompression failed"),
             Error::ValidationFailed { field } => write!(f, "validation failed for `{field}`"),
+            Error::InfiniteRecursion { type_name } => {
+                write!(f, "type `{type_name}` contains itself unconditionally and cannot be parsed")
+            }
             Error::SeekOutOfBounds { pos, size } => {
                 write!(f, "position {pos} is outside the stream (size {size})")
             }

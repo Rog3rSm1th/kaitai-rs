@@ -466,6 +466,8 @@ struct Compiler<'s> {
     /// (tokens of the struct holding it, type of that struct). Gives the
     /// `_parent` of a method call receiver.
     owners: RefCell<HashMap<(usize, String), (proc_macro2::TokenStream, usize)>>,
+    /// Fields that would recurse forever (see `infinite_fields`).
+    infinite: HashSet<(usize, usize)>,
     /// Types that store each type inline (for `_parent`).
     parents: Vec<Vec<usize>>,
     /// Set when an expression goes through a temporary struct or array (a
@@ -652,6 +654,7 @@ impl<'s> Compiler<'s> {
             inst_uses: RefCell::new(HashMap::new()),
             owners: RefCell::new(HashMap::new()),
             parents: Vec::new(),
+            infinite: HashSet::new(),
             temp_struct: Cell::new(false),
             temp_bytes: Cell::new(false),
             temp_self: Cell::new(false),
@@ -1312,6 +1315,42 @@ impl<'s> Compiler<'s> {
     // Phase 2b: a type stored inline in itself (directly or through other
     // types / switch enums) would have an infinite size. Every inline edge
     // that closes such a cycle is boxed.
+    /// A type that contains itself through fields that are always present,
+    /// unsized and not repeated can never be parsed (it would recurse
+    /// forever). Returns the fields `(type, index)` entering such a cycle.
+    fn infinite_fields(&self) -> Vec<(usize, usize)> {
+        let edge = |f: &Field| match &f.elem {
+            ElemTy::User { id, size: None, .. }
+                if f.cond.is_none() && matches!(f.repeat, Repeat::None) && f.process.is_none() && !f.param =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        };
+        let reaches = |from: usize, to: usize| {
+            let mut seen = HashSet::new();
+            let mut stack = vec![from];
+            while let Some(x) = stack.pop() {
+                if x == to {
+                    return true;
+                }
+                if seen.insert(x) {
+                    stack.extend(self.types[x].fields.iter().filter_map(edge));
+                }
+            }
+            false
+        };
+        let mut out = Vec::new();
+        for (t, ti) in self.types.iter().enumerate() {
+            for (i, f) in ti.fields.iter().enumerate() {
+                if edge(f).is_some_and(|u| reaches(u, t)) {
+                    out.push((t, i));
+                }
+            }
+        }
+        out
+    }
+
     fn box_recursion(&mut self) {
         let n = self.types.len();
         let closes_cycle = |c: &Self, from: usize, e: &ElemTy| match e {
@@ -1392,7 +1431,8 @@ impl<'s> Compiler<'s> {
                     InstKind::Parse { field, .. } => Some(&**field),
                     InstKind::Value { .. } => None,
                 });
-                for f in ti.fields.iter().chain(inst_fields) {
+                // Struct parameters are copies, not children.
+                for f in ti.fields.iter().filter(|f| !f.param).chain(inst_fields) {
                     let owners: Vec<usize> = match &f.parent {
                         None => vec![t],
                         Some(Expr::Name(p)) if p == "_parent" => parents[t].clone(),
@@ -1473,6 +1513,13 @@ impl<'s> Compiler<'s> {
     fn run(mut self) -> Result<Output> {
         self.resolve_fields()?;
         self.box_recursion();
+        for (t, i) in self.infinite_fields() {
+            let what = format!("{}: `{}`", self.label(t), self.types[t].fields[i].ks_id);
+            self.warnings.push(format!(
+                "{what}: the type contains itself unconditionally; parsing it always fails with InfiniteRecursion"
+            ));
+            self.infinite.insert((t, i));
+        }
         self.compute_parents();
         *self.ctx_params.borrow_mut() = vec![Vec::new(); self.types.len()];
         *self.lazy_args.borrow_mut() = vec![Vec::new(); self.types.len()];
