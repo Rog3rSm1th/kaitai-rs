@@ -243,7 +243,7 @@ impl Compiler<'_> {
                 let elem = match ety {
                     ETy::Int => ElemTy::Prim(Prim { rust: "i64", method: String::new(), float: false }),
                     ETy::Float => ElemTy::Prim(Prim { rust: "f64", method: String::new(), float: true }),
-                    ETy::Bool => ElemTy::Bits(1),
+                    ETy::Bool => ElemTy::Bits(1, crate::Endian::Be),
                     ETy::Str => ElemTy::Str(unsized_bytes()),
                     ETy::Bytes => ElemTy::Bytes(unsized_bytes()),
                     other => bail!(
@@ -311,8 +311,8 @@ impl Compiler<'_> {
         match elem {
             ElemTy::Prim(p) if p.float => (quote!((*#r as f64)), ETy::Float),
             ElemTy::Prim(_) => (quote!((*#r as i64)), ETy::Int),
-            ElemTy::Bits(1) => (quote!((*#r)), ETy::Bool),
-            ElemTy::Bits(_) => (quote!((*#r as i64)), ETy::Int),
+            ElemTy::Bits(1, _) => (quote!((*#r)), ETy::Bool),
+            ElemTy::Bits(..) => (quote!((*#r as i64)), ETy::Int),
             ElemTy::Bytes(_) => (quote!((*#r)), ETy::Bytes),
             ElemTy::Str(_) => (quote!((*#r)), ETy::Str),
             ElemTy::User { id, .. } => (r, ETy::User(*id)),

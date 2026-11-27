@@ -5,7 +5,7 @@ use quote::quote;
 
 use crate::names::{self, ident};
 use crate::{
-    bail, BytesSource, BytesSpec, Compiler, ElemTy, EnumInfo, Field, InstKind, Repeat, Result, SwitchFallback,
+    bail, BytesSource, BytesSpec, Compiler, ElemTy, Endian, EnumInfo, Field, InstKind, Repeat, Result, SwitchFallback,
     UserSize,
 };
 use kaitai_expr::{Expr, UnOp};
@@ -95,8 +95,8 @@ impl Compiler<'_> {
                 let t = ident(p.rust);
                 quote!(#t)
             }
-            ElemTy::Bits(1) => quote!(bool),
-            ElemTy::Bits(n) => bits_ty(*n),
+            ElemTy::Bits(1, _) => quote!(bool),
+            ElemTy::Bits(n, _) => bits_ty(*n),
             ElemTy::Bytes(_) => quote!(&'a [u8]),
             ElemTy::Str(_) => quote!(&'a str),
             ElemTy::User { id, boxed: true, .. } => {
@@ -436,10 +436,17 @@ impl Compiler<'_> {
                 let m = ident(&p.method);
                 quote!(io.#m()?)
             }
-            ElemTy::Bits(1) => quote!((io.read_bits_int_be(1)? != 0)),
-            ElemTy::Bits(n) => {
-                let t = bits_ty(*n);
-                quote!((io.read_bits_int_be(#n)? as #t))
+            ElemTy::Bits(n, order) => {
+                let read = match order {
+                    Endian::Be => quote!(io.read_bits_int_be(#n)?),
+                    Endian::Le => quote!(io.read_bits_int_le(#n)?),
+                };
+                if *n == 1 {
+                    quote!((#read != 0))
+                } else {
+                    let t = bits_ty(*n);
+                    quote!((#read as #t))
+                }
             }
             ElemTy::Bytes(b) => self.emit_bytes(b, cx)?,
             ElemTy::Str(b) => {
@@ -564,8 +571,8 @@ impl Compiler<'_> {
                     let r = ident(prim.rust);
                     quote!((#t as #r))
                 }
-                (ElemTy::Bits(1), ETy::Bool) => t,
-                (ElemTy::Bits(n), ETy::Int) if *n > 1 => {
+                (ElemTy::Bits(1, _), ETy::Bool) => t,
+                (ElemTy::Bits(n, _), ETy::Int) if *n > 1 => {
                     let r = bits_ty(*n);
                     quote!((#t as #r))
                 }

@@ -189,7 +189,8 @@ enum UserSize {
 #[derive(Debug, Clone)]
 enum ElemTy {
     Prim(Prim),
-    Bits(u32),
+    /// `bN`: width and bit order.
+    Bits(u32, Endian),
     Bytes(BytesSpec),
     Str(BytesSpec),
     User {
@@ -287,6 +288,7 @@ struct TypeInfo<'s> {
     parent: Option<usize>,
     endian: Option<Endian>,
     encoding: Option<String>,
+    bit_endian: Endian,
     children: IndexMap<String, usize>,
     enums: IndexMap<String, usize>,
     fields: Vec<Field>,
@@ -378,20 +380,22 @@ fn check_encoding(enc: &str, what: &str) -> Result<()> {
 }
 
 /// `u4le`, `s2`, `f8be`, `b3`... -> `ElemTy`, or `None` if not a primitive.
-fn parse_prim(s: &str, endian: Option<Endian>, what: &str) -> Result<Option<ElemTy>> {
+fn parse_prim(s: &str, endian: Option<Endian>, bit_endian: Endian, what: &str) -> Result<Option<ElemTy>> {
     if let Some(rest) = s.strip_prefix('b') {
         let (digits, suffix) = match rest.len().checked_sub(2) {
             Some(k) if rest.ends_with("le") || rest.ends_with("be") => (&rest[..k], Some(&rest[k..])),
             _ => (rest, None),
         };
         if let Ok(n) = digits.parse::<u32>() {
-            if suffix == Some("le") {
-                bail!("{what}: little-endian bit fields (`{s}`) are not supported yet");
-            }
             if !(1..=64).contains(&n) {
                 bail!("{what}: invalid bit width `{s}`");
             }
-            return Ok(Some(ElemTy::Bits(n)));
+            let order = match suffix {
+                Some("le") => Endian::Le,
+                Some(_) => Endian::Be,
+                None => bit_endian,
+            };
+            return Ok(Some(ElemTy::Bits(n, order)));
         }
     }
     let (base, suffix) = match s.len().checked_sub(2) {
@@ -504,11 +508,6 @@ impl<'s> Compiler<'s> {
         }
 
         let meta = spec.meta.as_ref();
-        if let Some(m) = meta {
-            if m.bit_endian.as_deref() == Some("le") {
-                bail!("{label}: `meta/bit-endian: le` is not supported yet");
-            }
-        }
         let endian = match meta.and_then(|m| m.endian.as_ref()) {
             Some(v) => Some(parse_endian(v)?),
             None => parent.and_then(|p| self.types[p].endian),
@@ -516,6 +515,12 @@ impl<'s> Compiler<'s> {
         let encoding = meta
             .and_then(|m| m.encoding.clone())
             .or_else(|| parent.and_then(|p| self.types[p].encoding.clone()));
+        let bit_endian = match meta.and_then(|m| m.bit_endian.as_deref()) {
+            Some("le") => Endian::Le,
+            Some("be") => Endian::Be,
+            Some(other) => bail!("{label}: invalid `meta/bit-endian: {other}`"),
+            None => parent.map_or(Endian::Be, |p| self.types[p].bit_endian),
+        };
 
         for k in spec.extra.keys() {
             if !(k.starts_with('-') || k == "doc-ref" || k == "to-string") {
@@ -531,6 +536,7 @@ impl<'s> Compiler<'s> {
             parent,
             endian,
             encoding,
+            bit_endian,
             children: IndexMap::new(),
             enums: IndexMap::new(),
             fields: Vec::new(),
@@ -718,17 +724,17 @@ impl<'s> Compiler<'s> {
         // Strings and byte arrays have no size here: only their Rust type matters.
         let unsized_bytes = || BytesSpec { source: BytesSource::Eos, pad_right: None, terminate: None };
         let mut elem = match ty {
-            "bool" => ElemTy::Bits(1),
+            "bool" => ElemTy::Bits(1, Endian::Be),
             "str" => ElemTy::Str(unsized_bytes()),
             "bytes" => ElemTy::Bytes(unsized_bytes()),
             // The endianness of a parameter is irrelevant: it is never read.
-            s => match parse_prim(s, Some(Endian::Le), &what)? {
+            s => match parse_prim(s, Some(Endian::Le), Endian::Be, &what)? {
                 Some(p) => p,
                 None => bail!("{what}: parameters of type `{s}` are not supported yet"),
             },
         };
         if let Some(en) = &attr.enum_ {
-            if !matches!(elem, ElemTy::Prim(Prim { float: false, .. }) | ElemTy::Bits(_)) {
+            if !matches!(elem, ElemTy::Prim(Prim { float: false, .. }) | ElemTy::Bits(..)) {
                 bail!("{what}: `enum` only applies to integers");
             }
             let segs: Vec<&str> = en.split("::").collect();
@@ -800,7 +806,7 @@ impl<'s> Compiler<'s> {
         let cond = attr.if_.as_ref().map(|e| parse_expr(e, &what)).transpose()?;
         let mut elem = self.resolve_elem(tid, attr, &what)?;
         if let Some(en) = &attr.enum_ {
-            if !matches!(elem, ElemTy::Prim(Prim { float: false, .. }) | ElemTy::Bits(_)) {
+            if !matches!(elem, ElemTy::Prim(Prim { float: false, .. }) | ElemTy::Bits(..)) {
                 bail!("{what}: `enum` only applies to integers");
             }
             let segs: Vec<&str> = en.split("::").collect();
@@ -923,7 +929,7 @@ impl<'s> Compiler<'s> {
             Some("str") => str_elem(false),
             Some("strz") => str_elem(true),
             Some(s) => {
-                if let Some(p) = parse_prim(s, self.types[tid].endian, what)? {
+                if let Some(p) = parse_prim(s, self.types[tid].endian, self.types[tid].bit_endian, what)? {
                     if attr.size.is_some() || attr.size_eos {
                         bail!("{what}: `size` makes no sense for `{s}`");
                     }
@@ -1113,7 +1119,7 @@ impl<'s> Compiler<'s> {
             ElemTy::Bytes(_) | ElemTy::Str(_) => true,
             ElemTy::User { id, .. } => self.types[*id].needs_lt,
             ElemTy::Switch(id) => self.switches[*id].needs_lt,
-            ElemTy::Prim(_) | ElemTy::Bits(_) | ElemTy::Enum { .. } => false,
+            ElemTy::Prim(_) | ElemTy::Bits(..) | ElemTy::Enum { .. } => false,
         }
     }
 

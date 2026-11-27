@@ -62,7 +62,8 @@ Supported:
 
 - `seq`; nested types (Kaitai scoping rules, `a::b` paths)
 - integers `u1`…`s8`, floats `f4`/`f8`, `le`/`be` (suffix or `meta/endian`)
-- big-endian bit fields `b1`…`b64` (`b1` -> `bool`)
+- bit fields `b1`…`b64` (`b1` -> `bool`), big- or little-endian
+  (`meta/bit-endian`, `b12le`/`b12be`)
 - bytes and strings (`str`, `strz`): `size`, `size-eos`, `terminator`,
   `include`, `consume`, `eos-error`, `pad-right`, `contents`
 - UTF-8 / ASCII encodings
@@ -99,7 +100,7 @@ wrong parser), except `valid`, which is ignored with a warning.
 
 ### Official gallery coverage
 
-98 of the 192 formats of
+100 of the 192 formats of
 [kaitai_struct_formats](https://github.com/kaitai-io/kaitai_struct_formats)
 compile. The generated code for all of them type-checks; the only rustc
 diagnostic is a legitimate infinite-recursion warning caused by a bug in
@@ -110,11 +111,10 @@ data.
 
 In priority order (by number of gallery formats unblocked):
 
-1. little-endian bit fields (`bit-endian: le`, `b12le`)
+1. computed endianness (`endian: {switch-on: ...}`)
 2. other encodings (UTF-16, cp437...)
-3. `sizeof` / `._sizeof`
-4. computed endianness (`endian: {switch-on: ...}`)
-5. non-scalar `_parent` / `_root` values (struct references, arrays)
+3. `sizeof` / `._sizeof`, integer `.to_s`
+4. non-scalar `_parent` / `_root` values (struct references, arrays)
 6. `valid`, `process` (xor, rol, zlib)
 7. Conformance suite based on [`kaitai_struct_tests`](https://github.com/kaitai-io/kaitai_struct_tests)
 7. Benchmarks against the official Rust runtime

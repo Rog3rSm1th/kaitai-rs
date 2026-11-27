@@ -212,6 +212,27 @@ impl<'a> Reader<'a> {
         Ok(res)
     }
 
+    /// Reads an `n`-bit integer (1..=64), least significant bits first.
+    pub fn read_bits_int_le(&mut self, n: u32) -> Result<u64> {
+        debug_assert!((1..=64).contains(&n));
+        let bits_needed = n as i32 - self.bits_left as i32;
+        let new_bits_left = (-bits_needed).rem_euclid(8) as u32;
+        let res = if bits_needed > 0 {
+            let bytes_needed = ((bits_needed - 1) / 8 + 1) as usize;
+            let buf = self.take(bytes_needed)?;
+            let acc = buf.iter().enumerate().fold(0u128, |acc, (i, &b)| acc | ((b as u128) << (i * 8)));
+            let r = (acc << self.bits_left) | self.bits as u128;
+            self.bits = (acc >> bits_needed) as u64;
+            r
+        } else {
+            let r = self.bits as u128;
+            self.bits >>= n;
+            r
+        };
+        self.bits_left = new_bits_left;
+        Ok((res & ((1u128 << n) - 1)) as u64)
+    }
+
     /// Reads `n` bytes without copying.
     #[inline]
     pub fn read_bytes(&mut self, n: usize) -> Result<&'a [u8]> {
@@ -388,6 +409,26 @@ mod tests {
         assert_eq!(r.read_bits_int_be(3).unwrap(), 0b010);
         assert_eq!(r.read_bits_int_be(6).unwrap(), 0b11_0001);
         assert_eq!(r.read_bits_int_be(6).unwrap(), 0b01_0011);
+        assert!(r.is_eof());
+    }
+
+    #[test]
+    fn bits_le() {
+        // 0b1010_1100, 0b0101_0011: low bits first.
+        let mut r = Reader::new(&[0b1010_1100, 0b0101_0011]);
+        assert_eq!(r.read_bits_int_le(1).unwrap(), 0);
+        assert_eq!(r.read_bits_int_le(3).unwrap(), 0b110);
+        assert_eq!(r.read_bits_int_le(6).unwrap(), 0b11_1010);
+        assert_eq!(r.read_bits_int_le(6).unwrap(), 0b01_0100);
+        assert!(r.is_eof());
+    }
+
+    #[test]
+    fn bits_le_wide() {
+        let mut r = Reader::new(&[0x34, 0x12, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
+        assert_eq!(r.read_bits_int_le(16).unwrap(), 0x1234);
+        assert_eq!(r.read_bits_int_le(4).unwrap(), 0xf);
+        assert_eq!(r.read_bits_int_le(52).unwrap(), (1 << 52) - 1);
         assert!(r.is_eof());
     }
 
