@@ -23,6 +23,8 @@ pub enum Expr {
     Call { e: Box<Expr>, name: String, args: Vec<Expr> },
     Index { e: Box<Expr>, idx: Box<Expr> },
     Array(Vec<Expr>),
+    /// `e.as<type>`: `ty` is the type name as written (`u4`, `a::b`...).
+    Cast { e: Box<Expr>, ty: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -316,7 +318,15 @@ impl Parser {
         loop {
             if self.eat(".") {
                 let name = self.ident()?;
-                if self.eat("(") {
+                if name == "as" && self.eat("<") {
+                    let mut ty = self.ident()?;
+                    while self.eat("::") {
+                        ty.push_str("::");
+                        ty.push_str(&self.ident()?);
+                    }
+                    self.expect(">")?;
+                    e = Expr::Cast { e: Box::new(e), ty };
+                } else if self.eat("(") {
                     let args = self.list(")")?;
                     e = Expr::Call { e: Box::new(e), name, args };
                 } else {
@@ -472,6 +482,24 @@ mod tests {
             parse("name.to_i(16)").unwrap(),
             Expr::Call { e: n("name"), name: "to_i".into(), args: vec![Expr::Int(16)] }
         );
+    }
+
+    #[test]
+    fn casts() {
+        assert_eq!(
+            parse("data.as<slongs>.values.first.as<u4>").unwrap(),
+            Expr::Cast {
+                e: Box::new(Expr::Attr {
+                    e: Box::new(Expr::Attr {
+                        e: Box::new(Expr::Cast { e: n("data"), ty: "slongs".into() }),
+                        name: "values".into()
+                    }),
+                    name: "first".into()
+                }),
+                ty: "u4".into()
+            }
+        );
+        assert_eq!(parse("a.as<b::c>").unwrap(), Expr::Cast { e: n("a"), ty: "b::c".into() });
     }
 
     #[test]

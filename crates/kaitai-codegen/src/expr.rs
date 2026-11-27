@@ -10,7 +10,7 @@ use quote::quote;
 use crate::emit::{int_lit, Cx};
 use crate::names::{self, ident};
 use crate::{
-    bail, check_encoding, variant_name, BytesSource, BytesSpec, Compiler, CtxParam, ElemTy, Field, InstKind, Instance,
+    bail, check_encoding, variant_name, BytesSource, BytesSpec, Compiler, CtxParam, ElemTy, Enc, Field, InstKind, Instance,
     Prim, Repeat, Result,
 };
 
@@ -127,7 +127,7 @@ impl Compiler<'_> {
             ETy::Int => quote!(i64),
             ETy::Float => quote!(f64),
             ETy::Bool => quote!(bool),
-            ETy::Str => quote!(&'a str),
+            ETy::Str => quote!(&str),
             ETy::Bytes => quote!(&'a [u8]),
             ETy::User(id) => {
                 let n = ident(&self.types[*id].rust_name);
@@ -164,7 +164,7 @@ impl Compiler<'_> {
         if cx.depth >= MAX_DEPTH {
             bail!("{what}: recursive instances (`{}`)", inst.ks_id);
         }
-        let name = names::field(&inst.ks_id);
+        let name = names::method(&inst.ks_id);
         match (&inst.kind, recv) {
             (InstKind::Value { expr, cond, .. }, None) => {
                 let icx = Cx { underscore: None, in_repeat: false, depth: cx.depth + 1, ..*cx };
@@ -241,10 +241,10 @@ impl Compiler<'_> {
                 let (_, ety) = self.expr(&rest_expr, &tcx)?;
                 let unsized_bytes = || BytesSpec { source: BytesSource::Eos, pad_right: None, terminate: None };
                 let elem = match ety {
-                    ETy::Int => ElemTy::Prim(Prim { rust: "i64", method: String::new(), float: false }),
-                    ETy::Float => ElemTy::Prim(Prim { rust: "f64", method: String::new(), float: true }),
+                    ETy::Int => ElemTy::Prim(Prim { rust: "i64", method: String::new(), float: false, dyn_methods: None }),
+                    ETy::Float => ElemTy::Prim(Prim { rust: "f64", method: String::new(), float: true, dyn_methods: None }),
                     ETy::Bool => ElemTy::Bits(1, crate::Endian::Be),
-                    ETy::Str => ElemTy::Str(unsized_bytes()),
+                    ETy::Str => ElemTy::Str(unsized_bytes(), Enc::Utf8),
                     ETy::Bytes => ElemTy::Bytes(unsized_bytes()),
                     other => bail!(
                         "{what}: `{}` is a {}; only scalar values can be read through `{base}` for now",
@@ -314,7 +314,8 @@ impl Compiler<'_> {
             ElemTy::Bits(1, _) => (quote!((*#r)), ETy::Bool),
             ElemTy::Bits(..) => (quote!((*#r as i64)), ETy::Int),
             ElemTy::Bytes(_) => (quote!((*#r)), ETy::Bytes),
-            ElemTy::Str(_) => (quote!((*#r)), ETy::Str),
+            ElemTy::Str(_, Enc::Utf8) => (quote!((*#r)), ETy::Str),
+            ElemTy::Str(_, Enc::Decoded(_)) => (quote!((&**#r)), ETy::Str),
             ElemTy::User { id, .. } => (r, ETy::User(*id)),
             ElemTy::Enum { .. } => (quote!((#r).to_i64()), ETy::Int),
             ElemTy::Switch(id) => (r, ETy::Opaque(*id)),
@@ -384,6 +385,8 @@ impl Compiler<'_> {
                     | (ETy::Str, ETy::Str)
                     | (ETy::Bytes, ETy::Bytes) => (quote!((if #c { #t } else { #f })), tt),
                     (ETy::User(a), ETy::User(b)) if a == b => (quote!((if #c { #t } else { #f })), tt),
+                    // Streams may be `&mut Reader` or `&Reader`: reborrow both as shared.
+                    (ETy::Io, ETy::Io) => (quote!((if #c { &*#t } else { &*#f })), ETy::Io),
                     (a, b) if a.is_num() && b.is_num() => {
                         let t = to_f64(t, a);
                         let f = to_f64(f, b);
@@ -404,13 +407,17 @@ impl Compiler<'_> {
                         let r = self.int_expr(radix, cx)?;
                         (quote!(::kaitai_rt::str_to_i(#b, (#r) as u32)?), ETy::Int)
                     }
-                    (ETy::Bytes, "to_s", [Expr::Str(enc)]) => {
-                        check_encoding(enc, what)?;
-                        (quote!(::kaitai_rt::bytes_to_str(#b)?), ETy::Str)
-                    }
+                    (ETy::Bytes, "to_s", [Expr::Str(enc)]) => match check_encoding(enc, what)? {
+                        Enc::Utf8 => (quote!(::kaitai_rt::bytes_to_str(#b)?), ETy::Str),
+                        Enc::Decoded(e) => {
+                            let e = ident(e);
+                            (quote!((&*::kaitai_rt::decode(#b, ::kaitai_rt::Encoding::#e)?)), ETy::Str)
+                        }
+                    },
                     _ => bail!("{what}: method `.{name}(...)` is not supported on {}", bty.name()),
                 }
             }
+            Expr::Cast { e, ty } => self.cast(e, ty, cx)?,
             Expr::Index { e, idx } => {
                 let (b, bty) = self.expr(e, cx)?;
                 let i = self.int_expr(idx, cx)?;
@@ -420,6 +427,58 @@ impl Compiler<'_> {
                     other => bail!("{what}: cannot index {}", other.name()),
                 }
             }
+        })
+    }
+
+    /// `e.as<ty>`: integer conversion, switch-on variant extraction, or a
+    /// no-op on a value that already has that type.
+    fn cast(&self, e: &Expr, ty: &str, cx: &Cx) -> Result<Typed> {
+        let what = cx.what;
+        let (t, ety) = self.expr(e, cx)?;
+        let int_rust = match ty {
+            "u1" => Some("u8"),
+            "u2" => Some("u16"),
+            "u4" => Some("u32"),
+            "u8" => Some("u64"),
+            "s1" => Some("i8"),
+            "s2" => Some("i16"),
+            "s4" => Some("i32"),
+            "s8" => Some("i64"),
+            _ => None,
+        };
+        Ok(match (&ety, int_rust) {
+            (ETy::Int | ETy::Float, Some(r)) => {
+                let r = ident(r);
+                (quote!(((#t) as #r as i64)), ETy::Int)
+            }
+            (ETy::Int | ETy::Float, None) if matches!(ty, "f4" | "f8") => (quote!(((#t) as f64)), ETy::Float),
+            (ETy::Opaque(sid), _) => {
+                let sw = &self.switches[*sid];
+                let sname = ident(&sw.rust_name);
+                let wanted = ty.rsplit("::").next().unwrap_or(ty);
+                // Variants whose case type has that name.
+                let matching: Vec<_> = sw
+                    .variants
+                    .iter()
+                    .filter(|(_, e)| match e {
+                        ElemTy::User { id, .. } => self.types[*id].path.last().map(String::as_str) == Some(wanted),
+                        _ => false,
+                    })
+                    .collect();
+                let Some((vname, elem)) = matching.first() else {
+                    bail!("{what}: no case of the switch-on has type `{ty}`")
+                };
+                let v = ident(vname);
+                let r = quote!((match #t {
+                    #sname::#v(x) => x,
+                    _ => return Err(::kaitai_rt::Error::CastFailed(#ty)),
+                }));
+                self.ref_value(r, elem)
+            }
+            (ETy::User(uid), _) if self.types[*uid].path.last().map(String::as_str) == ty.rsplit("::").next() => {
+                (t, ety)
+            }
+            _ => bail!("{what}: cannot cast {} to `{ty}`", ety.name()),
         })
     }
 

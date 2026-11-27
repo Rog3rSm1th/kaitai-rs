@@ -5,7 +5,7 @@ use quote::quote;
 
 use crate::names::{self, ident};
 use crate::{
-    bail, BytesSource, BytesSpec, Compiler, ElemTy, Endian, EnumInfo, Field, InstKind, Repeat, Result, SwitchFallback,
+    bail, BytesSource, BytesSpec, Compiler, ElemTy, Enc, Endian, EnumInfo, Field, TypeEndian, InstKind, Repeat, Result, SwitchFallback,
     UserSize,
 };
 use kaitai_expr::{Expr, UnOp};
@@ -98,7 +98,8 @@ impl Compiler<'_> {
             ElemTy::Bits(1, _) => quote!(bool),
             ElemTy::Bits(n, _) => bits_ty(*n),
             ElemTy::Bytes(_) => quote!(&'a [u8]),
-            ElemTy::Str(_) => quote!(&'a str),
+            ElemTy::Str(_, Enc::Utf8) => quote!(&'a str),
+            ElemTy::Str(_, Enc::Decoded(_)) => quote!(::std::borrow::Cow<'a, str>),
             ElemTy::User { id, boxed: true, .. } => {
                 let t = self.type_ref(*id);
                 quote!(::std::boxed::Box<#t>)
@@ -168,6 +169,16 @@ impl Compiler<'_> {
             },
             (Expr::EnumRef { .. }, ETy::Int) => self.expr(key, cx)?.0,
             (Expr::Str(s), ETy::Str) => quote!(#s),
+            (Expr::Array(items), ETy::Bytes) => {
+                let mut bytes = Vec::new();
+                for it in items {
+                    match it {
+                        Expr::Int(v) if (0..=255).contains(v) => bytes.push(*v as u8),
+                        _ => bail!("{what}: case key {key:?} is not a byte array"),
+                    }
+                }
+                quote!(&[#(#bytes),*])
+            }
             (Expr::Bool(b), ETy::Bool) => quote!(#b),
             _ => bail!("{what}: case key {key:?} does not match the `switch-on` type ({})", on.name()),
         })
@@ -237,6 +248,42 @@ impl Compiler<'_> {
         for inst in &ti.instances {
             methods.push(self.emit_instance_method(tid, inst)?);
         }
+        // Computed endianness: evaluated on entry, or received from the caller.
+        let mut prelude = quote!();
+        match &ti.endian {
+            TypeEndian::Computed { on, cases } => {
+                let what = format!("{}: meta/endian", self.label(tid));
+                let n_params = fields.iter().take_while(|f| f.param).count();
+                let cx = Cx {
+                    tid,
+                    prior: &fields[..n_params],
+                    all: fields,
+                    underscore: None,
+                    in_repeat: false,
+                    what: &what,
+                    self_mode: false,
+                    depth: 0,
+                };
+                let (on, on_ty) = self.expr(on, &cx)?;
+                let mut arms = Vec::new();
+                for (key, e) in cases {
+                    let pat = self.case_pattern(key, &on_ty, &cx)?;
+                    let le = *e == Endian::Le;
+                    arms.push(quote!(#pat => #le,));
+                }
+                prelude = quote! {
+                    let _is_le: bool = match #on {
+                        #(#arms)*
+                        _ => return Err(::kaitai_rt::Error::UndecidedEndianness),
+                    };
+                };
+            }
+            TypeEndian::None | TypeEndian::Fixed(_) | TypeEndian::Inherited => {}
+        }
+        if ti.endian.is_dynamic() {
+            decls.push(quote!(_is_le: bool,));
+            inits.push(quote!(_is_le));
+        }
         // Implicit `_parent`/`_root` parameters, discovered while emitting the
         // expressions above.
         for p in &self.ctx_params_of(tid) {
@@ -247,6 +294,11 @@ impl Compiler<'_> {
             param_names.push(local.clone());
             decls.push(quote!(#[doc(hidden)] pub #fid: #ty,));
             inits.push(quote!(#fid: #local));
+        }
+        // An inherited computed endianness comes last (see `emit_args`).
+        if matches!(ti.endian, TypeEndian::Inherited) {
+            params.push(quote!(_is_le: bool));
+            param_names.push(ident("_is_le"));
         }
 
         let (parse_sig, io_ty) = if ti.needs_lt {
@@ -278,6 +330,7 @@ impl Compiler<'_> {
 
                 #[doc(hidden)]
                 pub fn _read(io: &mut #io_ty, _root_io: &#io_ty #(, #params)*) -> ::kaitai_rt::Result<Self> {
+                    #prelude
                     #(#reads)*
                     Ok(Self { #(#inits),* })
                 }
@@ -288,10 +341,11 @@ impl Compiler<'_> {
     }
 
     fn emit_instance_method(&self, tid: usize, inst: &crate::Instance) -> Result<TokenStream> {
-        let name = names::field(&inst.ks_id);
+        let name = names::method(&inst.ks_id);
         let doc = crate::emit::doc_attr(inst.doc.as_deref());
         let what = format!("{}: instance `{}`", self.label(tid), inst.ks_id);
         let cx = Cx::for_self(tid, &self.types[tid].fields, &what, 0);
+        let is_le = if self.types[tid].endian.is_dynamic() { quote!(let _is_le = self._is_le;) } else { quote!() };
         Ok(match &inst.kind {
             InstKind::Value { expr, enum_id, cond } => {
                 let (val, ety) = self.expr(expr, &cx)?;
@@ -320,6 +374,7 @@ impl Compiler<'_> {
                     pub fn #name(&self) -> ::kaitai_rt::Result<#ret> {
                         let io = &self._io;
                         let _root_io = &self._root_io;
+                        #is_le
                         Ok(#val)
                     }
                 }
@@ -332,6 +387,7 @@ impl Compiler<'_> {
                     pub fn #name(&self) -> ::kaitai_rt::Result<#ret> {
                         let io = &self._io;
                         let _root_io = &self._root_io;
+                        #is_le
                         Ok(#body)
                     }
                 }
@@ -432,10 +488,16 @@ impl Compiler<'_> {
 
     fn emit_elem(&self, e: &ElemTy, cx: &Cx) -> Result<TokenStream> {
         Ok(match e {
-            ElemTy::Prim(p) => {
-                let m = ident(&p.method);
-                quote!(io.#m()?)
-            }
+            ElemTy::Prim(p) => match &p.dyn_methods {
+                Some((le, be)) => {
+                    let (le, be) = (ident(le), ident(be));
+                    quote!((if _is_le { io.#le()? } else { io.#be()? }))
+                }
+                None => {
+                    let m = ident(&p.method);
+                    quote!(io.#m()?)
+                }
+            },
             ElemTy::Bits(n, order) => {
                 let read = match order {
                     Endian::Be => quote!(io.read_bits_int_be(#n)?),
@@ -449,9 +511,15 @@ impl Compiler<'_> {
                 }
             }
             ElemTy::Bytes(b) => self.emit_bytes(b, cx)?,
-            ElemTy::Str(b) => {
+            ElemTy::Str(b, enc) => {
                 let b = self.emit_bytes(b, cx)?;
-                quote!(::kaitai_rt::bytes_to_str(#b)?)
+                match enc {
+                    Enc::Utf8 => quote!(::kaitai_rt::bytes_to_str(#b)?),
+                    Enc::Decoded(e) => {
+                        let e = ident(e);
+                        quote!(::kaitai_rt::decode(#b, ::kaitai_rt::Encoding::#e)?)
+                    }
+                }
             }
             ElemTy::User { id, size, args, boxed } => {
                 let n = ident(&self.types[*id].rust_name);
@@ -557,6 +625,7 @@ impl Compiler<'_> {
             pairs.push((&p.field, arg));
         }
         let mut out = Vec::new();
+        let inherits = matches!(self.types[id].endian, TypeEndian::Inherited);
         for (p, a) in pairs {
             let (t, ty) = self.expr(&a, cx)?;
             let mismatch = || -> Result<TokenStream> {
@@ -576,12 +645,25 @@ impl Compiler<'_> {
                     let r = bits_ty(*n);
                     quote!((#t as #r))
                 }
-                (ElemTy::Str(_), ETy::Str) | (ElemTy::Bytes(_), ETy::Bytes) => t,
+                (ElemTy::Str(..), ETy::Str) | (ElemTy::Bytes(_), ETy::Bytes) => t,
                 (ElemTy::Enum { id, .. }, ETy::Int) => {
                     let e = ident(&self.enums[*id].rust_name);
                     quote!(#e::from_i64(#t))
                 }
                 _ => mismatch()?,
+            });
+        }
+        if inherits {
+            out.push(match &self.types[cx.tid].endian {
+                TypeEndian::Computed { .. } | TypeEndian::Inherited => quote!(_is_le),
+                TypeEndian::Fixed(e) => {
+                    let le = *e == Endian::Le;
+                    quote!(#le)
+                }
+                TypeEndian::None => bail!(
+                    "{what}: `{}` inherits a computed endianness, but the caller has none",
+                    self.label(id)
+                ),
             });
         }
         Ok(out)

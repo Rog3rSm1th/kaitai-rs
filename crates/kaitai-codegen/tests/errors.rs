@@ -78,8 +78,8 @@ fn unsupported_features_are_named() {
         "`process` is not supported yet",
     );
     assert_err(
-        "meta: {id: t}\nseq:\n  - id: a\n    type: str\n    size: 2\n    encoding: UTF-16LE",
-        "encoding `UTF-16LE` is not supported",
+        "meta: {id: t}\nseq:\n  - id: a\n    type: str\n    size: 2\n    encoding: SHIFT_JIS",
+        "encoding `SHIFT_JIS` is not supported",
     );
 }
 

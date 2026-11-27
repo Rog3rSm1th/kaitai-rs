@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 use core::fmt;
+use std::borrow::Cow;
 
 /// Parsing error.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +31,12 @@ pub enum Error {
     InvalidInteger,
     /// `seek` past the end of the stream.
     SeekOutOfBounds { pos: usize, size: usize },
+    /// A computed endianness (`endian: {switch-on: ...}`) matched no case.
+    UndecidedEndianness,
+    /// `.as<type>` on a switch-on value holding another type.
+    CastFailed(&'static str),
+    /// Invalid UTF-16 text (odd length or unpaired surrogate).
+    InvalidUtf16,
 }
 
 impl fmt::Display for Error {
@@ -55,6 +62,9 @@ impl fmt::Display for Error {
                 write!(f, "index {index} out of bounds (length {len})")
             }
             Error::InvalidInteger => write!(f, "invalid integer"),
+            Error::UndecidedEndianness => write!(f, "endianness could not be decided"),
+            Error::CastFailed(ty) => write!(f, "value is not of type `{ty}`"),
+            Error::InvalidUtf16 => write!(f, "invalid UTF-16 string"),
             Error::SeekOutOfBounds { pos, size } => {
                 write!(f, "position {pos} is outside the stream (size {size})")
             }
@@ -302,6 +312,76 @@ pub fn bytes_to_str(b: &[u8]) -> Result<&str> {
     core::str::from_utf8(b).map_err(|_| Error::InvalidUtf8)
 }
 
+/// Text encodings that need decoding (UTF-8 and ASCII use [`bytes_to_str`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Encoding {
+    /// ISO-8859-1.
+    Latin1,
+    Windows1252,
+    Windows1251,
+    /// IBM PC code page 437.
+    Cp437,
+    Utf16Le,
+    Utf16Be,
+}
+
+/// Decodes text. Single-byte encodings borrow the input when it is pure
+/// ASCII; otherwise a `String` is allocated.
+pub fn decode(b: &[u8], enc: Encoding) -> Result<Cow<'_, str>> {
+    let high: fn(u8) -> char = match enc {
+        Encoding::Utf16Le | Encoding::Utf16Be => {
+            if b.len() % 2 != 0 {
+                return Err(Error::InvalidUtf16);
+            }
+            let units = b.chunks_exact(2).map(|c| match enc {
+                Encoding::Utf16Le => u16::from_le_bytes([c[0], c[1]]),
+                _ => u16::from_be_bytes([c[0], c[1]]),
+            });
+            return char::decode_utf16(units)
+                .collect::<core::result::Result<String, _>>()
+                .map(Cow::Owned)
+                .map_err(|_| Error::InvalidUtf16);
+        }
+        Encoding::Latin1 => |x| char::from(x),
+        Encoding::Windows1252 => |x| table_char(WINDOWS_1252_80_9F, 0x80, x).unwrap_or(char::from(x)),
+        Encoding::Windows1251 => |x| table_char(WINDOWS_1251_80_FF, 0x80, x).unwrap_or(char::from(x)),
+        Encoding::Cp437 => |x| table_char(CP437_80_FF, 0x80, x).unwrap_or(char::from(x)),
+    };
+    if b.is_ascii() {
+        // ASCII is a subset of every supported single-byte encoding.
+        return Ok(Cow::Borrowed(core::str::from_utf8(b).expect("ASCII is valid UTF-8")));
+    }
+    Ok(Cow::Owned(b.iter().map(|&x| if x < 0x80 { char::from(x) } else { high(x) }).collect()))
+}
+
+/// `table` lists the characters for bytes `first..`; `None` outside it.
+fn table_char(table: &str, first: u8, x: u8) -> Option<char> {
+    x.checked_sub(first).and_then(|i| table.chars().nth(i as usize))
+}
+
+// Bytes left undefined by the code pages map to the matching C1 control
+// character, as in the WHATWG Encoding Standard.
+const WINDOWS_1252_80_9F: &str = "\u{20ac}\u{81}\u{201a}\u{192}\u{201e}\u{2026}\u{2020}\u{2021}\u{2c6}\u{2030}\u{160}\u{2039}\u{152}\u{8d}\u{17d}\u{8f}\
+\u{90}\u{2018}\u{2019}\u{201c}\u{201d}\u{2022}\u{2013}\u{2014}\u{2dc}\u{2122}\u{161}\u{203a}\u{153}\u{9d}\u{17e}\u{178}";
+
+const WINDOWS_1251_80_FF: &str = "\u{402}\u{403}\u{201a}\u{453}\u{201e}\u{2026}\u{2020}\u{2021}\u{20ac}\u{2030}\u{409}\u{2039}\u{40a}\u{40c}\u{40b}\u{40f}\
+\u{452}\u{2018}\u{2019}\u{201c}\u{201d}\u{2022}\u{2013}\u{2014}\u{98}\u{2122}\u{459}\u{203a}\u{45a}\u{45c}\u{45b}\u{45f}\
+\u{a0}\u{40e}\u{45e}\u{408}\u{a4}\u{490}\u{a6}\u{a7}\u{401}\u{a9}\u{404}\u{ab}\u{ac}\u{ad}\u{ae}\u{407}\
+\u{b0}\u{b1}\u{406}\u{456}\u{491}\u{b5}\u{b6}\u{b7}\u{451}\u{2116}\u{454}\u{bb}\u{458}\u{405}\u{455}\u{457}\
+\u{410}\u{411}\u{412}\u{413}\u{414}\u{415}\u{416}\u{417}\u{418}\u{419}\u{41a}\u{41b}\u{41c}\u{41d}\u{41e}\u{41f}\
+\u{420}\u{421}\u{422}\u{423}\u{424}\u{425}\u{426}\u{427}\u{428}\u{429}\u{42a}\u{42b}\u{42c}\u{42d}\u{42e}\u{42f}\
+\u{430}\u{431}\u{432}\u{433}\u{434}\u{435}\u{436}\u{437}\u{438}\u{439}\u{43a}\u{43b}\u{43c}\u{43d}\u{43e}\u{43f}\
+\u{440}\u{441}\u{442}\u{443}\u{444}\u{445}\u{446}\u{447}\u{448}\u{449}\u{44a}\u{44b}\u{44c}\u{44d}\u{44e}\u{44f}";
+
+const CP437_80_FF: &str = "\u{c7}\u{fc}\u{e9}\u{e2}\u{e4}\u{e0}\u{e5}\u{e7}\u{ea}\u{eb}\u{e8}\u{ef}\u{ee}\u{ec}\u{c4}\u{c5}\
+\u{c9}\u{e6}\u{c6}\u{f4}\u{f6}\u{f2}\u{fb}\u{f9}\u{ff}\u{d6}\u{dc}\u{a2}\u{a3}\u{a5}\u{20a7}\u{192}\
+\u{e1}\u{ed}\u{f3}\u{fa}\u{f1}\u{d1}\u{aa}\u{ba}\u{bf}\u{2310}\u{ac}\u{bd}\u{bc}\u{a1}\u{ab}\u{bb}\
+\u{2591}\u{2592}\u{2593}\u{2502}\u{2524}\u{2561}\u{2562}\u{2556}\u{2555}\u{2563}\u{2551}\u{2557}\u{255d}\u{255c}\u{255b}\u{2510}\
+\u{2514}\u{2534}\u{252c}\u{251c}\u{2500}\u{253c}\u{255e}\u{255f}\u{255a}\u{2554}\u{2569}\u{2566}\u{2560}\u{2550}\u{256c}\u{2567}\
+\u{2568}\u{2564}\u{2565}\u{2559}\u{2558}\u{2552}\u{2553}\u{256b}\u{256a}\u{2518}\u{250c}\u{2588}\u{2584}\u{258c}\u{2590}\u{2580}\
+\u{3b1}\u{df}\u{393}\u{3c0}\u{3a3}\u{3c3}\u{b5}\u{3c4}\u{3a6}\u{398}\u{3a9}\u{3b4}\u{221e}\u{3c6}\u{3b5}\u{2229}\
+\u{2261}\u{b1}\u{2265}\u{2264}\u{2320}\u{2321}\u{f7}\u{2248}\u{b0}\u{2219}\u{b7}\u{221a}\u{207f}\u{b2}\u{25a0}\u{a0}";
+
 /// Strips trailing `pad` bytes.
 #[inline]
 pub fn bytes_strip_right(b: &[u8], pad: u8) -> &[u8] {
@@ -463,6 +543,21 @@ mod tests {
         r.seek(3).unwrap();
         assert!(r.seek(4).is_err());
         assert_eq!(format!("{r:?}"), "Reader { pos: 3, size: 3 }");
+    }
+
+    #[test]
+    fn encodings() {
+        assert!(matches!(decode(b"plain", Encoding::Cp437).unwrap(), Cow::Borrowed("plain")));
+        assert_eq!(decode(b"caf\xe9", Encoding::Latin1).unwrap(), "caf\u{e9}");
+        assert_eq!(decode(b"\x80 \x99", Encoding::Windows1252).unwrap(), "\u{20ac} \u{2122}");
+        assert_eq!(decode(b"\xcf\xf0\xe8", Encoding::Windows1251).unwrap(), "\u{41f}\u{440}\u{438}");
+        assert_eq!(decode(b"\xc9\xcd\xbb", Encoding::Cp437).unwrap(), "\u{2554}\u{2550}\u{2557}");
+        assert_eq!(decode(b"h\0i\0", Encoding::Utf16Le).unwrap(), "hi");
+        assert_eq!(decode(b"\xd8\x3d\xde\x00", Encoding::Utf16Be).unwrap(), "\u{1f600}");
+        assert!(decode(b"abc", Encoding::Utf16Le).is_err());
+        assert_eq!(CP437_80_FF.chars().count(), 128);
+        assert_eq!(WINDOWS_1251_80_FF.chars().count(), 128);
+        assert_eq!(WINDOWS_1252_80_9F.chars().count(), 32);
     }
 
     #[test]

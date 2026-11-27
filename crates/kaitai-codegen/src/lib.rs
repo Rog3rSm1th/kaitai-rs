@@ -162,6 +162,26 @@ struct Prim {
     /// `Reader` method (`read_u2le`...).
     method: String,
     float: bool,
+    /// Computed endianness: the `le` and `be` methods, chosen with `_is_le`.
+    dyn_methods: Option<(String, String)>,
+}
+
+/// Endianness of a type.
+#[derive(Debug, Clone)]
+enum TypeEndian {
+    None,
+    Fixed(Endian),
+    /// `endian: {switch-on, cases}` on the type itself.
+    Computed { on: Expr, cases: Vec<(Expr, Endian)> },
+    /// Inherited from an enclosing type with a computed endianness: `_is_le`
+    /// is passed by the caller.
+    Inherited,
+}
+
+impl TypeEndian {
+    fn is_dynamic(&self) -> bool {
+        matches!(self, TypeEndian::Computed { .. } | TypeEndian::Inherited)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -192,7 +212,7 @@ enum ElemTy {
     /// `bN`: width and bit order.
     Bits(u32, Endian),
     Bytes(BytesSpec),
-    Str(BytesSpec),
+    Str(BytesSpec, Enc),
     User {
         id: usize,
         size: Option<UserSize>,
@@ -286,7 +306,7 @@ struct TypeInfo<'s> {
     path: Vec<String>,
     rust_name: String,
     parent: Option<usize>,
-    endian: Option<Endian>,
+    endian: TypeEndian,
     encoding: Option<String>,
     bit_endian: Endian,
     children: IndexMap<String, usize>,
@@ -364,23 +384,57 @@ fn variant_name(vid: &str) -> String {
     }
 }
 
-fn parse_endian(v: &Value) -> Result<Endian> {
-    match v.as_str() {
-        Some("le") => Ok(Endian::Le),
-        Some("be") => Ok(Endian::Be),
-        _ => bail!("meta/endian: only `le` and `be` are supported (no computed endianness yet)"),
+fn parse_endian(v: &Value, what: &str) -> Result<TypeEndian> {
+    let simple = |s: &str| match s {
+        "le" => Ok(Endian::Le),
+        "be" => Ok(Endian::Be),
+        _ => bail!("{what}: meta/endian: expected `le` or `be`, found `{s}`"),
+    };
+    match v {
+        Value::String(s) => Ok(TypeEndian::Fixed(simple(s)?)),
+        Value::Mapping(m) => {
+            let on = match m.get("switch-on") {
+                Some(v) => parse_expr(&value_expr(v, what)?, what)?,
+                None => bail!("{what}: meta/endian: missing `switch-on`"),
+            };
+            let Some(Value::Mapping(cases)) = m.get("cases") else {
+                bail!("{what}: meta/endian: missing or invalid `cases`");
+            };
+            let mut out = Vec::new();
+            for (k, v) in cases {
+                let Some(e) = v.as_str() else { bail!("{what}: meta/endian: invalid case {v:?}") };
+                out.push((parse_expr(&value_expr(k, what)?, what)?, simple(e)?));
+            }
+            Ok(TypeEndian::Computed { on, cases: out })
+        }
+        other => bail!("{what}: meta/endian: invalid value {other:?}"),
     }
 }
 
-fn check_encoding(enc: &str, what: &str) -> Result<()> {
-    match enc.to_ascii_uppercase().replace('_', "-").as_str() {
-        "UTF-8" | "UTF8" | "ASCII" | "US-ASCII" => Ok(()),
-        _ => bail!("{what}: encoding `{enc}` is not supported (only UTF-8 and ASCII for now)"),
-    }
+/// How a string field is decoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Enc {
+    /// UTF-8 or ASCII: borrowed as `&'a str`.
+    Utf8,
+    /// Decoded into a `Cow<'a, str>`; the name of a `kaitai_rt::Encoding` variant.
+    Decoded(&'static str),
+}
+
+fn check_encoding(enc: &str, what: &str) -> Result<Enc> {
+    Ok(match enc.to_ascii_uppercase().replace('_', "-").as_str() {
+        "UTF-8" | "UTF8" | "ASCII" | "US-ASCII" => Enc::Utf8,
+        "ISO-8859-1" | "ISO8859-1" | "LATIN1" | "LATIN-1" => Enc::Decoded("Latin1"),
+        "WINDOWS-1252" | "CP1252" => Enc::Decoded("Windows1252"),
+        "WINDOWS-1251" | "CP1251" => Enc::Decoded("Windows1251"),
+        "CP437" | "IBM437" => Enc::Decoded("Cp437"),
+        "UTF-16LE" => Enc::Decoded("Utf16Le"),
+        "UTF-16BE" => Enc::Decoded("Utf16Be"),
+        _ => bail!("{what}: encoding `{enc}` is not supported"),
+    })
 }
 
 /// `u4le`, `s2`, `f8be`, `b3`... -> `ElemTy`, or `None` if not a primitive.
-fn parse_prim(s: &str, endian: Option<Endian>, bit_endian: Endian, what: &str) -> Result<Option<ElemTy>> {
+fn parse_prim(s: &str, endian: &TypeEndian, bit_endian: Endian, what: &str) -> Result<Option<ElemTy>> {
     if let Some(rest) = s.strip_prefix('b') {
         let (digits, suffix) = match rest.len().checked_sub(2) {
             Some(k) if rest.ends_with("le") || rest.ends_with("be") => (&rest[..k], Some(&rest[k..])),
@@ -415,6 +469,7 @@ fn parse_prim(s: &str, endian: Option<Endian>, bit_endian: Endian, what: &str) -
         "f8" => ("f64", 8, true),
         _ => return Ok(None),
     };
+    let mut dyn_methods = None;
     let method = if width == 1 {
         if suffix.is_some() {
             bail!("{what}: `{s}`: a one-byte type has no endianness");
@@ -424,14 +479,18 @@ fn parse_prim(s: &str, endian: Option<Endian>, bit_endian: Endian, what: &str) -
         let e = match suffix {
             Some(e) => e,
             None => match endian {
-                Some(Endian::Le) => "le",
-                Some(Endian::Be) => "be",
-                None => bail!("{what}: `{s}` has no endianness and `meta/endian` is missing"),
+                TypeEndian::Fixed(Endian::Le) => "le",
+                TypeEndian::Fixed(Endian::Be) => "be",
+                TypeEndian::Computed { .. } | TypeEndian::Inherited => {
+                    dyn_methods = Some((format!("read_{base}le"), format!("read_{base}be")));
+                    "le"
+                }
+                TypeEndian::None => bail!("{what}: `{s}` has no endianness and `meta/endian` is missing"),
             },
         };
         format!("read_{base}{e}")
     };
-    Ok(Some(ElemTy::Prim(Prim { rust, method, float })))
+    Ok(Some(ElemTy::Prim(Prim { rust, method, float, dyn_methods })))
 }
 
 impl<'s> Compiler<'s> {
@@ -509,8 +568,12 @@ impl<'s> Compiler<'s> {
 
         let meta = spec.meta.as_ref();
         let endian = match meta.and_then(|m| m.endian.as_ref()) {
-            Some(v) => Some(parse_endian(v)?),
-            None => parent.and_then(|p| self.types[p].endian),
+            Some(v) => parse_endian(v, &label)?,
+            None => match parent.map(|p| &self.types[p].endian) {
+                Some(TypeEndian::Fixed(e)) => TypeEndian::Fixed(*e),
+                Some(TypeEndian::Computed { .. } | TypeEndian::Inherited) => TypeEndian::Inherited,
+                Some(TypeEndian::None) | None => TypeEndian::None,
+            },
         };
         let encoding = meta
             .and_then(|m| m.encoding.clone())
@@ -698,9 +761,6 @@ impl<'s> Compiler<'s> {
                 if !seen.insert(name.clone()) {
                     bail!("{what}: name already used by a field");
                 }
-                if matches!(name.as_str(), "parse" | "read") {
-                    bail!("{what}: reserved name");
-                }
                 instances.push(self.resolve_instance(tid, name, attr, &what)?);
             }
             self.types[tid].fields = fields;
@@ -725,10 +785,10 @@ impl<'s> Compiler<'s> {
         let unsized_bytes = || BytesSpec { source: BytesSource::Eos, pad_right: None, terminate: None };
         let mut elem = match ty {
             "bool" => ElemTy::Bits(1, Endian::Be),
-            "str" => ElemTy::Str(unsized_bytes()),
+            "str" => ElemTy::Str(unsized_bytes(), Enc::Utf8),
             "bytes" => ElemTy::Bytes(unsized_bytes()),
             // The endianness of a parameter is irrelevant: it is never read.
-            s => match parse_prim(s, Some(Endian::Le), Endian::Be, &what)? {
+            s => match parse_prim(s, &TypeEndian::Fixed(Endian::Le), Endian::Be, &what)? {
                 Some(p) => p,
                 None => bail!("{what}: parameters of type `{s}` are not supported yet"),
             },
@@ -918,18 +978,18 @@ impl<'s> Compiler<'s> {
         }
         let str_elem = |strz: bool| -> Result<ElemTy> {
             let enc = attr.encoding.as_ref().or(self.types[tid].encoding.as_ref());
-            match enc {
+            let enc = match enc {
                 Some(e) => check_encoding(e, what)?,
                 None => bail!("{what}: string without `encoding` (nor `meta/encoding`)"),
-            }
-            Ok(ElemTy::Str(self.bytes_spec(attr, strz, what)?))
+            };
+            Ok(ElemTy::Str(self.bytes_spec(attr, strz, what)?, enc))
         };
         match ty {
             None => Ok(ElemTy::Bytes(self.bytes_spec(attr, false, what)?)),
             Some("str") => str_elem(false),
             Some("strz") => str_elem(true),
             Some(s) => {
-                if let Some(p) = parse_prim(s, self.types[tid].endian, self.types[tid].bit_endian, what)? {
+                if let Some(p) = parse_prim(s, &self.types[tid].endian, self.types[tid].bit_endian, what)? {
                     if attr.size.is_some() || attr.size_eos {
                         bail!("{what}: `size` makes no sense for `{s}`");
                     }
@@ -1116,7 +1176,7 @@ impl<'s> Compiler<'s> {
 
     fn elem_needs_lt(&self, e: &ElemTy) -> bool {
         match e {
-            ElemTy::Bytes(_) | ElemTy::Str(_) => true,
+            ElemTy::Bytes(_) | ElemTy::Str(..) => true,
             ElemTy::User { id, .. } => self.types[*id].needs_lt,
             ElemTy::Switch(id) => self.switches[*id].needs_lt,
             ElemTy::Prim(_) | ElemTy::Bits(..) | ElemTy::Enum { .. } => false,

@@ -30,6 +30,14 @@ pub fn field(id: &str) -> Ident {
     }
 }
 
+/// Method generated for an instance (`parse`/`read` are taken).
+pub fn method(id: &str) -> Ident {
+    match id {
+        "parse" | "read" => Ident::new(&format!("{id}_"), Span::call_site()),
+        _ => field(id),
+    }
+}
+
 /// Local variable used while parsing.
 pub fn local(id: &str) -> Ident {
     Ident::new(&format!("f_{id}"), Span::call_site())
