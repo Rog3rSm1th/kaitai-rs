@@ -531,7 +531,49 @@ impl Compiler<'_> {
         Ok((quote!((&#value)), ETy::User(*id)))
     }
 
+    /// Translates an expression. A `switch-on` value whose cases are all
+    /// numbers is usable as a number.
     pub(crate) fn expr(&self, e: &Expr, cx: &Cx) -> Result<Typed> {
+        let (t, ety) = self.expr_raw(e, cx)?;
+        Ok(match ety {
+            ETy::Opaque(sid) => self.numeric_switch(t.clone(), sid).unwrap_or((t, ETy::Opaque(sid))),
+            other => (t, other),
+        })
+    }
+
+    /// `match` turning a reference to a numeric switch-on enum into a number.
+    fn numeric_switch(&self, t: TokenStream, sid: usize) -> Option<Typed> {
+        let sw = &self.switches[sid];
+        let mut float = false;
+        for (_, e) in &sw.variants {
+            match e {
+                ElemTy::Prim(p) => float |= p.float,
+                ElemTy::Bits(..) | ElemTy::Enum { .. } => {}
+                _ => return None,
+            }
+        }
+        let name = ident(&sw.rust_name);
+        let arms = sw.variants.iter().map(|(v, e)| {
+            let v = ident(v);
+            let val = match e {
+                ElemTy::Enum { .. } => quote!(x.to_i64()),
+                _ => quote!(*x),
+            };
+            if float {
+                quote!(#name::#v(x) => (#val as f64),)
+            } else {
+                quote!(#name::#v(x) => (#val as i64),)
+            }
+        });
+        let fallback = match sw.fallback {
+            crate::SwitchFallback::Default(_) => quote!(),
+            _ => quote!(_ => return Err(::kaitai_rt::Error::CastFailed("number")),),
+        };
+        let ty = if float { ETy::Float } else { ETy::Int };
+        Some((quote!((match #t { #(#arms)* #fallback })), ty))
+    }
+
+    fn expr_raw(&self, e: &Expr, cx: &Cx) -> Result<Typed> {
         let what = cx.what;
         // `(c ? a : b).x` -> `c ? a.x : b.x`: keeps temporaries out of `if`
         // branches whose value is borrowed (their drop point differs between
@@ -628,9 +670,25 @@ impl Compiler<'_> {
             Expr::Binary { op, l, r } => self.binary(*op, l, r, cx)?,
             Expr::Ternary { cond, then, else_ } => {
                 let c = self.bool_expr(cond, cx)?;
+                // A branch borrowing a temporary (a computed string...) would
+                // outlive it: such ternaries produce an owned value instead.
+                let before = self.temp_bytes.replace(false);
                 let (t, tt) = self.expr(then, cx)?;
                 let (f, ft) = self.expr(else_, cx)?;
+                let temp = self.temp_bytes.get();
+                self.temp_bytes.set(before || temp);
                 match (&tt, &ft) {
+                    (ETy::Str, ETy::Str) if temp => (
+                        quote!((&*(if #c {
+                            ::std::string::String::from(#t)
+                        } else {
+                            ::std::string::String::from(#f)
+                        }))),
+                        tt,
+                    ),
+                    (ETy::Bytes, ETy::Bytes) if temp => {
+                        (quote!((&(if #c { (#t).to_vec() } else { (#f).to_vec() })[..])), tt)
+                    }
                     (ETy::Int, ETy::Int)
                     | (ETy::Float, ETy::Float)
                     | (ETy::Bool, ETy::Bool)
@@ -980,6 +1038,14 @@ impl Compiler<'_> {
             (ETy::Bytes, "last") => (quote!((*::kaitai_rt::last(#b)? as i64)), ETy::Int),
             (ETy::Str, "length") => (quote!((#b.chars().count() as i64)), ETy::Int),
             (ETy::Str, "to_i") => (quote!(::kaitai_rt::str_to_i(#b, 10)?), ETy::Int),
+            (ETy::Str, "reverse") => {
+                self.temp_bytes.set(true);
+                (quote!((&*(#b).chars().rev().collect::<::std::string::String>())), ETy::Str)
+            }
+            (ETy::Int | ETy::Float, "to_s") => {
+                self.temp_bytes.set(true);
+                (quote!((&*::std::string::ToString::to_string(&#b))), ETy::Str)
+            }
             // Integers (enum values included) are already `i64`.
             (ETy::Int, "to_i") => (b, ETy::Int),
             (ETy::Bool | ETy::Float, "to_i") => (quote!(((#b) as i64)), ETy::Int),
@@ -1017,7 +1083,10 @@ impl Compiler<'_> {
                     (quote!((#l #o #r)), ETy::Float)
                 }
                 (ETy::Str, ETy::Str) if op == BinOp::Add => {
-                    bail!("{what}: string concatenation is not supported yet")
+                    // The concatenation is a temporary `String`, borrowed for
+                    // the rest of the expression.
+                    self.temp_bytes.set(true);
+                    (quote!((&*::std::format!("{}{}", #lt, #rt))), ETy::Str)
                 }
                 _ => return mismatch(),
             },
