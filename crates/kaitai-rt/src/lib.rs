@@ -522,6 +522,16 @@ pub fn substring(s: &str, from: i64, to: i64) -> Result<&str> {
     Ok(&s[a..b])
 }
 
+/// Computes a lazily parsed instance once while parsing, like Kaitai's
+/// instance cache; the value is then stored in the struct.
+#[inline]
+pub fn cache<T>(slot: &mut Option<T>, f: impl FnOnce() -> Result<T>) -> Result<&T> {
+    if slot.is_none() {
+        *slot = Some(f()?);
+    }
+    Ok(slot.as_ref().expect("just filled"))
+}
+
 /// `a.min` in an expression.
 pub fn min_of(it: impl Iterator<Item = i64>) -> Result<i64> {
     it.min().ok_or(Error::IndexOutOfBounds { index: 0, len: 0 })

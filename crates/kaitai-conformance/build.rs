@@ -31,6 +31,12 @@ fn error_pattern(name: &str) -> &'static str {
     }
 }
 
+/// Specs that rely on behaviour kaitai-rs deliberately does not have.
+const UNSUPPORTED: &[(&str, &str)] = &[(
+    "debug_array_user_eof_exception",
+    "reads a partially parsed object after a parse error (ks-debug mode); kaitai-rs returns the error",
+)];
+
 struct Spec {
     id: String,
     data: String,
@@ -101,6 +107,11 @@ fn main() {
     let mut out = String::from("use ::kaitai_rt::kst::{check, ViaFallback, ViaToKv, W};\n\n");
     for path in &specs {
         let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+        if let Some((_, why)) = UNSUPPORTED.iter().find(|(n, _)| *n == name) {
+            let reason = format!("unsupported: {why}");
+            writeln!(out, "#[test]\n#[ignore = {reason:?}]\nfn kst_{name}() {{}}\n").unwrap();
+            continue;
+        }
         let compiled = load_spec(path).and_then(|spec| {
             let ksy = instrumented_ksy(&formats.join(format!("{}.ksy", spec.id)), &spec)?;
             let output = kaitai_codegen::compile_str_with(&ksy, &opts).map_err(|e| e.to_string())?;

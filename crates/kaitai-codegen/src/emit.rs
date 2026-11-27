@@ -40,12 +40,15 @@ pub(crate) struct Cx<'f> {
     pub lazy_forward: bool,
     /// The instance method being generated (records its context arguments).
     pub cur_inst: Option<&'f str>,
+    /// Inside a lazily read instance: `io` is the instance's stream, and
+    /// `_io` in expressions means the type's own stream (`_tio`).
+    pub type_io: bool,
 }
 
 impl<'f> Cx<'f> {
     /// Context of an instance method of type `tid`.
     pub fn for_self(tid: usize, all: &'f [Field], what: &'f str, depth: u8) -> Self {
-        Cx { tid, prior: all, all, underscore: None, in_repeat: false, what, self_mode: true, depth, parent_override: None, building: None, lazy_forward: false, cur_inst: None }
+        Cx { tid, prior: all, all, underscore: None, in_repeat: false, what, self_mode: true, depth, parent_override: None, building: None, lazy_forward: false, cur_inst: None, type_io: false }
     }
 }
 
@@ -311,6 +314,7 @@ impl Compiler<'_> {
                 building: None,
                 lazy_forward: false,
                 cur_inst: None,
+                type_io: false,
             };
             let fid = names::field(&f.ks_id);
             let local = names::local(&f.ks_id);
@@ -331,6 +335,20 @@ impl Compiler<'_> {
             inits.push(quote!(#fid: #local));
         }
 
+        // Instances computed while parsing (see `cache`).
+        let mut cache_slots = Vec::new();
+        for inst in &ti.instances {
+            let InstKind::Parse { field, .. } = &inst.kind else { continue };
+            if !self.cached.borrow().contains(&(tid, inst.ks_id.clone())) {
+                continue;
+            }
+            let ty = self.field_rust_ty(field);
+            let slot = ident(&format!("c_{}", inst.ks_id));
+            let fid = ident(&format!("_c_{}", inst.ks_id));
+            cache_slots.push(quote!(let mut #slot: ::core::option::Option<#ty> = ::core::option::Option::None;));
+            decls.push(quote!(#fid: ::core::option::Option<#ty>,));
+            inits.push(quote!(#fid: #slot));
+        }
         if ti.has_io() {
             decls.push(quote!(_io: ::kaitai_rt::Reader<'a>, _root_io: ::kaitai_rt::Reader<'a>,));
             inits.push(quote!(_io: io.clone()));
@@ -364,6 +382,7 @@ impl Compiler<'_> {
                 building: None,
                 lazy_forward: false,
                 cur_inst: None,
+                type_io: false,
                 };
                 let (on, on_ty) = self.expr(on, &cx)?;
                 let mut arms = Vec::new();
@@ -440,6 +459,7 @@ impl Compiler<'_> {
                 #[doc(hidden)]
                 pub fn _read(io: &mut #io_ty, _root_io: &#io_ty #(, #params)*) -> ::kaitai_rt::Result<Self> {
                     #prelude
+                    #(#cache_slots)*
                     #(#reads)*
                     Ok(Self { #(#inits),* })
                 }
@@ -530,6 +550,15 @@ impl Compiler<'_> {
             InstKind::Parse { field, pos, io } => {
                 let ret = self.field_rust_ty(field);
                 let body = self.emit_positioned(field, pos.as_ref(), io.as_ref(), &cx)?;
+                let body = if self.cached.borrow().contains(&(tid, inst.ks_id.clone())) {
+                    let fid = ident(&format!("_c_{}", inst.ks_id));
+                    quote!(match &self.#fid {
+                        ::core::option::Option::Some(v) => ::core::clone::Clone::clone(v),
+                        ::core::option::Option::None => #body,
+                    })
+                } else {
+                    body
+                };
                 let (sl, self_ref, mp) = self.method_sig(tid, &inst.ks_id);
                 let ret = name_lifetimes(ret, &sl);
                 quote! {
@@ -613,10 +642,11 @@ impl Compiler<'_> {
             }
             None => quote!(),
         };
-        let value = self.emit_field_value(field, cx)?;
+        let value = self.emit_field_value(field, &Cx { type_io: true, ..*cx })?;
         Ok(quote!({
             let mut _pio = (#src).clone();
             #seek
+            let _tio: &::kaitai_rt::Reader<'_> = &*io;
             let io = &mut _pio;
             #value
         }))

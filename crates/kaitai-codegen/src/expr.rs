@@ -326,10 +326,16 @@ impl Compiler<'_> {
                 }
             }
             (InstKind::Parse { field, pos, io }, None) => {
+                // Evaluated while parsing: computed once (its value may depend
+                // on `_io.pos` at that moment) and stored in the struct.
                 let icx = Cx { underscore: None, in_repeat: false, depth: cx.depth + 1, ..*cx };
                 let block = self.emit_positioned(field, pos.as_ref(), io.as_ref(), &icx)?;
-                self.mark_temp(field);
-                self.place_value(quote!((#block)), field)
+                self.cached.borrow_mut().insert((cx.tid, inst.ks_id.clone()));
+                let slot = ident(&format!("c_{}", inst.ks_id));
+                self.place_value(
+                    quote!((*::kaitai_rt::cache(&mut #slot, || -> ::kaitai_rt::Result<_> { Ok(#block) })?)),
+                    field,
+                )
             }
             // An own instance yielding a struct: inline its (pure) expression,
             // which keeps track of where the struct comes from.
@@ -1183,6 +1189,7 @@ impl Compiler<'_> {
     fn name(&self, n: &str, cx: &Cx) -> Result<Typed> {
         let what = cx.what;
         Ok(match n {
+            "_io" if cx.type_io => (quote!(_tio), ETy::Io),
             "_io" => (quote!(io), ETy::Io),
             // `_it` is always a reference to the current element.
             "_" => match cx.underscore {

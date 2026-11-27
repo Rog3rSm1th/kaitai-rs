@@ -465,6 +465,9 @@ struct Compiler<'s> {
     /// Set during emission when a signature changed in a way that needs
     /// another pass.
     retry: Cell<bool>,
+    /// `pos:` instances evaluated while parsing their type: computed once and
+    /// stored (Kaitai's instance cache), as (type, instance).
+    cached: RefCell<BTreeSet<(usize, String)>>,
     /// Context arguments each instance method actually uses:
     /// (type, instance) -> keys of `lazy_args`.
     inst_uses: RefCell<HashMap<(usize, String), BTreeSet<String>>>,
@@ -658,6 +661,7 @@ impl<'s> Compiler<'s> {
             lazy_args: RefCell::new(Vec::new()),
             retry: Cell::new(false),
             inst_uses: RefCell::new(HashMap::new()),
+            cached: RefCell::new(BTreeSet::new()),
             owners: RefCell::new(HashMap::new()),
             parents: Vec::new(),
             infinite: HashSet::new(),
@@ -1547,6 +1551,7 @@ impl<'s> Compiler<'s> {
                 c.ctx_params.borrow().iter().map(Vec::len).sum::<usize>()
                     + c.lazy_args.borrow().iter().map(Vec::len).sum::<usize>()
                     + c.inst_uses.borrow().values().map(BTreeSet::len).sum::<usize>()
+                    + c.cached.borrow().len()
             };
             let before = count(&self);
             let tokens = self.emit()?;

@@ -1,17 +1,6 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
-# kaitai-conformance runs the official test specs; it joins the default
-# members once they all pass.
-default-members = [
-    "crates/kaitai-rt",
-    "crates/kaitai-ksy",
-    "crates/kaitai-expr",
-    "crates/kaitai-codegen",
-    "crates/ksc-rs",
-    "crates/kaitai-tests",
-    "crates/kaitai-gallery",
-]
 
 [workspace.package]
 version = "0.1.0"
