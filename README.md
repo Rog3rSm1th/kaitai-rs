@@ -80,6 +80,16 @@ Supported:
     if it is expensive)
 - `meta/imports`: imported types are compiled into the same output, prefixed
   with the imported file's id (`Vec2`, `Vec2Unit`...)
+- `params` (integers, floats, `bool`, `str`, `bytes`, enums) and
+  `type: name(args)`; they become arguments of `read`/`parse` and struct fields
+- `_parent.x` / `_root.x` as **implicit parameters**: the caller evaluates the
+  value in its own context and passes it down, so there are no back-pointers.
+  Limits: scalar values only, `_parent` must be unambiguous (one parent type),
+  and the value must already be parsed when the child is. When a type is
+  parsed on its own, these values are extra `parse` arguments (sorted by name,
+  after the explicit parameters)
+- `io:` on instances (`_root._io`, `_io`, `field._io`), instances without `pos`
+- recursive types (fields closing a containment cycle are boxed)
 - expressions: arithmetic, bitwise, comparisons, `and`/`or`/`not`, ternary,
   `a.b`, `a[i]`, `.size`, `.length`, `.first`, `.last`, `.to_i`, `.to_s`,
   `enum::value`, `_io.pos`/`.size`/`.eof`, literal byte arrays
@@ -89,30 +99,22 @@ wrong parser), except `valid`, which is ignored with a warning.
 
 ### Official gallery coverage
 
-62 of the 192 formats of
+98 of the 192 formats of
 [kaitai_struct_formats](https://github.com/kaitai-io/kaitai_struct_formats)
-compile, and the generated code for all of them type-checks with no errors or
-warnings. `gif`, `tcp_segment` and `udp_datagram` are tested on real data.
-
-Main blockers for the remaining formats:
-
-| Feature | Formats blocked |
-|---|---|
-| `params` | 36 |
-| `io:` on instances | 27 |
-| little-endian bits (`bit-endian: le`, `b12le`) | 13 |
-| `_root` / `_parent` | 13 |
-| computed endianness | 4 |
-| `process`, UTF-16 / cp437 encodings, `sizeof`, misc. | ~15 |
+compile. The generated code for all of them type-checks; the only rustc
+diagnostic is a legitimate infinite-recursion warning caused by a bug in
+`lvm2.ksy` itself. `gif`, `tcp_segment` and `udp_datagram` are tested on real
+data.
 
 ## Roadmap
 
 In priority order (by number of gallery formats unblocked):
 
-1. `params`
-2. `_root` / `_parent` (context passed as parameters)
-3. `io:` on instances
-4. little-endian bit fields
-5. `valid`, `process` (xor, rol, zlib), other encodings, computed endianness
-6. Conformance suite based on [`kaitai_struct_tests`](https://github.com/kaitai-io/kaitai_struct_tests)
+1. little-endian bit fields (`bit-endian: le`, `b12le`)
+2. other encodings (UTF-16, cp437...)
+3. `sizeof` / `._sizeof`
+4. computed endianness (`endian: {switch-on: ...}`)
+5. non-scalar `_parent` / `_root` values (struct references, arrays)
+6. `valid`, `process` (xor, rol, zlib)
+7. Conformance suite based on [`kaitai_struct_tests`](https://github.com/kaitai-io/kaitai_struct_tests)
 7. Benchmarks against the official Rust runtime

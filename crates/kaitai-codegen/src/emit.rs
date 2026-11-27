@@ -10,7 +10,7 @@ use crate::{
 };
 use kaitai_expr::{Expr, UnOp};
 
-use crate::expr::ETy;
+use crate::expr::{chain_expr, ETy};
 
 /// Context used to generate an expression.
 #[derive(Clone, Copy)]
@@ -236,6 +236,17 @@ impl Compiler<'_> {
         let mut methods = Vec::new();
         for inst in &ti.instances {
             methods.push(self.emit_instance_method(tid, inst)?);
+        }
+        // Implicit `_parent`/`_root` parameters, discovered while emitting the
+        // expressions above.
+        for p in &self.ctx_params_of(tid) {
+            let fid = names::field(&p.field.ks_id);
+            let local = names::local(&p.field.ks_id);
+            let ty = self.field_rust_ty(&p.field);
+            params.push(quote!(#local: #ty));
+            param_names.push(local.clone());
+            decls.push(quote!(#[doc(hidden)] pub #fid: #ty,));
+            inits.push(quote!(#fid: #local));
         }
 
         let (parse_sig, io_ty) = if ti.needs_lt {
@@ -516,18 +527,31 @@ impl Compiler<'_> {
     /// parameter types.
     fn emit_args(&self, id: usize, args: &[Expr], cx: &Cx) -> Result<Vec<TokenStream>> {
         let what = cx.what;
-        let params: Vec<&Field> = self.types[id].fields.iter().filter(|f| f.param).collect();
-        if params.len() != args.len() {
+        let explicit: Vec<&Field> = self.types[id].fields.iter().filter(|f| f.param).collect();
+        if explicit.len() != args.len() {
             bail!(
                 "{what}: `{}` expects {} argument(s), {} given",
                 self.label(id),
-                params.len(),
+                explicit.len(),
                 args.len()
             );
         }
+        // Implicit `_parent.x` / `_root.x` arguments, evaluated here in the
+        // caller's context.
+        let ctx = self.ctx_params_of(id);
+        let mut pairs: Vec<(&Field, Expr)> = explicit.into_iter().zip(args.iter().cloned()).collect();
+        for p in &ctx {
+            let arg = if p.root && self.root_of(id) != cx.tid {
+                // Not called from the root: forward the caller's own `_root.x`.
+                chain_expr("_root", &p.rest)
+            } else {
+                p.rest.clone()
+            };
+            pairs.push((&p.field, arg));
+        }
         let mut out = Vec::new();
-        for (p, a) in params.iter().zip(args) {
-            let (t, ty) = self.expr(a, cx)?;
+        for (p, a) in pairs {
+            let (t, ty) = self.expr(&a, cx)?;
             let mismatch = || -> Result<TokenStream> {
                 bail!("{what}: argument `{}` expects a different type, found {}", p.ks_id, ty.name())
             };

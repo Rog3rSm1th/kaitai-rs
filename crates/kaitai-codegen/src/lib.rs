@@ -253,6 +253,19 @@ struct Instance {
     kind: InstKind,
 }
 
+/// An implicit parameter standing for `_parent.a.b` or `_root.a.b`: the
+/// caller evaluates the value in its own context and passes it to `_read`.
+#[derive(Debug, Clone)]
+struct CtxParam {
+    /// The chain as written, e.g. `_parent.a.b` (identity of the parameter).
+    key: String,
+    /// True for `_root.…`, false for `_parent.…`.
+    root: bool,
+    /// The chain without its first segment (`a.b`).
+    rest: Expr,
+    field: Field,
+}
+
 #[derive(Debug, Clone)]
 struct Field {
     ks_id: String,
@@ -308,6 +321,10 @@ struct Compiler<'s> {
     switches: Vec<SwitchInfo>,
     /// Types whose `_io` is read by an expression (filled during emission).
     io_needed: RefCell<HashSet<usize>>,
+    /// Implicit `_parent`/`_root` parameters of each type (filled during emission).
+    ctx_params: RefCell<Vec<Vec<CtxParam>>>,
+    /// Types that store each type inline (for `_parent`).
+    parents: Vec<Vec<usize>>,
     used_names: HashSet<String>,
     warnings: Vec<String>,
 }
@@ -434,6 +451,8 @@ impl<'s> Compiler<'s> {
             enums: Vec::new(),
             switches: Vec::new(),
             io_needed: RefCell::new(HashSet::new()),
+            ctx_params: RefCell::new(Vec::new()),
+            parents: Vec::new(),
             used_names: HashSet::new(),
             warnings: Vec::new(),
         };
@@ -1047,6 +1066,48 @@ impl<'s> Compiler<'s> {
         }
     }
 
+    /// Implicit parameters of `tid`, in their public order (sorted by name,
+    /// after the explicit parameters).
+    fn ctx_params_of(&self, tid: usize) -> Vec<CtxParam> {
+        let mut ps = self.ctx_params.borrow()[tid].clone();
+        ps.sort_by(|a, b| a.field.ks_id.cmp(&b.field.ks_id));
+        ps
+    }
+
+    /// Root type of the file defining `tid` (what `_root` refers to).
+    fn root_of(&self, tid: usize) -> usize {
+        self.roots[&self.types[tid].ns]
+    }
+
+    fn compute_parents(&mut self) {
+        let mut parents = vec![Vec::new(); self.types.len()];
+        let mut add = |child: usize, parent: usize| {
+            if !parents[child].contains(&parent) {
+                parents[child].push(parent);
+            }
+        };
+        for (t, ti) in self.types.iter().enumerate() {
+            let inst_fields = ti.instances.iter().filter_map(|i| match &i.kind {
+                InstKind::Parse { field, .. } => Some(&**field),
+                InstKind::Value { .. } => None,
+            });
+            for f in ti.fields.iter().chain(inst_fields) {
+                match &f.elem {
+                    ElemTy::User { id, .. } => add(*id, t),
+                    ElemTy::Switch(s) => {
+                        for (_, e) in &self.switches[*s].variants {
+                            if let ElemTy::User { id, .. } = e {
+                                add(*id, t);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.parents = parents;
+    }
+
     fn elem_needs_lt(&self, e: &ElemTy) -> bool {
         match e {
             ElemTy::Bytes(_) | ElemTy::Str(_) => true,
@@ -1062,7 +1123,10 @@ impl<'s> Compiler<'s> {
             let mut changed = false;
             for t in 0..self.types.len() {
                 let ti = &self.types[t];
-                if !ti.needs_lt && (ti.has_io() || ti.fields.iter().any(|f| self.elem_needs_lt(&f.elem))) {
+                let ctx_needs_lt = self.ctx_params.borrow()[t].iter().any(|p| self.elem_needs_lt(&p.field.elem));
+                if !ti.needs_lt
+                    && (ti.has_io() || ctx_needs_lt || ti.fields.iter().any(|f| self.elem_needs_lt(&f.elem)))
+                {
                     self.types[t].needs_lt = true;
                     changed = true;
                 }
@@ -1086,13 +1150,18 @@ impl<'s> Compiler<'s> {
     fn run(mut self) -> Result<Output> {
         self.resolve_fields()?;
         self.box_recursion();
-        // Emitting discovers which types must keep their `_io`; storing it
-        // can add a lifetime, so emit again until nothing changes.
+        self.compute_parents();
+        *self.ctx_params.borrow_mut() = vec![Vec::new(); self.types.len()];
+        // Emitting discovers which types must keep their `_io` and which
+        // implicit `_parent`/`_root` parameters they need. Both change
+        // signatures and lifetimes, so emit again until nothing changes.
         let tokens = loop {
             self.compute_lifetimes();
+            let ctx_before: usize = self.ctx_params.borrow().iter().map(Vec::len).sum();
             let tokens = self.emit()?;
+            let ctx_after: usize = self.ctx_params.borrow().iter().map(Vec::len).sum();
             let needed = std::mem::take(&mut *self.io_needed.borrow_mut());
-            let mut changed = false;
+            let mut changed = ctx_after != ctx_before;
             for t in needed {
                 if !self.types[t].stores_io {
                     self.types[t].stores_io = true;

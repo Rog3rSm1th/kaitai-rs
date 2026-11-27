@@ -9,7 +9,43 @@ use quote::quote;
 
 use crate::emit::{int_lit, Cx};
 use crate::names::{self, ident};
-use crate::{bail, check_encoding, variant_name, Compiler, ElemTy, Field, InstKind, Instance, Repeat, Result};
+use crate::{
+    bail, check_encoding, variant_name, BytesSource, BytesSpec, Compiler, CtxParam, ElemTy, Field, InstKind, Instance,
+    Prim, Repeat, Result,
+};
+
+/// `a.b.c` where `a` is `_parent` or `_root` → `["_parent", "b", "c"]`.
+/// `_root._io…` / `_parent._io…` are not chains (handled as streams).
+fn ctx_chain(base: &Expr, name: &str) -> Option<Vec<String>> {
+    let mut chain = match base {
+        Expr::Name(n) if n == "_parent" || n == "_root" => vec![n.clone()],
+        Expr::Attr { e, name } => ctx_chain(e, name)?,
+        _ => return None,
+    };
+    chain.push(name.to_string());
+    if chain[1] == "_io" {
+        return None;
+    }
+    Some(chain)
+}
+
+/// `["a", "b"]` → `a.b`.
+fn chain_from(names: &[String]) -> Expr {
+    let mut e = Expr::Name(names[0].clone());
+    for n in &names[1..] {
+        e = Expr::Attr { e: Box::new(e), name: n.clone() };
+    }
+    e
+}
+
+/// `base` + `a.b` → `base.a.b`.
+pub(crate) fn chain_expr(base: &str, rest: &Expr) -> Expr {
+    match rest {
+        Expr::Name(n) => Expr::Attr { e: Box::new(Expr::Name(base.to_string())), name: n.clone() },
+        Expr::Attr { e, name } => Expr::Attr { e: Box::new(chain_expr(base, e)), name: name.clone() },
+        other => unreachable!("context chains only contain names: {other:?}"),
+    }
+}
 
 /// Expansion limit for instances that reference each other.
 const MAX_DEPTH: u8 = 32;
@@ -170,6 +206,78 @@ impl Compiler<'_> {
         }
     }
 
+    /// `_parent.a.b` / `_root.a.b`: an implicit parameter of the current type
+    /// (or, for `_root` inside the root type, a plain field access).
+    fn ctx_value(&self, chain: &[String], cx: &Cx) -> Result<Typed> {
+        let what = cx.what;
+        let (base, rest) = chain.split_first().expect("non-empty chain");
+        let rest_expr = chain_from(rest);
+        let root = base == "_root";
+        let target = if root {
+            self.root_of(cx.tid)
+        } else {
+            match self.parents[cx.tid].as_slice() {
+                [p] => *p,
+                [] => bail!("{what}: `{}` has no parent type", self.label(cx.tid)),
+                many => {
+                    let names: Vec<String> = many.iter().map(|&p| self.label(p)).collect();
+                    bail!("{what}: `_parent` is ambiguous, `{}` is used by {}", self.label(cx.tid), names.join(", "))
+                }
+            }
+        };
+        if root && target == cx.tid {
+            return self.expr(&rest_expr, cx);
+        }
+        if cx.depth >= MAX_DEPTH {
+            bail!("{what}: recursive `{base}` references");
+        }
+        let key = chain.join(".");
+        let existing = self.ctx_params.borrow()[cx.tid].iter().find(|p| p.key == key).map(|p| p.field.clone());
+        let field = match existing {
+            Some(f) => f,
+            None => {
+                let label = format!("{what} (via `{}`)", chain.join("."));
+                let tcx = Cx::for_self(target, &self.types[target].fields, &label, cx.depth + 1);
+                let (_, ety) = self.expr(&rest_expr, &tcx)?;
+                let unsized_bytes = || BytesSpec { source: BytesSource::Eos, pad_right: None, terminate: None };
+                let elem = match ety {
+                    ETy::Int => ElemTy::Prim(Prim { rust: "i64", method: String::new(), float: false }),
+                    ETy::Float => ElemTy::Prim(Prim { rust: "f64", method: String::new(), float: true }),
+                    ETy::Bool => ElemTy::Bits(1),
+                    ETy::Str => ElemTy::Str(unsized_bytes()),
+                    ETy::Bytes => ElemTy::Bytes(unsized_bytes()),
+                    other => bail!(
+                        "{what}: `{}` is a {}; only scalar values can be read through `{base}` for now",
+                        chain.join("."),
+                        other.name()
+                    ),
+                };
+                // `_parent.a._io.size` -> `ctx_parent_a_io_size`, made unique.
+                let base_name: Vec<&str> = chain.iter().map(|s| s.trim_start_matches('_')).collect();
+                let base_name = format!("ctx_{}", base_name.join("_"));
+                let mut ks_id = base_name.clone();
+                let mut n = 2;
+                while self.types[cx.tid].fields.iter().any(|f| f.ks_id == ks_id)
+                    || self.ctx_params.borrow()[cx.tid].iter().any(|p| p.field.ks_id == ks_id)
+                {
+                    ks_id = format!("{base_name}_{n}");
+                    n += 1;
+                }
+                let field = Field { ks_id, param: true, doc: None, elem, repeat: Repeat::None, cond: None };
+                self.ctx_params.borrow_mut()[cx.tid].push(CtxParam { key: key.clone(), root, rest: rest_expr, field: field.clone() });
+                field
+            }
+        };
+        let place = if cx.self_mode {
+            let fid = names::field(&field.ks_id);
+            quote!(self.#fid)
+        } else {
+            let l = names::local(&field.ks_id);
+            quote!(#l)
+        };
+        self.place_value(place, &field)
+    }
+
     pub(crate) fn int_expr(&self, e: &Expr, cx: &Cx) -> Result<TokenStream> {
         match self.expr(e, cx)? {
             (t, ETy::Int) => Ok(t),
@@ -284,7 +392,10 @@ impl Compiler<'_> {
                     _ => bail!("{what}: ternary branches have different types ({} / {})", tt.name(), ft.name()),
                 }
             }
-            Expr::Attr { e, name } => self.attr(e, name, cx)?,
+            Expr::Attr { e, name } => match ctx_chain(e, name) {
+                Some(chain) => self.ctx_value(&chain, cx)?,
+                None => self.attr(e, name, cx)?,
+            },
             Expr::Call { e, name, args } => {
                 let (b, bty) = self.expr(e, cx)?;
                 match (&bty, name.as_str(), args.as_slice()) {
