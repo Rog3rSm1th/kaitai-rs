@@ -1,6 +1,16 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
+# kaitai-gallery compiles the whole official gallery; it joins the default
+# members once every format is supported.
+default-members = [
+    "crates/kaitai-rt",
+    "crates/kaitai-ksy",
+    "crates/kaitai-expr",
+    "crates/kaitai-codegen",
+    "crates/ksc-rs",
+    "crates/kaitai-tests",
+]
 
 [workspace.package]
 version = "0.1.0"

@@ -1,0 +1,12 @@
+[package]
+name = "kaitai-gallery"
+description = "Compiles every format of the official Kaitai Struct gallery (git submodule)"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+kaitai-rt.workspace = true
+
+[build-dependencies]
+kaitai-codegen.workspace = true
