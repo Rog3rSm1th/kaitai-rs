@@ -373,6 +373,10 @@ impl Parser {
                 return Ok(items);
             }
             self.expect(",")?;
+            // Trailing comma.
+            if self.eat(close) {
+                return Ok(items);
+            }
         }
     }
 

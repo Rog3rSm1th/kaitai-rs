@@ -5,7 +5,7 @@ use quote::quote;
 
 use crate::names::{self, ident};
 use crate::{
-    bail, BytesSource, BytesSpec, Compiler, ElemTy, Enc, Endian, EnumInfo, Field, Process, TypeEndian, Valid, InstKind, Repeat, Result, SwitchFallback,
+    bail, BytesSource, BytesSpec, Compiler, CtxKind, ElemTy, Enc, Endian, EnumInfo, Field, Process, TypeEndian, Valid, InstKind, Repeat, Result, SwitchFallback,
     UserSize,
 };
 use kaitai_expr::{Expr, UnOp};
@@ -36,12 +36,14 @@ pub(crate) struct Cx<'f> {
     /// The repeated field being read: inside its loop, its own name means the
     /// elements read so far (`_v`).
     pub building: Option<&'f Field>,
+    /// Evaluating, for a callee, a value it only needs in its instances.
+    pub lazy_forward: bool,
 }
 
 impl<'f> Cx<'f> {
     /// Context of an instance method of type `tid`.
     pub fn for_self(tid: usize, all: &'f [Field], what: &'f str, depth: u8) -> Self {
-        Cx { tid, prior: all, all, underscore: None, in_repeat: false, what, self_mode: true, depth, parent_override: None, building: None }
+        Cx { tid, prior: all, all, underscore: None, in_repeat: false, what, self_mode: true, depth, parent_override: None, building: None, lazy_forward: false }
     }
 }
 
@@ -53,6 +55,27 @@ pub(crate) fn int_lit(v: i64) -> TokenStream {
         let l: Literal = format!("{}i64", (v as i128).unsigned_abs()).parse().expect("valid literal");
         quote!(- #l)
     }
+}
+
+/// With a named method lifetime (`<'s>`), spell it in the return type too
+/// instead of eliding it.
+fn name_lifetimes(ret: TokenStream, generics: &TokenStream) -> TokenStream {
+    if generics.is_empty() {
+        return ret;
+    }
+    let s = ret.to_string().replace("'_", "'s");
+    let mut out = String::new();
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        if c == '&' && chars.peek().is_some_and(|n| *n != '\'') {
+            let rest: String = chars.clone().collect();
+            if !rest.trim_start().starts_with('\'') {
+                out.push_str("'s ");
+            }
+        }
+    }
+    out.parse().expect("valid type")
 }
 
 pub(crate) fn doc_attr(s: Option<&str>) -> TokenStream {
@@ -233,6 +256,7 @@ impl Compiler<'_> {
                 depth: 0,
                 parent_override: None,
                 building: None,
+                lazy_forward: false,
             };
             let fid = names::field(&f.ks_id);
             let local = names::local(&f.ks_id);
@@ -279,6 +303,7 @@ impl Compiler<'_> {
                     depth: 0,
                 parent_override: None,
                 building: None,
+                lazy_forward: false,
                 };
                 let (on, on_ty) = self.expr(on, &cx)?;
                 let mut arms = Vec::new();
@@ -305,6 +330,13 @@ impl Compiler<'_> {
         for p in &self.ctx_params_of(tid) {
             let fid = names::field(&p.field.ks_id);
             let local = names::local(&p.field.ks_id);
+            if p.kind == CtxKind::Ref {
+                // Borrowed while parsing only: not stored.
+                let ty = self.ref_ty(&p.field, tid);
+                params.push(quote!(#local: #ty));
+                param_names.push(local.clone());
+                continue;
+            }
             let ty = self.field_rust_ty(&p.field);
             params.push(quote!(#local: #ty));
             param_names.push(local.clone());
@@ -357,6 +389,46 @@ impl Compiler<'_> {
         })
     }
 
+    /// `&T` for a context value passed by reference; `'a` becomes `'_` when
+    /// `tid` itself has no lifetime parameter.
+    pub(crate) fn ref_ty(&self, f: &Field, tid: usize) -> TokenStream {
+        let ty = if f.is_scalar() { self.field_rust_ty(f) } else {
+            let mut t = self.elem_rust_ty(&f.elem);
+            if !matches!(f.repeat, Repeat::None) {
+                t = quote!(::std::vec::Vec<#t>);
+            }
+            t
+        };
+        let ty = quote!(&#ty);
+        if self.types[tid].needs_lt {
+            ty
+        } else {
+            ty.to_string().replace("'a", "'_").parse().expect("valid type")
+        }
+    }
+
+    /// `, name: &T` for each context argument of the instance methods of `tid`.
+    /// Signature parts of an instance method of `tid`: generics, receiver
+    /// and context arguments. With context arguments, `self` and the
+    /// arguments share one lifetime `'s`, so the result may borrow either.
+    fn method_sig(&self, tid: usize) -> (TokenStream, TokenStream, Vec<TokenStream>) {
+        let args = self.lazy_args_of(tid);
+        if args.is_empty() {
+            return (quote!(), quote!(&self), Vec::new());
+        }
+        let params = args
+            .iter()
+            .map(|p| {
+                let name = names::local(&p.field.ks_id);
+                let ty = self.ref_ty(&p.field, tid);
+                // `&T` -> `&'s T`.
+                let ty: TokenStream = ty.to_string().replacen('&', "&'s ", 1).parse().expect("valid type");
+                quote!(#name: #ty)
+            })
+            .collect();
+        (quote!(<'s>), quote!(&'s self), params)
+    }
+
     fn emit_instance_method(&self, tid: usize, inst: &crate::Instance) -> Result<TokenStream> {
         let name = names::method(&inst.ks_id);
         let doc = crate::emit::doc_attr(inst.doc.as_deref());
@@ -383,9 +455,11 @@ impl Compiler<'_> {
                     }
                     None => (ret, val),
                 };
+                let (sl, self_ref, mp) = self.method_sig(tid);
+                let ret = name_lifetimes(ret, &sl);
                 quote! {
                     #doc
-                    pub fn #name(&self) -> ::kaitai_rt::Result<#ret> {
+                    pub fn #name #sl (#self_ref #(, #mp)*) -> ::kaitai_rt::Result<#ret> {
                         let io = &self._io;
                         let _root_io = &self._root_io;
                         #is_le
@@ -396,9 +470,11 @@ impl Compiler<'_> {
             InstKind::Parse { field, pos, io } => {
                 let ret = self.field_rust_ty(field);
                 let body = self.emit_positioned(field, pos.as_ref(), io.as_ref(), &cx)?;
+                let (sl, self_ref, mp) = self.method_sig(tid);
+                let ret = name_lifetimes(ret, &sl);
                 quote! {
                     #doc
-                    pub fn #name(&self) -> ::kaitai_rt::Result<#ret> {
+                    pub fn #name #sl (#self_ref #(, #mp)*) -> ::kaitai_rt::Result<#ret> {
                         let io = &self._io;
                         let _root_io = &self._root_io;
                         #is_le
@@ -438,9 +514,11 @@ impl Compiler<'_> {
         };
         let is_le = if self.types[tid].endian.is_dynamic() { quote!(let _is_le = self._is_le;) } else { quote!() };
         let doc = format!(" Parses `{}` from its processed bytes.", f.ks_id);
+        let (sl, self_ref, mp) = self.method_sig(tid);
+                let ret = name_lifetimes(ret, &sl);
         Ok(quote! {
             #[doc = #doc]
-            pub fn #method(&self) -> ::kaitai_rt::Result<#ret> {
+            pub fn #method #sl (#self_ref #(, #mp)*) -> ::kaitai_rt::Result<#ret> {
                 let io = &self._io;
                 let _root_io = &self._root_io;
                 #is_le
@@ -766,7 +844,8 @@ impl Compiler<'_> {
         // Implicit `_parent.x` / `_root.x` arguments, evaluated here in the
         // caller's context.
         let ctx = self.ctx_params_of(id);
-        let mut pairs: Vec<(&Field, Expr)> = explicit.into_iter().zip(args.iter().cloned()).collect();
+        let mut pairs: Vec<(&Field, Expr, Option<&crate::CtxParam>)> =
+            explicit.into_iter().zip(args.iter().cloned()).map(|(f, a)| (f, a, None)).collect();
         for p in &ctx {
             let arg = if p.root && self.root_of(id) != cx.tid {
                 // Not called from the root: forward the caller's own `_root.x`.
@@ -777,12 +856,29 @@ impl Compiler<'_> {
             } else {
                 p.rest.clone()
             };
-            pairs.push((&p.field, arg));
+            pairs.push((&p.field, arg, Some(p)));
         }
         let mut out = Vec::new();
         let inherits = matches!(self.types[id].endian, TypeEndian::Inherited);
-        for (p, a) in pairs {
-            let (t, ty) = self.expr(&a, cx)?;
+        for (p, a, ctx_param) in pairs {
+            let lazy = ctx_param.is_some_and(|cp| cp.kind == CtxKind::Stored && !cp.parse_use);
+            let acx = Cx { lazy_forward: lazy, ..*cx };
+            let (t, ty) = match (self.expr(&a, &acx), ctx_param) {
+                (Ok(v), _) => v,
+                // Not available here (e.g. not parsed yet) but only needed by
+                // the callee's instances: they receive it as an argument.
+                (Err(_), Some(cp)) if cp.kind == CtxKind::Stored && !cp.parse_use => {
+                    self.demote_ctx(id, &cp.key);
+                    out.push(quote!(::core::unreachable!()));
+                    continue;
+                }
+                (Err(e), _) => return Err(e),
+            };
+            if ctx_param.is_some_and(|cp| cp.kind == CtxKind::Ref) {
+                // Structs and arrays evaluate to references already.
+                out.push(t);
+                continue;
+            }
             let mismatch = || -> Result<TokenStream> {
                 bail!("{what}: argument `{}` expects a different type, found {}", p.ks_id, ty.name())
             };

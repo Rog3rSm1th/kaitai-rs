@@ -351,7 +351,7 @@ struct Instance {
 }
 
 /// An implicit parameter standing for `_parent.a.b` or `_root.a.b`: the
-/// caller evaluates the value in its own context and passes it to `_read`.
+/// caller evaluates the value in its own context and passes it down.
 #[derive(Debug, Clone)]
 struct CtxParam {
     /// The chain as written, e.g. `_parent.a.b` (identity of the parameter).
@@ -361,6 +361,31 @@ struct CtxParam {
     /// The chain without its first segment (`a.b`).
     rest: Expr,
     field: Field,
+    kind: CtxKind,
+    /// Used while parsing (not only by instance methods).
+    parse_use: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CtxKind {
+    /// A scalar passed to `_read` and stored in the struct.
+    Stored,
+    /// A reference passed to `_read`, valid while parsing only.
+    Ref,
+    /// A reference passed to the instance methods (`lazy_args`).
+    MethodArg,
+}
+
+impl Field {
+    /// Scalars are copied into implicit parameters; anything else is passed
+    /// by reference.
+    fn is_scalar(&self) -> bool {
+        matches!(self.repeat, Repeat::None)
+            && matches!(
+                self.elem,
+                ElemTy::Prim(_) | ElemTy::Bits(..) | ElemTy::Str(..) | ElemTy::Bytes(_) | ElemTy::Stream
+            )
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -428,6 +453,12 @@ struct Compiler<'s> {
     io_needed: RefCell<HashSet<usize>>,
     /// Implicit `_parent`/`_root` parameters of each type (filled during emission).
     ctx_params: RefCell<Vec<Vec<CtxParam>>>,
+    /// `_parent`/`_root` values the instance methods of each type receive as
+    /// arguments (filled during emission).
+    lazy_args: RefCell<Vec<Vec<CtxParam>>>,
+    /// Set during emission when a signature changed in a way that needs
+    /// another pass.
+    retry: Cell<bool>,
     /// Types that store each type inline (for `_parent`).
     parents: Vec<Vec<usize>>,
     /// Set when an expression goes through a temporary struct or array (a
@@ -609,6 +640,8 @@ impl<'s> Compiler<'s> {
             switches: Vec::new(),
             io_needed: RefCell::new(HashSet::new()),
             ctx_params: RefCell::new(Vec::new()),
+            lazy_args: RefCell::new(Vec::new()),
+            retry: Cell::new(false),
             parents: Vec::new(),
             temp_struct: Cell::new(false),
             temp_bytes: Cell::new(false),
@@ -1309,6 +1342,25 @@ impl<'s> Compiler<'s> {
         ps
     }
 
+    /// Context arguments of the instance methods of `tid`, sorted by name.
+    fn lazy_args_of(&self, tid: usize) -> Vec<CtxParam> {
+        let mut ps = self.lazy_args.borrow()[tid].clone();
+        ps.sort_by(|a, b| a.field.ks_id.cmp(&b.field.ks_id));
+        ps
+    }
+
+    /// A stored parameter only used by instances could not be provided by a
+    /// caller (not parsed yet): instance methods receive it instead.
+    fn demote_ctx(&self, tid: usize, key: &str) {
+        let mut ctx = self.ctx_params.borrow_mut();
+        if let Some(i) = ctx[tid].iter().position(|p| p.key == key && !p.parse_use) {
+            let mut p = ctx[tid].remove(i);
+            p.kind = CtxKind::MethodArg;
+            self.lazy_args.borrow_mut()[tid].push(p);
+            self.retry.set(true);
+        }
+    }
+
     /// Root type of the file defining `tid` (what `_root` refers to).
     fn root_of(&self, tid: usize) -> usize {
         self.roots[&self.types[tid].ns]
@@ -1376,7 +1428,9 @@ impl<'s> Compiler<'s> {
             let mut changed = false;
             for t in 0..self.types.len() {
                 let ti = &self.types[t];
-                let ctx_needs_lt = self.ctx_params.borrow()[t].iter().any(|p| self.elem_needs_lt(&p.field.elem));
+                let ctx_needs_lt = self.ctx_params.borrow()[t]
+                    .iter()
+                    .any(|p| p.kind == CtxKind::Stored && self.elem_needs_lt(&p.field.elem));
                 if !ti.needs_lt
                     && (ti.has_io()
                         || ctx_needs_lt
@@ -1407,16 +1461,20 @@ impl<'s> Compiler<'s> {
         self.box_recursion();
         self.compute_parents();
         *self.ctx_params.borrow_mut() = vec![Vec::new(); self.types.len()];
+        *self.lazy_args.borrow_mut() = vec![Vec::new(); self.types.len()];
         // Emitting discovers which types must keep their `_io` and which
         // implicit `_parent`/`_root` parameters they need. Both change
         // signatures and lifetimes, so emit again until nothing changes.
         let tokens = loop {
             self.compute_lifetimes();
-            let ctx_before: usize = self.ctx_params.borrow().iter().map(Vec::len).sum();
+            let count = |c: &Self| -> usize {
+                c.ctx_params.borrow().iter().map(Vec::len).sum::<usize>()
+                    + c.lazy_args.borrow().iter().map(Vec::len).sum::<usize>()
+            };
+            let before = count(&self);
             let tokens = self.emit()?;
-            let ctx_after: usize = self.ctx_params.borrow().iter().map(Vec::len).sum();
             let needed = std::mem::take(&mut *self.io_needed.borrow_mut());
-            let mut changed = ctx_after != ctx_before;
+            let mut changed = count(&self) != before || self.retry.take();
             for t in needed {
                 if !self.types[t].stores_io {
                     self.types[t].stores_io = true;

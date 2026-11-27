@@ -10,7 +10,7 @@ use quote::quote;
 use crate::emit::{int_lit, Cx};
 use crate::names::{self, ident};
 use crate::{
-    bail, check_encoding, parse_prim, BytesSource, BytesSpec, Compiler, CtxParam, ElemTy, Enc, Field, InstKind, Instance,
+    bail, check_encoding, parse_prim, BytesSource, BytesSpec, Compiler, CtxKind, CtxParam, ElemTy, Enc, Field, InstKind, Instance,
     Prim, Repeat, Result,
 };
 
@@ -27,6 +27,36 @@ fn ctx_chain(base: &Expr, name: &str) -> Option<Vec<String>> {
         return None;
     }
     Some(chain)
+}
+
+/// Rust type of a literal array value (`[i64; 3]`, `[&'static [u8]; 2]`...).
+fn lit_array_ty(ety: &ETy) -> TokenStream {
+    match ety {
+        ETy::Int => quote!(i64),
+        ETy::Float => quote!(f64),
+        ETy::Bytes => quote!(&'static [u8]),
+        ETy::LitArray(e, n) => {
+            let t = lit_array_ty(e);
+            quote!([#t; #n])
+        }
+        _ => quote!(()),
+    }
+}
+
+/// Whether generated tokens are a constant (no reference to the struct,
+/// locals, streams or parameters).
+fn is_constant(t: &TokenStream) -> bool {
+    fn walk(t: TokenStream) -> bool {
+        t.into_iter().all(|tt| match tt {
+            proc_macro2::TokenTree::Ident(i) => {
+                let s = i.to_string();
+                !(s == "self" || s == "io" || s.starts_with("f_") || s.starts_with('_'))
+            }
+            proc_macro2::TokenTree::Group(g) => walk(g.stream()),
+            _ => true,
+        })
+    }
+    walk(t.clone())
 }
 
 /// A size in bits, as a byte (rounded up) or bit literal.
@@ -81,10 +111,9 @@ pub(crate) enum ETy {
     Root,
     /// Reference to a `switch-on` enum (opaque in expressions).
     Opaque(usize),
-    /// A literal array of integers (`[i64; N]` value).
-    IntArray(usize),
-    /// A literal array of floats (`[f64; N]` value).
-    FloatArray(usize),
+    /// A literal array (`[T; N]` value) of integers, floats, byte arrays or
+    /// literal arrays.
+    LitArray(Box<ETy>, usize),
 }
 
 impl ETy {
@@ -100,8 +129,7 @@ impl ETy {
             ETy::Io => "stream",
             ETy::Root => "_root",
             ETy::Opaque(_) => "switch-on value",
-            ETy::IntArray(_) => "integer array",
-            ETy::FloatArray(_) => "float array",
+            ETy::LitArray(..) => "literal array",
         }
     }
     fn is_num(&self) -> bool {
@@ -192,8 +220,7 @@ impl Compiler<'_> {
                     quote!(&#n)
                 }
             }
-            ETy::IntArray(n) => quote!([i64; #n]),
-            ETy::FloatArray(n) => quote!([f64; #n]),
+            ETy::LitArray(..) => lit_array_ty(ety),
             ETy::Io | ETy::Root => bail!("{what}: an instance cannot return a {}", ety.name()),
         })
     }
@@ -203,12 +230,38 @@ impl Compiler<'_> {
     /// `recv` is the method receiver (`self`, `(&f_hdr)`...). `None` means
     /// that this type is currently being parsed: the instance is then
     /// inlined into the parsing code.
+    /// Arguments of a call to an instance method of `uid`: its `_parent` /
+    /// `_root` values, evaluated in the caller's context. `own` is true when
+    /// the receiver is `self` (the caller forwards its own arguments).
+    pub(crate) fn method_args(&self, uid: usize, own: bool, cx: &Cx) -> Result<Vec<TokenStream>> {
+        let mut out = Vec::new();
+        for p in self.lazy_args_of(uid) {
+            let arg = if p.root {
+                if self.root_of(uid) == cx.tid { p.rest.clone() } else { chain_expr("_root", &p.rest) }
+            } else if own || !self.parents[uid].contains(&cx.tid) {
+                // The receiver's parent is not the caller: forward `_parent`.
+                chain_expr("_parent", &p.rest)
+            } else {
+                p.rest.clone()
+            };
+            let (t, _) = self.expr(&arg, cx)?;
+            // Structs and arrays already are references; scalars are not.
+            out.push(if p.field.is_scalar() { quote!(&(#t)) } else { t });
+        }
+        Ok(out)
+    }
+
     fn instance_value(&self, uid: usize, inst: &Instance, recv: Option<TokenStream>, cx: &Cx) -> Result<Typed> {
         let what = cx.what;
         if cx.depth >= MAX_DEPTH {
             bail!("{what}: recursive instances (`{}`)", inst.ks_id);
         }
         let name = names::method(&inst.ks_id);
+        let own = recv.as_ref().is_some_and(|r| r.to_string() == "self");
+        let margs = match &recv {
+            Some(_) => self.method_args(uid, own, cx)?,
+            None => Vec::new(),
+        };
         match (&inst.kind, recv) {
             (InstKind::Value { expr, cond, .. }, None) => {
                 let icx = Cx { underscore: None, in_repeat: false, depth: cx.depth + 1, ..*cx };
@@ -238,8 +291,8 @@ impl Compiler<'_> {
                 let (_, ety, owned) = self.value_result(expr, &scx)?;
                 let id = &inst.ks_id;
                 let call = match cond {
-                    Some(_) => quote!((#r).#name()?.ok_or(::kaitai_rt::Error::MissingField(#id))?),
-                    None => quote!((#r).#name()?),
+                    Some(_) => quote!((#r).#name(#(#margs),*)?.ok_or(::kaitai_rt::Error::MissingField(#id))?),
+                    None => quote!((#r).#name(#(#margs),*)?),
                 };
                 if enum_id.is_some() {
                     return Ok((quote!(#call.to_i64()), ETy::Int));
@@ -263,7 +316,7 @@ impl Compiler<'_> {
             }
             (InstKind::Parse { field, .. }, Some(r)) => {
                 self.mark_temp(field);
-                self.place_value(quote!(((#r).#name()?)), field)
+                self.place_value(quote!(((#r).#name(#(#margs),*)?)), field)
             }
         }
     }
@@ -302,26 +355,63 @@ impl Compiler<'_> {
             bail!("{what}: recursive `{base}` references");
         }
         let key = chain.join(".");
-        let existing = self.ctx_params.borrow()[cx.tid].iter().find(|p| p.key == key).map(|p| p.field.clone());
-        let field = match existing {
-            Some(f) => f,
+        // Already known: a method argument (instances), or a parameter.
+        if cx.self_mode {
+            let lazy = self.lazy_args.borrow()[cx.tid].iter().find(|p| p.key == key).map(|p| p.field.clone());
+            if let Some(f) = lazy {
+                let arg = names::local(&f.ks_id);
+                return self.place_value(quote!((*#arg)), &f);
+            }
+        }
+        let existing = {
+            let mut ctx = self.ctx_params.borrow_mut();
+            // Methods only see stored values; `_read` sees stored and references.
+            ctx[cx.tid]
+                .iter_mut()
+                .find(|p| p.key == key && (p.kind == CtxKind::Stored || (p.kind == CtxKind::Ref && !cx.self_mode)))
+                .map(|p| {
+                    p.parse_use |= !cx.self_mode && !cx.lazy_forward;
+                    (p.field.clone(), p.kind)
+                })
+        };
+        // Forwarding, while parsing, a value a callee only needs in its
+        // instances, but which was found unavailable here: fail, so that the
+        // callee receives it as a method argument instead.
+        if existing.is_none()
+            && !cx.self_mode
+            && cx.lazy_forward
+            && self.lazy_args.borrow()[cx.tid].iter().any(|p| p.key == key)
+        {
+            bail!("{what}: `{key}` is not available while parsing");
+        }
+        let (field, kind) = match existing {
+            Some(fk) => fk,
             None => {
                 let label = format!("{what} (via `{}`)", chain.join("."));
                 let tcx = Cx::for_self(target, &self.types[target].fields, &label, cx.depth + 1);
-                let (_, ety) = self.expr(&rest_expr, &tcx)?;
+                let (value, ety) = self.expr(&rest_expr, &tcx)?;
+                // A constant (e.g. a lookup table instance): use it directly.
+                if is_constant(&value) {
+                    return Ok((value, ety));
+                }
                 let unsized_bytes = || BytesSpec { source: BytesSource::Eos, pad_right: None, terminate: None };
-                let elem = match ety {
-                    ETy::Int => ElemTy::Prim(Prim { rust: "i64", method: String::new(), float: false, dyn_methods: None }),
-                    ETy::Float => ElemTy::Prim(Prim { rust: "f64", method: String::new(), float: true, dyn_methods: None }),
-                    ETy::Bool => ElemTy::Bits(1, crate::Endian::Be),
-                    ETy::Str => ElemTy::Str(unsized_bytes(), Enc::Utf8),
-                    ETy::Bytes => ElemTy::Bytes(unsized_bytes()),
-                    ETy::Io => ElemTy::Stream,
-                    other => bail!(
-                        "{what}: `{}` is a {}; only scalar values can be read through `{base}` for now",
-                        chain.join("."),
-                        other.name()
+                let (elem, repeat) = match ety {
+                    ETy::Int => (
+                        ElemTy::Prim(Prim { rust: "i64", method: String::new(), float: false, dyn_methods: None }),
+                        Repeat::None,
                     ),
+                    ETy::Float => (
+                        ElemTy::Prim(Prim { rust: "f64", method: String::new(), float: true, dyn_methods: None }),
+                        Repeat::None,
+                    ),
+                    ETy::Bool => (ElemTy::Bits(1, crate::Endian::Be), Repeat::None),
+                    ETy::Str => (ElemTy::Str(unsized_bytes(), Enc::Utf8), Repeat::None),
+                    ETy::Bytes => (ElemTy::Bytes(unsized_bytes()), Repeat::None),
+                    ETy::Io => (ElemTy::Stream, Repeat::None),
+                    ETy::User(id) => (ElemTy::User { id, size: None, args: Vec::new(), boxed: false }, Repeat::None),
+                    ETy::Array(el) => (*el, Repeat::Eos),
+                    ETy::Opaque(sid) => (ElemTy::Switch(sid), Repeat::None),
+                    other => bail!("{what}: `{}` is a {}, which cannot be read through `{base}`", chain.join("."), other.name()),
                 };
                 // `_parent.a._io.size` -> `ctx_parent_a_io_size`, made unique.
                 let base_name: Vec<&str> = chain.iter().map(|s| s.trim_start_matches('_')).collect();
@@ -330,6 +420,7 @@ impl Compiler<'_> {
                 let mut n = 2;
                 while self.types[cx.tid].fields.iter().any(|f| f.ks_id == ks_id)
                     || self.ctx_params.borrow()[cx.tid].iter().any(|p| p.field.ks_id == ks_id)
+                    || self.lazy_args.borrow()[cx.tid].iter().any(|p| p.field.ks_id == ks_id)
                 {
                     ks_id = format!("{base_name}_{n}");
                     n += 1;
@@ -343,19 +434,44 @@ impl Compiler<'_> {
                         parent: None,
                         doc: None,
                         elem,
-                        repeat: Repeat::None,
+                        repeat,
                         cond: None,
                     };
-                self.ctx_params.borrow_mut()[cx.tid].push(CtxParam { key: key.clone(), root, rest: rest_expr, field: field.clone() });
-                field
+                let kind = match (field.is_scalar(), cx.self_mode) {
+                    (true, _) => CtxKind::Stored,
+                    (false, false) => CtxKind::Ref,
+                    (false, true) => CtxKind::MethodArg,
+                };
+                let p = CtxParam {
+                    key: key.clone(),
+                    root,
+                    rest: rest_expr,
+                    field: field.clone(),
+                    kind,
+                    parse_use: !cx.self_mode && !cx.lazy_forward,
+                };
+                if kind == CtxKind::MethodArg {
+                    self.lazy_args.borrow_mut()[cx.tid].push(p);
+                } else {
+                    self.ctx_params.borrow_mut()[cx.tid].push(p);
+                }
+                (field, kind)
             }
         };
-        let place = if cx.self_mode {
-            let fid = names::field(&field.ks_id);
-            quote!(self.#fid)
-        } else {
-            let l = names::local(&field.ks_id);
-            quote!(#l)
+        let place = match (kind, cx.self_mode) {
+            (CtxKind::Stored, true) => {
+                let fid = names::field(&field.ks_id);
+                quote!(self.#fid)
+            }
+            (CtxKind::Stored, false) => {
+                let l = names::local(&field.ks_id);
+                quote!(#l)
+            }
+            // References: the local (or method argument) is `&T`.
+            (CtxKind::Ref | CtxKind::MethodArg, _) => {
+                let l = names::local(&field.ks_id);
+                quote!((*#l))
+            }
         };
         self.place_value(place, &field)
     }
@@ -510,10 +626,12 @@ impl Compiler<'_> {
         let missing = quote!(::kaitai_rt::Error::MissingField(#id_str));
         let value = match place {
             PlaceOf::Recv(r) => {
+                let own = r.to_string() == "self";
+                let margs = self.method_args(owner, own, cx)?;
                 if f.cond.is_some() {
-                    quote!((#r).#method()?.ok_or(#missing)?)
+                    quote!((#r).#method(#(#margs),*)?.ok_or(#missing)?)
                 } else {
-                    quote!((#r).#method()?)
+                    quote!((#r).#method(#(#margs),*)?)
                 }
             }
             PlaceOf::Local => {
@@ -635,14 +753,21 @@ impl Compiler<'_> {
                             vals.push(self.expr(it, cx)?);
                         }
                         let n = vals.len();
+                        let same = |a: &ETy, b: &ETy| lit_array_ty(a).to_string() == lit_array_ty(b).to_string();
                         if vals.iter().all(|(_, t)| matches!(t, ETy::Int)) {
                             let ts = vals.into_iter().map(|(t, _)| t);
-                            (quote!([#(#ts),*]), ETy::IntArray(n))
+                            (quote!([#(#ts),*]), ETy::LitArray(Box::new(ETy::Int), n))
                         } else if vals.iter().all(|(_, t)| t.is_num()) {
                             let ts = vals.into_iter().map(|(t, ty)| to_f64(t, &ty));
-                            (quote!([#(#ts),*]), ETy::FloatArray(n))
+                            (quote!([#(#ts),*]), ETy::LitArray(Box::new(ETy::Float), n))
+                        } else if vals.iter().all(|(_, t)| matches!(t, ETy::Bytes | ETy::LitArray(..)))
+                            && vals.iter().all(|(_, t)| same(t, &vals[0].1))
+                        {
+                            let elem = vals[0].1.clone();
+                            let ts = vals.into_iter().map(|(t, _)| t);
+                            (quote!([#(#ts),*]), ETy::LitArray(Box::new(elem), n))
                         } else {
-                            bail!("{what}: only arrays of numbers are supported")
+                            bail!("{what}: arrays must hold numbers, byte arrays or arrays of one shape")
                         }
                     }
                 }
@@ -752,8 +877,7 @@ impl Compiler<'_> {
                 match bty {
                     ETy::Array(el) => self.ref_value(quote!(::kaitai_rt::index(#b, #i)?), &el),
                     ETy::Bytes => (quote!((*::kaitai_rt::index(#b, #i)? as i64)), ETy::Int),
-                    ETy::IntArray(_) => (quote!((*::kaitai_rt::index(&#b, #i)?)), ETy::Int),
-                    ETy::FloatArray(_) => (quote!((*::kaitai_rt::index(&#b, #i)?)), ETy::Float),
+                    ETy::LitArray(elem, _) => (quote!((*::kaitai_rt::index(&#b, #i)?)), *elem),
                     other => bail!("{what}: cannot index {}", other.name()),
                 }
             }
@@ -954,6 +1078,7 @@ impl Compiler<'_> {
             "_index" if cx.in_repeat => (quote!((_v.len() as i64)), ETy::Int),
             "_index" => bail!("{what}: `_index` can only be used inside a repeat"),
             "_root" => (quote!(), ETy::Root),
+            "_sizeof" => (bits_to_lit(self.type_bits(cx.tid, what, 0)?, false), ETy::Int),
             "_parent" => bail!("{what}: `{n}` is not supported yet"),
             _ if cx.building.is_some_and(|f| f.ks_id == n) => {
                 let f = cx.building.expect("checked");
@@ -1029,9 +1154,13 @@ impl Compiler<'_> {
                 let f = if name == "min" { quote!(min_of) } else { quote!(max_of) };
                 (quote!(::kaitai_rt::#f((#b).iter().map(|x| #elem))?), ETy::Int)
             }
-            (ETy::IntArray(n), "size" | "length") => (int_lit(*n as i64), ETy::Int),
-            (ETy::IntArray(_), "min") => (quote!(::kaitai_rt::min_of((#b).into_iter())?), ETy::Int),
-            (ETy::IntArray(_), "max") => (quote!(::kaitai_rt::max_of((#b).into_iter())?), ETy::Int),
+            (ETy::LitArray(_, n), "size" | "length") => (int_lit(*n as i64), ETy::Int),
+            (ETy::LitArray(e, _), "min") if matches!(**e, ETy::Int) => {
+                (quote!(::kaitai_rt::min_of((#b).into_iter())?), ETy::Int)
+            }
+            (ETy::LitArray(e, _), "max") if matches!(**e, ETy::Int) => {
+                (quote!(::kaitai_rt::max_of((#b).into_iter())?), ETy::Int)
+            }
             (ETy::Array(el), "first") => self.ref_value(quote!(::kaitai_rt::first(#b)?), el),
             (ETy::Array(el), "last") => self.ref_value(quote!(::kaitai_rt::last(#b)?), el),
             (ETy::Bytes, "first") => (quote!((*::kaitai_rt::first(#b)? as i64)), ETy::Int),
