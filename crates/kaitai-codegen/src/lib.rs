@@ -112,6 +112,32 @@ enum ElemTy {
     Str(BytesSpec),
     User { id: usize, size: Option<UserSize> },
     Enum { src: Box<ElemTy>, id: usize },
+    /// `type: { switch-on: …, cases: … }`, indice dans `Compiler::switches`.
+    Switch(usize),
+}
+
+/// Ce que produit un `switch-on` quand aucun cas ne correspond.
+#[derive(Debug, Clone, Copy)]
+enum SwitchFallback {
+    /// Le cas `_` (indice de variante).
+    Default(usize),
+    /// Pas de `_` mais une taille connue : octets bruts.
+    Raw,
+    /// Pas de `_` ni de taille : rien n'est lu.
+    Unmatched,
+}
+
+struct SwitchInfo {
+    rust_name: String,
+    label: String,
+    on: Expr,
+    /// (clé, indice de variante)
+    arms: Vec<(Expr, usize)>,
+    /// (nom de variante, type lu)
+    variants: Vec<(String, ElemTy)>,
+    fallback: SwitchFallback,
+    size: Option<UserSize>,
+    needs_lt: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -157,8 +183,19 @@ struct Compiler<'s> {
     title: Option<String>,
     types: Vec<TypeInfo<'s>>,
     enums: Vec<EnumInfo>,
+    switches: Vec<SwitchInfo>,
     used_names: HashSet<String>,
     warnings: Vec<String>,
+}
+
+/// Valeur YAML scalaire → texte d'expression.
+fn value_expr(v: &Value, what: &str) -> Result<kaitai_ksy::Expr> {
+    Ok(kaitai_ksy::Expr(match v {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        other => bail!("{what} : expression attendue, trouvé {other:?}"),
+    }))
 }
 
 fn parse_expr(src: &kaitai_ksy::Expr, what: &str) -> Result<Expr> {
@@ -266,6 +303,7 @@ impl<'s> Compiler<'s> {
             title: meta.and_then(|m| m.title.clone()),
             types: Vec::new(),
             enums: Vec::new(),
+            switches: Vec::new(),
             used_names: HashSet::new(),
             warnings: Vec::new(),
         };
@@ -525,14 +563,103 @@ impl<'s> Compiler<'s> {
             let id = self.resolve_enum(tid, &segs, &what)?;
             elem = ElemTy::Enum { src: Box::new(elem), id };
         }
+        if let ElemTy::Switch(sid) = elem {
+            let name = format!("{}{}", self.types[tid].rust_name, names::camel(&ks_id));
+            self.reserve_name(&name, &what)?;
+            self.switches[sid].rust_name = name;
+        }
         Ok(Field { ks_id, doc: attr.doc.clone(), elem, repeat, cond })
     }
 
-    fn resolve_elem(&self, tid: usize, attr: &Attr, what: &str) -> Result<ElemTy> {
+    fn resolve_switch(
+        &mut self,
+        tid: usize,
+        attr: &Attr,
+        m: &kaitai_ksy::Mapping,
+        what: &str,
+    ) -> Result<ElemTy> {
+        for k in m.keys() {
+            if !matches!(k.as_str(), Some("switch-on" | "cases")) {
+                bail!("{what} : clé `{k:?}` inattendue dans `type`");
+            }
+        }
+        let on = match m.get("switch-on") {
+            Some(v) => parse_expr(&value_expr(v, what)?, what)?,
+            None => bail!("{what} : `switch-on` manquant"),
+        };
+        let Some(Value::Mapping(cases)) = m.get("cases") else {
+            bail!("{what} : `cases` manquant ou invalide");
+        };
+        let size = if let Some(sz) = &attr.size {
+            Some(UserSize::Size(parse_expr(sz, what)?))
+        } else if attr.size_eos {
+            Some(UserSize::Eos)
+        } else {
+            None
+        };
+        let mut variants: Vec<(String, ElemTy)> = Vec::new();
+        let mut by_type: IndexMap<String, usize> = IndexMap::new();
+        let mut arms = Vec::new();
+        let mut default = None;
+        for (k, v) in cases {
+            let Some(tyname) = v.as_str() else {
+                bail!("{what} : le cas {k:?} doit désigner un type");
+            };
+            let vi = match by_type.get(tyname) {
+                Some(&i) => i,
+                None => {
+                    // Avec une taille, chaque cas lit dans un sous-flux : les
+                    // chaînes vont donc jusqu'à la fin de ce sous-flux.
+                    let case_attr = Attr {
+                        ty: Some(Value::String(tyname.to_string())),
+                        size: None,
+                        size_eos: size.is_some() && matches!(tyname, "str" | "strz"),
+                        enum_: None,
+                        ..attr.clone()
+                    };
+                    let elem = self.resolve_elem(tid, &case_attr, what)?;
+                    let base = names::camel(tyname.rsplit("::").next().unwrap_or(tyname));
+                    let mut name = base.clone();
+                    let mut n = 2;
+                    while name == "Raw" || name == "Unmatched" || variants.iter().any(|(v, _)| *v == name) {
+                        name = format!("{base}{n}");
+                        n += 1;
+                    }
+                    variants.push((name, elem));
+                    by_type.insert(tyname.to_string(), variants.len() - 1);
+                    variants.len() - 1
+                }
+            };
+            let key = value_expr(k, what)?;
+            if key.0 == "_" {
+                default = Some(vi);
+            } else {
+                arms.push((parse_expr(&key, what)?, vi));
+            }
+        }
+        let fallback = match (default, &size) {
+            (Some(d), _) => SwitchFallback::Default(d),
+            (None, Some(_)) => SwitchFallback::Raw,
+            (None, None) => SwitchFallback::Unmatched,
+        };
+        self.switches.push(SwitchInfo {
+            rust_name: String::new(),
+            label: what.to_string(),
+            on,
+            arms,
+            variants,
+            fallback,
+            size,
+            needs_lt: false,
+        });
+        Ok(ElemTy::Switch(self.switches.len() - 1))
+    }
+
+    fn resolve_elem(&mut self, tid: usize, attr: &Attr, what: &str) -> Result<ElemTy> {
         let ty = match &attr.ty {
             None => None,
             Some(Value::String(s)) => Some(s.as_str()),
-            Some(Value::Mapping(_)) => bail!("{what} : `type` avec `switch-on` n'est pas encore supporté"),
+            Some(Value::Mapping(m)) => return self.resolve_switch(tid, attr, m, what),
             Some(v) => bail!("{what} : `type` invalide {v:?}"),
         };
         if attr.contents.is_some() && ty.is_some() {
@@ -610,21 +737,32 @@ impl<'s> Compiler<'s> {
         Ok(BytesSpec { source, pad_right, terminate })
     }
 
+    fn elem_needs_lt(&self, e: &ElemTy) -> bool {
+        match e {
+            ElemTy::Bytes(_) | ElemTy::Str(_) => true,
+            ElemTy::User { id, .. } => self.types[*id].needs_lt,
+            ElemTy::Switch(id) => self.switches[*id].needs_lt,
+            ElemTy::Prim(_) | ElemTy::Bits(_) | ElemTy::Enum { .. } => false,
+        }
+    }
+
     // Phase 3 : quels types ont besoin de la durée de vie `'a` ?
     fn compute_lifetimes(&mut self) {
         loop {
             let mut changed = false;
             for t in 0..self.types.len() {
-                if self.types[t].needs_lt {
-                    continue;
-                }
-                let need = self.types[t].fields.iter().any(|f| match &f.elem {
-                    ElemTy::Bytes(_) | ElemTy::Str(_) => true,
-                    ElemTy::User { id, .. } => self.types[*id].needs_lt,
-                    _ => false,
-                });
-                if need {
+                if !self.types[t].needs_lt && self.types[t].fields.iter().any(|f| self.elem_needs_lt(&f.elem)) {
                     self.types[t].needs_lt = true;
+                    changed = true;
+                }
+            }
+            for s in 0..self.switches.len() {
+                let sw = &self.switches[s];
+                if !sw.needs_lt
+                    && (matches!(sw.fallback, SwitchFallback::Raw)
+                        || sw.variants.iter().any(|(_, e)| self.elem_needs_lt(e)))
+                {
+                    self.switches[s].needs_lt = true;
                     changed = true;
                 }
             }

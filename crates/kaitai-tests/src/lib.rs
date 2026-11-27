@@ -5,6 +5,10 @@ pub mod basic {
     kaitai_rt::include_ksy!("basic");
 }
 
+pub mod switch {
+    kaitai_rt::include_ksy!("switch");
+}
+
 pub mod exprs {
     kaitai_rt::include_ksy!("exprs");
 }

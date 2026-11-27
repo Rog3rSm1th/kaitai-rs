@@ -4,7 +4,12 @@ use proc_macro2::{Literal, TokenStream};
 use quote::quote;
 
 use crate::names::{self, ident};
-use crate::{BytesSource, BytesSpec, Compiler, ElemTy, EnumInfo, Field, Repeat, Result, UserSize};
+use crate::{
+    bail, BytesSource, BytesSpec, Compiler, ElemTy, EnumInfo, Field, Repeat, Result, SwitchFallback, UserSize,
+};
+use kaitai_expr::{Expr, UnOp};
+
+use crate::expr::ETy;
 
 /// Contexte de génération d'une expression.
 #[derive(Clone, Copy)]
@@ -54,6 +59,9 @@ impl Compiler<'_> {
         for tid in 0..self.types.len() {
             items.push(self.emit_type(tid)?);
         }
+        for sid in 0..self.switches.len() {
+            items.push(self.emit_switch_enum(sid));
+        }
         for e in &self.enums {
             items.push(emit_enum(e));
         }
@@ -84,7 +92,69 @@ impl Compiler<'_> {
                 let n = ident(&self.enums[*id].rust_name);
                 quote!(#n)
             }
+            ElemTy::Switch(id) => {
+                let sw = &self.switches[*id];
+                let n = ident(&sw.rust_name);
+                if sw.needs_lt {
+                    quote!(#n<'a>)
+                } else {
+                    quote!(#n)
+                }
+            }
         }
+    }
+
+    fn emit_switch_enum(&self, sid: usize) -> TokenStream {
+        let sw = &self.switches[sid];
+        let name = ident(&sw.rust_name);
+        let lt = if sw.needs_lt { quote!(<'a>) } else { quote!() };
+        let doc = format!(" Valeurs possibles de {}.", sw.label);
+        let vars = sw.variants.iter().map(|(v, e)| {
+            let v = ident(v);
+            let t = self.elem_rust_ty(e);
+            quote!(#v(#t),)
+        });
+        let extra = match sw.fallback {
+            SwitchFallback::Default(_) => quote!(),
+            SwitchFallback::Raw => quote! {
+                /// Aucun cas ne correspond : octets bruts.
+                Raw(&'a [u8]),
+            },
+            SwitchFallback::Unmatched => quote! {
+                /// Aucun cas ne correspond : rien n'a été lu.
+                Unmatched,
+            },
+        };
+        quote! {
+            #[doc = #doc]
+            #[derive(Debug, Clone, PartialEq)]
+            pub enum #name #lt {
+                #(#vars)*
+                #extra
+            }
+        }
+    }
+
+    /// Clé d'un cas de `switch-on` → motif de `match`.
+    fn case_pattern(&self, key: &Expr, on: &ETy, cx: &Cx) -> Result<TokenStream> {
+        let what = cx.what;
+        let int = |v: i128| -> Result<TokenStream> {
+            match i64::try_from(v).ok().or_else(|| u64::try_from(v).ok().map(|u| u as i64)) {
+                Some(v) => Ok(int_lit(v)),
+                None => bail!("{what} : clé {v} hors limites"),
+            }
+        };
+        Ok(match (key, on) {
+            (Expr::Int(v), ETy::Int) => int(*v)?,
+            (Expr::Unary { op: UnOp::Neg, e }, ETy::Int) => match &**e {
+                Expr::Int(v) => int(-*v)?,
+                _ => bail!("{what} : clé de cas non constante"),
+            },
+            (Expr::EnumRef { .. }, ETy::Int) => self.expr(key, cx)?.0,
+            (Expr::Str(s), ETy::Str) => quote!(#s),
+            (Expr::Bool(b), ETy::Bool) => quote!(#b),
+            _ => bail!("{what} : clé de cas {key:?} incompatible avec `switch-on` ({})", on.name()),
+        })
     }
 
     fn field_rust_ty(&self, f: &Field) -> TokenStream {
@@ -139,7 +209,7 @@ impl Compiler<'_> {
                 #(#decls)*
             }
 
-            #[allow(unused_parens, unused_variables, unused_mut, clippy::all)]
+            #[allow(unused_parens, unused_variables, unused_mut, unreachable_patterns, clippy::all)]
             impl #lt #name #lt {
                 /// Parse depuis un buffer en mémoire (sans copie).
                 pub fn parse(#parse_sig) -> ::kaitai_rt::Result<Self> {
@@ -243,6 +313,52 @@ impl Compiler<'_> {
                 let s = self.emit_elem(src, cx)?;
                 let n = ident(&self.enums[*id].rust_name);
                 quote!(#n::from_i64(#s as i64))
+            }
+            ElemTy::Switch(id) => {
+                let sw = &self.switches[*id];
+                let name = ident(&sw.rust_name);
+                let (on, on_ty) = self.expr(&sw.on, cx)?;
+                // `switch-on` est évalué dans le flux parent, les cas dans le sous-flux.
+                let sub = match &sw.size {
+                    None => quote!(),
+                    Some(UserSize::Size(e)) => {
+                        let n = self.int_expr(e, cx)?;
+                        quote! {
+                            let mut _sub = io.substream(::kaitai_rt::to_usize(#n)?)?;
+                            let io = &mut _sub;
+                        }
+                    }
+                    Some(UserSize::Eos) => quote! {
+                        let mut _sub = io.substream_full();
+                        let io = &mut _sub;
+                    },
+                };
+                let mut arms = Vec::new();
+                for (key, vi) in &sw.arms {
+                    let pat = self.case_pattern(key, &on_ty, cx)?;
+                    let (v, e) = &sw.variants[*vi];
+                    let v = ident(v);
+                    let read = self.emit_elem(e, cx)?;
+                    arms.push(quote!(#pat => #name::#v(#read),));
+                }
+                let fallback = match sw.fallback {
+                    SwitchFallback::Default(d) => {
+                        let (v, e) = &sw.variants[d];
+                        let v = ident(v);
+                        let read = self.emit_elem(e, cx)?;
+                        quote!(_ => #name::#v(#read),)
+                    }
+                    SwitchFallback::Raw => quote!(_ => #name::Raw(io.read_bytes_full()),),
+                    SwitchFallback::Unmatched => quote!(_ => #name::Unmatched,),
+                };
+                quote!({
+                    let _on = #on;
+                    #sub
+                    match _on {
+                        #(#arms)*
+                        #fallback
+                    }
+                })
             }
         })
     }

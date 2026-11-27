@@ -5,7 +5,7 @@
 
 use indexmap::IndexMap;
 use serde::{de, Deserialize, Deserializer};
-pub use serde_yaml::Value;
+pub use serde_yaml::{Mapping, Value};
 
 /// Un type : la racine du fichier ou une entrée de `types:`.
 #[derive(Debug, Clone, Default, Deserialize)]

@@ -23,10 +23,12 @@ pub(crate) enum ETy {
     /// Référence vers un `Vec` d'éléments.
     Array(Box<ElemTy>),
     Io,
+    /// Valeur non manipulable dans une expression (résultat d'un `switch-on`).
+    Opaque,
 }
 
 impl ETy {
-    fn name(&self) -> &'static str {
+    pub(crate) fn name(&self) -> &'static str {
         match self {
             ETy::Int => "entier",
             ETy::Float => "flottant",
@@ -36,6 +38,7 @@ impl ETy {
             ETy::User(_) => "type utilisateur",
             ETy::Array(_) => "tableau",
             ETy::Io => "flux",
+            ETy::Opaque => "valeur switch-on",
         }
     }
     fn is_num(&self) -> bool {
@@ -115,6 +118,7 @@ impl Compiler<'_> {
             ElemTy::Str(_) => (quote!((*#r)), ETy::Str),
             ElemTy::User { id, .. } => (r, ETy::User(*id)),
             ElemTy::Enum { .. } => (quote!((#r).to_i64()), ETy::Int),
+            ElemTy::Switch(_) => (r, ETy::Opaque),
         }
     }
 

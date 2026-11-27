@@ -63,6 +63,8 @@ Supporté :
   `include`, `consume`, `eos-error`, `pad-right`, `contents`
 - encodages UTF-8 / ASCII
 - `repeat: expr | eos | until` (`_`, `_index`)
+- `type: { switch-on, cases }` → un enum Rust par champ (`Raw(&[u8])` ou
+  `Unmatched` si aucun cas ne correspond et pas de `_`)
 - `if`
 - `enum` (variante `Unknown(i64)` pour les valeurs non prévues)
 - types utilisateurs avec `size` / `size-eos` (sous-flux)
@@ -78,11 +80,10 @@ explicite** (jamais un parser silencieusement faux), sauf `instances` et
 
 Par ordre de priorité (ce qui débloque le plus de formats de la galerie) :
 
-1. `type: { switch-on: …, cases: … }` → enum Rust par champ
+1. `instances` (valeurs calculées et lecture à une position `pos:`)
 2. `meta/imports`
-3. `instances` (valeurs calculées et lecture à une position `pos:`)
-4. `_parent` / `_root` (contexte passé en paramètre)
-5. `params`
-6. `valid`, `process` (xor, rol, zlib), autres encodages, bits little-endian
-7. Banc de conformité sur [`kaitai_struct_tests`](https://github.com/kaitai-io/kaitai_struct_tests)
-8. Benchmarks face au runtime Rust officiel
+3. `_parent` / `_root` (contexte passé en paramètre)
+4. `params`
+5. `valid`, `process` (xor, rol, zlib), autres encodages, bits little-endian
+6. Banc de conformité sur [`kaitai_struct_tests`](https://github.com/kaitai-io/kaitai_struct_tests)
+7. Benchmarks face au runtime Rust officiel
