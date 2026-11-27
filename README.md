@@ -43,7 +43,7 @@ fn main() -> Result<(), kaitai_rt::Error> {
 
 From the command line: `cargo run -p ksc-rs -- format.ksy -o format.rs [-I import_dir]`.
 
-The official format gallery is a git submodule: clone with
+The official format gallery and test suite are git submodules: clone with
 `git clone --recurse-submodules`, or run `git submodule update --init`.
 
 ## Layout
@@ -57,6 +57,7 @@ The official format gallery is a git submodule: clone with
 | `ksc-rs` | CLI |
 | `kaitai-tests` | End-to-end tests (`formats/*.ksy` compiled by `build.rs`) |
 | `kaitai-gallery` | Compiles every format of `vendor/kaitai_struct_formats` (submodule) |
+| `kaitai-conformance` | Runs the official test specs of `vendor/kaitai_struct_tests` (submodule) |
 
 `cargo test` runs everything.
 
@@ -134,6 +135,24 @@ Supported:
 Unsupported features produce an **explicit compile error**, never a silently
 wrong parser.
 
+### Official conformance suite
+
+The 320 test specs of
+[kaitai_struct_tests](https://github.com/kaitai-io/kaitai_struct_tests)
+(`spec/ks/*.kst`) run as part of `cargo test`: **314 pass, none fail**. Each
+assert is compiled by kaitai-rs itself (as two `value` instances injected into
+the tested format) and compared with the parsed data. The 6 remaining specs
+rely on behaviour kaitai-rs avoids by design and are listed, with the reason,
+in `crates/kaitai-conformance/build.rs`: reading `_parent` as a value,
+`parent: false`, runtime casts of an ambiguous `_parent`, arrays of structs of
+different types, and partially parsed objects in `ks-debug` mode.
+
+Other things the suite checks: instance caching (a `pos:` instance evaluated
+while parsing keeps that value), custom processors, opaque types
+(`ks-opaque-types`: `<name>.ksy` files found like imports), f-strings,
+`io`/`struct`/array parameters, and the exact semantics of terminators,
+padding, integer division and validation errors.
+
 ### Official gallery coverage
 
 **All 192 formats** of
@@ -145,8 +164,6 @@ tested on real data.
 
 ## Roadmap
 
-1. Conformance suite: run the parsers on the binaries and expected values of
-   [`kaitai_struct_tests`](https://github.com/kaitai-io/kaitai_struct_tests)
-2. Benchmarks against the official Rust runtime
-3. Caching for lazily parsed `pos:` instances (opt-in, without `RefCell` in
-   the default API)
+1. Benchmarks against the official Rust runtime
+2. Optional caching for lazily parsed `pos:` instances that are only read
+   after parsing (without `RefCell` in the default API)

@@ -36,6 +36,7 @@ fn lit_array_ty(ety: &ETy) -> TokenStream {
         ETy::Float => quote!(f64),
         ETy::Bytes => quote!(&'static [u8]),
         ETy::Str => quote!(&'static str),
+        ETy::Io => quote!(::kaitai_rt::Reader<'_>),
         ETy::LitArray(e, n) => {
             let t = lit_array_ty(e);
             quote!([#t; #n])
@@ -238,7 +239,9 @@ impl Compiler<'_> {
                 }
             }
             ETy::LitArray(..) => lit_array_ty(ety),
-            ETy::Io | ETy::Root => bail!("{what}: an instance cannot return a {}", ety.name()),
+            // A copy of the stream (cheap).
+            ETy::Io => quote!(::kaitai_rt::Reader<'a>),
+            ETy::Root => bail!("{what}: an instance cannot return a {}", ety.name()),
         })
     }
 
@@ -691,6 +694,7 @@ impl Compiler<'_> {
         Ok(match owned {
             // `&Vec<T>` or `&[T]`: return a slice either way.
             Owned::No if matches!(ety, ETy::Array(_)) => (self.ety_rust_ty(ety, what)?, quote!(&(#val)[..])),
+            Owned::No if matches!(ety, ETy::Io) => (self.ety_rust_ty(ety, what)?, quote!(::core::clone::Clone::clone(#val))),
             Owned::No => (self.ety_rust_ty(ety, what)?, val),
             Owned::Bytes => (quote!(::std::vec::Vec<u8>), quote!((#val).to_vec())),
             Owned::Str => (quote!(::std::string::String), quote!((#val).to_string())),
@@ -903,6 +907,10 @@ impl Compiler<'_> {
                         } else if vals.iter().all(|(_, t)| t.is_num()) {
                             let ts = vals.into_iter().map(|(t, ty)| to_f64(t, &ty));
                             (quote!([#(#ts),*]), ETy::LitArray(Box::new(ETy::Float), n))
+                        } else if vals.iter().all(|(_, t)| matches!(t, ETy::Io)) {
+                            // Streams: copies (cheap).
+                            let ts = vals.into_iter().map(|(t, _)| quote!(::core::clone::Clone::clone(#t)));
+                            (quote!([#(#ts),*]), ETy::LitArray(Box::new(ETy::Io), n))
                         } else if vals.iter().all(|(_, t)| matches!(t, ETy::Bytes | ETy::Str | ETy::LitArray(..)))
                             && vals.iter().all(|(_, t)| same(t, &vals[0].1))
                         {
@@ -1068,6 +1076,25 @@ impl Compiler<'_> {
                 }
             }
             Expr::Cast { e, ty } => self.cast(e, ty, cx)?,
+            Expr::FString(parts) => {
+                let mut fmt = String::new();
+                let mut args = Vec::new();
+                for p in parts {
+                    match p {
+                        kaitai_expr::FPart::Lit(s) => fmt.push_str(&s.replace('{', "{{").replace('}', "}}")),
+                        kaitai_expr::FPart::Expr(e) => match self.expr(e, cx)? {
+                            (t, ETy::Int | ETy::Float | ETy::Bool | ETy::Str) => {
+                                fmt.push_str("{}");
+                                args.push(t);
+                            }
+                            (_, ty) => bail!("{what}: cannot interpolate a {} in an f-string", ty.name()),
+                        },
+                    }
+                }
+                // A temporary `String`, borrowed for the rest of the expression.
+                self.temp_bytes.set(true);
+                (quote!((&*::std::format!(#fmt #(, #args)*))), ETy::Str)
+            }
             Expr::SizeOf { ty, bits } => {
                 let size = match parse_prim(ty, &crate::TypeEndian::Fixed(crate::Endian::Le), crate::Endian::Be, what)? {
                     Some(elem) => self.elem_bits(&elem, what)?,
@@ -1342,6 +1369,10 @@ impl Compiler<'_> {
             },
             "_index" if cx.in_repeat => (quote!((_v.len() as i64)), ETy::Int),
             "_index" => bail!("{what}: `_index` can only be used inside a repeat"),
+            // In an instance of the root type (never nested), `_root` is `self`.
+            "_root" if cx.self_mode && self.root_of(cx.tid) == cx.tid && self.parents[cx.tid].is_empty() => {
+                (quote!(self), ETy::User(cx.tid))
+            }
             "_root" => (quote!(), ETy::Root),
             "_sizeof" => (bits_to_lit(self.type_bits(cx.tid, what, 0)?, false), ETy::Int),
             "_parent" => bail!("{what}: `{n}` is not supported yet"),

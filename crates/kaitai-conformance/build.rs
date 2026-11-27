@@ -32,10 +32,19 @@ fn error_pattern(name: &str) -> &'static str {
 }
 
 /// Specs that rely on behaviour kaitai-rs deliberately does not have.
-const UNSUPPORTED: &[(&str, &str)] = &[(
-    "debug_array_user_eof_exception",
-    "reads a partially parsed object after a parse error (ks-debug mode); kaitai-rs returns the error",
-)];
+/// They need back-pointers or dynamic typing, which kaitai-rs avoids by
+/// design (structs never point to their parent, every value has one type).
+const UNSUPPORTED: &[(&str, &str)] = &[
+    (
+        "debug_array_user_eof_exception",
+        "reads a partially parsed object after a parse error (ks-debug mode); kaitai-rs returns the error",
+    ),
+    ("nav_parent_false", "`parent: false` makes `_parent` null in one context and a struct in another"),
+    ("nav_parent_recursive", "casts `_parent` of the root type, nested in itself, to a struct"),
+    ("nav_parent_switch_cast", "`_parent` of a type used by several parent types, resolved by a runtime cast"),
+    ("nested_types_import", "reads `_parent` as a value (expected null): structs keep no parent pointer"),
+    ("params_pass_array_struct", "an array of structs of different types needs dynamic typing"),
+];
 
 struct Spec {
     id: String,

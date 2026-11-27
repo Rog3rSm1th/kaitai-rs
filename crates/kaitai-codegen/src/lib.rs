@@ -129,6 +129,50 @@ fn resolve_import(imp: &str, dir: Option<&Path>, opts: &Options) -> Result<PathB
     }
 }
 
+/// Names of the types a spec uses but does not define.
+fn opaque_type_names(spec: &TypeSpec) -> Vec<String> {
+    fn defined(t: &TypeSpec, out: &mut HashSet<String>) {
+        for (name, sub) in &t.types {
+            out.insert(name.clone());
+            defined(sub, out);
+        }
+    }
+    fn used(t: &TypeSpec, out: &mut Vec<String>) {
+        let attrs = t.seq.iter().chain(t.instances.values()).chain(t.params.iter());
+        for a in attrs {
+            match &a.ty {
+                Some(Value::String(s)) => out.push(s.clone()),
+                Some(Value::Mapping(m)) => {
+                    if let Some(Value::Mapping(cases)) = m.get("cases") {
+                        out.extend(cases.values().filter_map(Value::as_str).map(str::to_string));
+                    }
+                }
+                _ => {}
+            }
+        }
+        for sub in t.types.values() {
+            used(sub, out);
+        }
+    }
+    let mut def = HashSet::new();
+    defined(spec, &mut def);
+    let mut names = Vec::new();
+    used(spec, &mut names);
+    let builtin = |n: &str| {
+        matches!(n, "str" | "strz" | "bytes" | "bool" | "struct" | "io" | "any")
+            || parse_prim(n, &TypeEndian::Fixed(Endian::Le), Endian::Be, "").ok().flatten().is_some()
+    };
+    let mut out: Vec<String> = Vec::new();
+    for n in names {
+        let base = n.split('(').next().unwrap_or(&n).trim().trim_end_matches("[]");
+        let first = base.split("::").next().unwrap_or(base).to_string();
+        if !builtin(&first) && !def.contains(&first) && !out.contains(&first) {
+            out.push(first);
+        }
+    }
+    out
+}
+
 /// Recursively loads imports (each file only once).
 fn load_imports(root: TypeSpec, root_path: Option<&Path>, opts: &Options) -> Result<Vec<Loaded>> {
     let mut seen = HashSet::new();
@@ -138,10 +182,22 @@ fn load_imports(root: TypeSpec, root_path: Option<&Path>, opts: &Options) -> Res
     let mut out = vec![Loaded { spec: root, path: root_path.map(Path::to_path_buf) }];
     let mut queue = VecDeque::from([0usize]);
     while let Some(i) = queue.pop_front() {
-        let imports = out[i].spec.meta.as_ref().map(|m| m.imports.clone()).unwrap_or_default();
+        let mut imports: Vec<(String, bool)> =
+            out[i].spec.meta.as_ref().map(|m| m.imports.iter().map(|i| (i.clone(), true)).collect()).unwrap_or_default();
+        // `ks-opaque-types: true`: types used but not defined come from
+        // `<name>.ksy` files found like imports.
+        let opaque = out[i].spec.meta.as_ref().and_then(|m| m.extra.get("ks-opaque-types")).and_then(Value::as_bool);
+        if opaque == Some(true) {
+            imports.extend(opaque_type_names(&out[i].spec).into_iter().map(|n| (n, false)));
+        }
         let dir = out[i].path.as_deref().and_then(Path::parent).map(Path::to_path_buf);
-        for imp in imports {
-            let path = resolve_import(&imp, dir.as_deref(), opts)?;
+        for (imp, required) in imports {
+            let path = match resolve_import(&imp, dir.as_deref(), opts) {
+                Ok(p) => p,
+                Err(e) if required => return Err(e),
+                // An opaque type without a `.ksy`: reported when it is used.
+                Err(_) => continue,
+            };
             let canon = path.canonicalize().unwrap_or_else(|_| path.clone());
             if !seen.insert(canon) {
                 continue;

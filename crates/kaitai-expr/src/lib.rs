@@ -27,6 +27,14 @@ pub enum Expr {
     Cast { e: Box<Expr>, ty: String },
     /// `sizeof<type>` (in bytes) or `bitsizeof<type>` (in bits).
     SizeOf { ty: String, bits: bool },
+    /// `f"abc={x}"`: literal text and interpolated expressions.
+    FString(Vec<FPart>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum FPart {
+    Lit(String),
+    Expr(Expr),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +90,7 @@ type Result<T> = std::result::Result<T, ParseError>;
 
 #[derive(Debug, Clone, PartialEq)]
 enum Tok {
+    FStr(Vec<FPart>),
     Int(i128),
     Float(f64),
     Str(String),
@@ -167,6 +176,13 @@ fn lex(src: &str) -> Result<Vec<(usize, Tok)>> {
             while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
                 i += 1;
             }
+            // `f"text {expr} text"`: an interpolated string.
+            if &src[start..i] == "f" && b.get(i) == Some(&b'"') {
+                let (parts, end) = lex_fstring(src, i + 1)?;
+                out.push((start, Tok::FStr(parts)));
+                i = end;
+                continue;
+            }
             out.push((start, Tok::Ident(src[start..i].to_string())));
             continue;
         }
@@ -246,6 +262,70 @@ fn lex(src: &str) -> Result<Vec<(usize, Tok)>> {
     }
     out.push((src.len(), Tok::Eof));
     Ok(out)
+}
+
+/// Lexes the body of an f-string starting after its opening quote; returns
+/// its parts and the position after the closing quote.
+fn lex_fstring(src: &str, start: usize) -> Result<(Vec<FPart>, usize)> {
+    let mut parts = Vec::new();
+    let mut lit = String::new();
+    let mut chars = src[start..].char_indices().peekable();
+    while let Some((j, c)) = chars.next() {
+        let at = start + j;
+        match c {
+            '"' => {
+                if !lit.is_empty() {
+                    parts.push(FPart::Lit(lit));
+                }
+                return Ok((parts, at + 1));
+            }
+            '\\' => match chars.next().map(|(_, e)| e) {
+                Some('n') => lit.push('\n'),
+                Some('t') => lit.push('\t'),
+                Some('r') => lit.push('\r'),
+                Some('0') => lit.push('\0'),
+                Some(e @ ('\\' | '"' | '\'' | '{' | '}')) => lit.push(e),
+                _ => return err(at, "unsupported escape sequence in f-string"),
+            },
+            '{' if chars.peek().is_some_and(|(_, n)| *n == '{') => {
+                chars.next();
+                lit.push('{');
+            }
+            '}' if chars.peek().is_some_and(|(_, n)| *n == '}') => {
+                chars.next();
+                lit.push('}');
+            }
+            '{' => {
+                // The expression runs to the matching `}` (outside strings).
+                let mut depth = 1;
+                let mut quote: Option<char> = None;
+                let mut end = None;
+                for (k, d) in chars.by_ref() {
+                    match (quote, d) {
+                        (Some(q), d) if d == q => quote = None,
+                        (Some(_), _) => {}
+                        (None, '\'' | '"') => quote = Some(d),
+                        (None, '{') => depth += 1,
+                        (None, '}') => {
+                            depth -= 1;
+                            if depth == 0 {
+                                end = Some(start + k);
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let Some(end) = end else { return err(at, "unterminated `{` in f-string") };
+                if !lit.is_empty() {
+                    parts.push(FPart::Lit(std::mem::take(&mut lit)));
+                }
+                parts.push(FPart::Expr(parse(&src[at + 1..end])?));
+            }
+            c => lit.push(c),
+        }
+    }
+    err(start, "unterminated f-string")
 }
 
 struct Parser {
@@ -421,6 +501,7 @@ impl Parser {
             Tok::Int(v) => Ok(Expr::Int(v)),
             Tok::Float(v) => Ok(Expr::Float(v)),
             Tok::Str(s) => Ok(Expr::Str(s)),
+            Tok::FStr(parts) => Ok(Expr::FString(parts)),
             Tok::Ident(s) if s == "true" => Ok(Expr::Bool(true)),
             Tok::Ident(s) if s == "false" => Ok(Expr::Bool(false)),
             Tok::Ident(kw) if (kw == "sizeof" || kw == "bitsizeof") && matches!(self.peek(), Tok::Op("<")) => {
@@ -584,6 +665,20 @@ mod tests {
         assert_eq!(parse("bitsizeof<b3>").unwrap(), Expr::SizeOf { ty: "b3".into(), bits: true });
         // `sizeof` alone is still a plain name.
         assert_eq!(parse("sizeof + 1").unwrap(), Expr::Binary { op: BinOp::Add, l: n("sizeof"), r: i(1) });
+    }
+
+    #[test]
+    fn fstrings() {
+        assert_eq!(parse("f\"\"").unwrap(), Expr::FString(vec![]));
+        assert_eq!(
+            parse("f\"a={x + 1}{{\\n\"").unwrap(),
+            Expr::FString(vec![
+                FPart::Lit("a=".into()),
+                FPart::Expr(Expr::Binary { op: BinOp::Add, l: n("x"), r: i(1) }),
+                FPart::Lit("{\n".into()),
+            ])
+        );
+        assert_eq!(parse("f\"{'}'}\"").unwrap(), Expr::FString(vec![FPart::Expr(Expr::Str("}".into()))]));
     }
 
     #[test]

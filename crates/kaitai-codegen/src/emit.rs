@@ -1111,6 +1111,7 @@ impl Compiler<'_> {
                 let elem_ty = self.elem_rust_ty(&p.elem);
                 out.push(match &ty {
                     ETy::Array(_) => quote!((#t).to_vec()),
+                    ETy::LitArray(e, _) if matches!(**e, ETy::Io) => quote!((#t).to_vec()),
                     ETy::LitArray(..) => {
                         quote!((#t).iter().map(|x| *x as #elem_ty).collect::<::std::vec::Vec<_>>())
                     }
