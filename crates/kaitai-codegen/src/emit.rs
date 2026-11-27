@@ -136,19 +136,6 @@ fn text_code_blocks(doc: &str) -> Vec<String> {
     out
 }
 
-#[cfg(test)]
-mod tests {
-    use super::text_code_blocks;
-
-    #[test]
-    fn code_blocks_become_text() {
-        assert_eq!(text_code_blocks("a\n```\nx\n```"), vec!["a", "```text", "x", "```"]);
-        assert_eq!(text_code_blocks("```c\nx\n```"), vec!["```text", "x", "```"]);
-        assert_eq!(text_code_blocks("a\n\n    x = 1\n    y\nb"), vec!["a", "", "```text", "x = 1", "y", "```", "b"]);
-        // Indented continuation lines right after text are not code.
-        assert_eq!(text_code_blocks("a\n    b"), vec!["a", "    b"]);
-    }
-}
 
 fn bits_ty(n: u32) -> TokenStream {
     match n {
@@ -1057,5 +1044,19 @@ fn emit_enum(e: &EnumInfo) -> TokenStream {
                 v.to_i64()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::text_code_blocks;
+
+    #[test]
+    fn code_blocks_become_text() {
+        assert_eq!(text_code_blocks("a\n```\nx\n```"), vec!["a", "```text", "x", "```"]);
+        assert_eq!(text_code_blocks("```c\nx\n```"), vec!["```text", "x", "```"]);
+        assert_eq!(text_code_blocks("a\n\n    x = 1\n    y\nb"), vec!["a", "", "```text", "x = 1", "y", "```", "b"]);
+        // Indented continuation lines right after text are not code.
+        assert_eq!(text_code_blocks("a\n    b"), vec!["a", "    b"]);
     }
 }
