@@ -7,9 +7,12 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["zlib"]
+default = ["zlib", "encodings"]
 # `process: zlib` support.
 zlib = ["dep:miniz_oxide"]
+# Text encodings beyond the built-in ones (Shift_JIS, EUC-JP, GBK...).
+encodings = ["dep:encoding_rs"]
 
 [dependencies]
 miniz_oxide = { version = "0.9", optional = true }
+encoding_rs = { version = "0.8", optional = true }

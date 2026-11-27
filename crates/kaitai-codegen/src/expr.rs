@@ -629,7 +629,7 @@ impl Compiler<'_> {
             ElemTy::Bytes(BytesSpec { source: BytesSource::Owned, .. }) => (quote!((&(#r)[..])), ETy::Bytes),
             ElemTy::Bytes(_) => (quote!((*#r)), ETy::Bytes),
             ElemTy::Str(_, Enc::Utf8) => (quote!((*#r)), ETy::Str),
-            ElemTy::Str(_, Enc::Decoded(_)) => (quote!((&**#r)), ETy::Str),
+            ElemTy::Str(_, Enc::Decoded(_) | Enc::Label(_)) => (quote!((&**#r)), ETy::Str),
             ElemTy::User { id, .. } => (r, ETy::User(*id)),
             ElemTy::Enum { .. } => (quote!((#r).to_i64()), ETy::Int),
             ElemTy::Switch(id) => (r, ETy::Opaque(*id)),
@@ -967,6 +967,17 @@ impl Compiler<'_> {
                         tt,
                     ),
                     (ETy::Opaque(a), ETy::Opaque(b)) if a == b => (quote!((if #c { #t } else { #f })), tt),
+                    // An empty literal array: an empty slice.
+                    (ETy::Array(el), ETy::LitArray(_, 0)) | (ETy::LitArray(_, 0), ETy::Array(el)) => {
+                        let el = el.clone();
+                        let empty = quote!(&[]);
+                        let (t, f) = if matches!(tt, ETy::LitArray(..)) {
+                            (empty, quote!(&(#f)[..]))
+                        } else {
+                            (quote!(&(#t)[..]), empty)
+                        };
+                        (quote!((if #c { #t } else { #f })), ETy::Array(el))
+                    }
                     // An array read from the input and a literal table of
                     // byte arrays: both become `&[&[u8]]`.
                     (ETy::Array(el), ETy::LitArray(inner, _)) | (ETy::LitArray(inner, _), ETy::Array(el))
@@ -1010,7 +1021,12 @@ impl Compiler<'_> {
                     }
                     (ETy::Bytes, "to_s", [Expr::Str(enc)]) => match check_encoding(enc, what)? {
                         Enc::Utf8 => (quote!(::kaitai_rt::bytes_to_str(#b)?), ETy::Str),
+                        Enc::Label(l) => {
+                            self.temp_bytes.set(true);
+                            (quote!((&*::kaitai_rt::decode_label(#b, #l)?)), ETy::Str)
+                        }
                         Enc::Decoded(e) => {
+                            self.temp_bytes.set(true);
                             let e = ident(e);
                             (quote!((&*::kaitai_rt::decode(#b, ::kaitai_rt::Encoding::#e)?)), ETy::Str)
                         }
@@ -1224,6 +1240,10 @@ impl Compiler<'_> {
             return Ok((quote!((&[#(#bytes),*][..])), ETy::Bytes));
         }
         let (t, ety) = self.expr(e, cx)?;
+        // `.as<u2[]>`: arrays keep their values.
+        if ty.ends_with("[]") && matches!(ety, ETy::Array(_) | ETy::LitArray(..) | ETy::Bytes) {
+            return Ok((t, ety));
+        }
         let int_rust = match ty {
             "u1" => Some("u8"),
             "u2" => Some("u16"),
@@ -1367,14 +1387,29 @@ impl Compiler<'_> {
                 (quote!((#b.len() as i64)), ETy::Int)
             }
             (ETy::Array(el), "min" | "max") => {
-                let elem = match &**el {
-                    ElemTy::Prim(p) if !p.float => quote!(*x as i64),
-                    ElemTy::Bits(..) => quote!(*x as i64),
-                    ElemTy::Enum { .. } => quote!(x.to_i64()),
-                    _ => bail!("{what}: `.{name}` needs an array of integers"),
+                let (elem, float) = match &**el {
+                    ElemTy::Prim(p) if p.float => (quote!(*x as f64), true),
+                    ElemTy::Prim(_) | ElemTy::Bits(..) => (quote!(*x as i64), false),
+                    ElemTy::Enum { .. } => (quote!(x.to_i64()), false),
+                    _ => bail!("{what}: `.{name}` needs an array of numbers"),
                 };
-                let f = if name == "min" { quote!(min_of) } else { quote!(max_of) };
-                (quote!(::kaitai_rt::#f((#b).iter().map(|x| #elem))?), ETy::Int)
+                let f = match (name, float) {
+                    ("min", false) => quote!(min_of),
+                    ("max", false) => quote!(max_of),
+                    ("min", true) => quote!(min_f),
+                    _ => quote!(max_f),
+                };
+                (quote!(::kaitai_rt::#f((#b).iter().map(|x| #elem))?), if float { ETy::Float } else { ETy::Int })
+            }
+            (ETy::Bytes, "min") => (quote!(::kaitai_rt::min_of((#b).iter().map(|x| *x as i64))?), ETy::Int),
+            (ETy::Bytes, "max") => (quote!(::kaitai_rt::max_of((#b).iter().map(|x| *x as i64))?), ETy::Int),
+            (ETy::LitArray(e, _), "first") => (quote!((*::kaitai_rt::first(&#b)?)), (**e).clone()),
+            (ETy::LitArray(e, _), "last") => (quote!((*::kaitai_rt::last(&#b)?)), (**e).clone()),
+            (ETy::LitArray(e, _), "min") if matches!(**e, ETy::Float) => {
+                (quote!(::kaitai_rt::min_f((#b).into_iter())?), ETy::Float)
+            }
+            (ETy::LitArray(e, _), "max") if matches!(**e, ETy::Float) => {
+                (quote!(::kaitai_rt::max_f((#b).into_iter())?), ETy::Float)
             }
             (ETy::LitArray(_, n), "size" | "length") => (int_lit(*n as i64), ETy::Int),
             (ETy::LitArray(e, _), "min") if matches!(**e, ETy::Int) => {

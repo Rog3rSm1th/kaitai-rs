@@ -39,6 +39,8 @@ pub enum Error {
     InvalidUtf16,
     /// `process: zlib` failed (or the `zlib` feature is disabled).
     Decompression,
+    /// The encoding is unknown (or the `encodings` feature is disabled).
+    UnknownEncoding(&'static str),
     /// A `valid:` constraint does not hold.
     ValidationFailed { field: &'static str },
     /// The type contains itself unconditionally (a bug in the format): it
@@ -73,6 +75,7 @@ impl fmt::Display for Error {
             Error::CastFailed(ty) => write!(f, "value is not of type `{ty}`"),
             Error::InvalidUtf16 => write!(f, "invalid UTF-16 string"),
             Error::Decompression => write!(f, "zlib decompression failed"),
+            Error::UnknownEncoding(e) => write!(f, "unknown encoding `{e}`"),
             Error::ValidationFailed { field } => write!(f, "validation failed for `{field}`"),
             Error::InfiniteRecursion { type_name } => {
                 write!(f, "type `{type_name}` contains itself unconditionally and cannot be parsed")
@@ -392,6 +395,24 @@ pub fn decode(b: &[u8], enc: Encoding) -> Result<Cow<'_, str>> {
     Ok(Cow::Owned(b.iter().map(|&x| if x < 0x80 { char::from(x) } else { high(x) }).collect()))
 }
 
+/// Decodes text in any encoding known to `encoding_rs` (by its WHATWG label:
+/// `Shift_JIS`, `SJIS`, `EUC-JP`, `GBK`...). Malformed sequences become
+/// U+FFFD.
+pub fn decode_label<'b>(b: &'b [u8], label: &'static str) -> Result<Cow<'b, str>> {
+    #[cfg(feature = "encodings")]
+    {
+        match encoding_rs::Encoding::for_label(label.as_bytes()) {
+            Some(enc) => Ok(enc.decode_without_bom_handling(b).0),
+            None => Err(Error::UnknownEncoding(label)),
+        }
+    }
+    #[cfg(not(feature = "encodings"))]
+    {
+        let _ = b;
+        Err(Error::UnknownEncoding(label))
+    }
+}
+
 /// `table` lists the characters for bytes `first..`; `None` outside it.
 fn table_char(table: &str, first: u8, x: u8) -> Option<char> {
     x.checked_sub(first).and_then(|i| table.chars().nth(i as usize))
@@ -548,6 +569,16 @@ pub fn cache<T>(slot: &mut Option<T>, f: impl FnOnce() -> Result<T>) -> Result<&
 /// `a.min` in an expression.
 pub fn min_of(it: impl Iterator<Item = i64>) -> Result<i64> {
     it.min().ok_or(Error::IndexOutOfBounds { index: 0, len: 0 })
+}
+
+/// `a.min` on floats.
+pub fn min_f(it: impl Iterator<Item = f64>) -> Result<f64> {
+    it.reduce(f64::min).ok_or(Error::IndexOutOfBounds { index: 0, len: 0 })
+}
+
+/// `a.max` on floats.
+pub fn max_f(it: impl Iterator<Item = f64>) -> Result<f64> {
+    it.reduce(f64::max).ok_or(Error::IndexOutOfBounds { index: 0, len: 0 })
 }
 
 /// `a.max` in an expression.

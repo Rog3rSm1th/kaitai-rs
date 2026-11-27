@@ -77,10 +77,17 @@ fn unsupported_features_are_named() {
         "meta: {id: t}\nseq:\n  - id: a\n    size: 2\n    process: My-Cipher(3)",
         "invalid processor name `My-Cipher`",
     );
-    assert_err(
-        "meta: {id: t}\nseq:\n  - id: a\n    type: str\n    size: 2\n    encoding: SHIFT_JIS",
-        "encoding `SHIFT_JIS` is not supported",
-    );
+}
+
+#[test]
+fn unknown_encodings_compile_with_a_warning() {
+    let out = kaitai_codegen::compile_str("meta: {id: t}\nseq:\n  - id: a\n    type: str\n    size: 2\n    encoding: NOPE-42")
+        .expect("unknown encodings fail at runtime, not at compile time");
+    assert!(out.warnings.iter().any(|w| w.contains("unknown encoding `NOPE-42`")), "{:?}", out.warnings);
+    // Shift_JIS is known (through encoding_rs): no warning.
+    let out = kaitai_codegen::compile_str("meta: {id: t}\nseq:\n  - id: a\n    type: str\n    size: 2\n    encoding: SJIS")
+        .unwrap();
+    assert!(out.warnings.is_empty(), "{:?}", out.warnings);
 }
 
 #[test]

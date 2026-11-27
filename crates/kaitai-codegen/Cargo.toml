@@ -14,3 +14,4 @@ proc-macro2.workspace = true
 quote.workspace = true
 syn.workspace = true
 prettyplease.workspace = true
+encoding_rs = "0.8"

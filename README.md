@@ -72,7 +72,11 @@ Supported:
   `include`, `consume`, `eos-error`, `pad-right`, `contents`
 - encodings: UTF-8 / ASCII strings are borrowed `&'a str`; ISO-8859-1,
   windows-1252, windows-1251, CP437 and UTF-16 LE/BE strings are
-  `Cow<'a, str>` (borrowed when the text is pure ASCII)
+  `Cow<'a, str>` (borrowed when the text is pure ASCII); any other encoding
+  known to `encoding_rs` (Shift_JIS, EUC-JP, GBK...) is decoded through it
+  (default `encodings` feature of `kaitai-rt`); an unknown encoding compiles
+  with a warning and fails with `Error::UnknownEncoding` when decoded, as with
+  the official compiler
 - computed endianness (`meta/endian: {switch-on, cases}`), inherited by
   nested types
 - `.as<type>` casts (integers, switch-on variants); switch-on values whose

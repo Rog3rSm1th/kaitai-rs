@@ -187,7 +187,7 @@ impl Compiler<'_> {
             ElemTy::Bytes(BytesSpec { source: BytesSource::Owned, .. }) => quote!(::std::vec::Vec<u8>),
             ElemTy::Bytes(_) => quote!(&'a [u8]),
             ElemTy::Str(_, Enc::Utf8) => quote!(&'a str),
-            ElemTy::Str(_, Enc::Decoded(_)) => quote!(::std::borrow::Cow<'a, str>),
+            ElemTy::Str(_, Enc::Decoded(_) | Enc::Label(_)) => quote!(::std::borrow::Cow<'a, str>),
             ElemTy::User { id, boxed: true, .. } => {
                 let t = self.type_ref(*id);
                 quote!(::std::boxed::Box<#t>)
@@ -893,6 +893,7 @@ impl Compiler<'_> {
                 let b = self.emit_bytes(b, cx)?;
                 match enc {
                     Enc::Utf8 => quote!(::kaitai_rt::bytes_to_str(#b)?),
+                    Enc::Label(l) => quote!(::kaitai_rt::decode_label(#b, #l)?),
                     Enc::Decoded(e) => {
                         let e = ident(e);
                         quote!(::kaitai_rt::decode(#b, ::kaitai_rt::Encoding::#e)?)

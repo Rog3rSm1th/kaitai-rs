@@ -363,7 +363,12 @@ impl Parser {
             if self.eat(".") {
                 let name = self.ident()?;
                 if name == "as" && self.eat("<") {
-                    let ty = self.type_name()?;
+                    let mut ty = self.type_name()?;
+                    // `as<u2[]>`
+                    if self.eat("[") {
+                        self.expect("]")?;
+                        ty.push_str("[]");
+                    }
                     self.expect(">")?;
                     e = Expr::Cast { e: Box::new(e), ty };
                 } else if self.eat("(") {

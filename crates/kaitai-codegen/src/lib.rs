@@ -575,6 +575,14 @@ enum Enc {
     Utf8,
     /// Decoded into a `Cow<'a, str>`; the name of a `kaitai_rt::Encoding` variant.
     Decoded(&'static str),
+    /// Decoded by `encoding_rs` (`kaitai_rt::decode_label`), into a
+    /// `Cow<'a, str>`; unknown labels fail at runtime.
+    Label(&'static str),
+}
+
+thread_local! {
+    /// Warnings raised where the compiler is not mutably available.
+    static LATE_WARNINGS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 fn check_encoding(enc: &str, what: &str) -> Result<Enc> {
@@ -586,7 +594,17 @@ fn check_encoding(enc: &str, what: &str) -> Result<Enc> {
         "CP437" | "IBM437" => Enc::Decoded("Cp437"),
         "UTF-16LE" => Enc::Decoded("Utf16Le"),
         "UTF-16BE" => Enc::Decoded("Utf16Be"),
-        _ => bail!("{what}: encoding `{enc}` is not supported"),
+        // Anything else: `encoding_rs` labels, or an unknown encoding that
+        // fails when decoded (as with the official compiler).
+        _ => {
+            if encoding_rs::Encoding::for_label(enc.as_bytes()).is_none() {
+                LATE_WARNINGS.with(|w| {
+                    w.borrow_mut().push(format!("{what}: unknown encoding `{enc}`: decoding it always fails"))
+                });
+            }
+            let _ = what;
+            Enc::Label(Box::leak(enc.to_string().into_boxed_str()))
+        }
     })
 }
 
@@ -1608,9 +1626,11 @@ impl<'s> Compiler<'s> {
             self.root_id,
             prettyplease::unparse(&file)
         );
+        let mut warnings = self.warnings;
+        LATE_WARNINGS.with(|w| warnings.append(&mut w.borrow_mut()));
         Ok(Output {
             code,
-            warnings: self.warnings,
+            warnings,
             dependencies: self.dependencies,
             root_type: self.types[0].rust_name.clone(),
         })
