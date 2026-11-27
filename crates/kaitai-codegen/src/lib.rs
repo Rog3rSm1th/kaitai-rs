@@ -587,6 +587,18 @@ thread_local! {
     static LATE_WARNINGS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
+impl Compiler<'_> {
+    /// Records a warning from code that only has `&self`.
+    fn late_warning(&self, w: String) {
+        LATE_WARNINGS.with(|l| {
+            let mut l = l.borrow_mut();
+            if !l.contains(&w) {
+                l.push(w);
+            }
+        });
+    }
+}
+
 fn check_encoding(enc: &str, what: &str) -> Result<Enc> {
     Ok(match enc.to_ascii_uppercase().replace('_', "-").as_str() {
         "UTF-8" | "UTF8" | "ASCII" | "US-ASCII" => Enc::Utf8,

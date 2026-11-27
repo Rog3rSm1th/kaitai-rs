@@ -670,7 +670,10 @@ impl Compiler<'_> {
             let (_, tt, to) = self.value_result(then, cx)?;
             let (_, ft, fo) = self.value_result(else_, cx)?;
             let owned = if to != Owned::No { to } else { fo };
-            if owned != Owned::No && std::mem::discriminant(&tt) == std::mem::discriminant(&ft) {
+            let same = std::mem::discriminant(&tt) == std::mem::discriminant(&ft)
+                && self.ety_rust_ty(&tt, what).map(|t| t.to_string()).ok()
+                    == self.ety_rust_ty(&ft, what).map(|t| t.to_string()).ok();
+            if owned != Owned::No && same {
                 let c = self.bool_expr(cond, cx)?;
                 let t = self.value_result(then, cx)?.0;
                 let f = self.value_result(else_, cx)?.0;
@@ -821,7 +824,22 @@ impl Compiler<'_> {
         // `(c ? a : b).x` -> `c ? a.x : b.x`: keeps temporaries out of `if`
         // branches whose value is borrowed (their drop point differs between
         // Rust editions).
+        // An own value instance that is a ternary is seen through, so that
+        // `obj._io` distributes even when `obj`'s branches have different
+        // struct types.
+        let own_ternary = |t: &Expr| -> Option<Expr> {
+            let Expr::Name(n) = t else { return None };
+            if cx.prior.iter().any(|f| f.ks_id == *n) {
+                return None;
+            }
+            self.types[cx.tid].instances.iter().find(|i| i.ks_id == *n).and_then(|i| match &i.kind {
+                InstKind::Value { expr: e @ Expr::Ternary { .. }, cond: None, enum_id: None } => Some(e.clone()),
+                _ => None,
+            })
+        };
         let distribute = |t: &Expr, rebuild: &dyn Fn(Expr) -> Expr| -> Option<Expr> {
+            let seen = own_ternary(t);
+            let t = seen.as_ref().unwrap_or(t);
             match t {
                 Expr::Ternary { cond, then, else_ } => Some(Expr::Ternary {
                     cond: cond.clone(),
@@ -967,6 +985,21 @@ impl Compiler<'_> {
                         tt,
                     ),
                     (ETy::Opaque(a), ETy::Opaque(b)) if a == b => (quote!((if #c { #t } else { #f })), tt),
+                    // Integer arrays of different element types: as `i64`.
+                    (ETy::Array(a), ETy::Array(b))
+                        if std::mem::discriminant(&**a) != std::mem::discriminant(&**b)
+                            || self.elem_rust_ty(a).to_string() != self.elem_rust_ty(b).to_string() =>
+                    {
+                        let int = |e: &ElemTy| matches!(e, ElemTy::Prim(p) if !p.float) || matches!(e, ElemTy::Bits(..));
+                        if !(int(a) && int(b)) {
+                            bail!("{what}: ternary branches are arrays of different types");
+                        }
+                        self.temp_struct.set(true);
+                        let elem = ElemTy::Prim(Prim { rust: "i64", method: String::new(), float: false, dyn_methods: None });
+                        let conv = |v: &TokenStream| quote!((#v).iter().map(|x| *x as i64).collect::<::std::vec::Vec<i64>>());
+                        let (tc, fc) = (conv(&t), conv(&f));
+                        (quote!((&(if #c { #tc } else { #fc }))), ETy::Array(Box::new(elem)))
+                    }
                     // An empty literal array: an empty slice.
                     (ETy::Array(el), ETy::LitArray(_, 0)) | (ETy::LitArray(_, 0), ETy::Array(el)) => {
                         let el = el.clone();
@@ -1386,6 +1419,17 @@ impl Compiler<'_> {
             (ETy::Array(_), "size" | "length") | (ETy::Bytes, "size" | "length") => {
                 (quote!((#b.len() as i64)), ETy::Int)
             }
+            (ETy::Array(el), "min" | "max") if matches!(**el, ElemTy::Str(..)) => {
+                let s = match &**el {
+                    ElemTy::Str(_, Enc::Utf8) => quote!(*x),
+                    _ => quote!(&**x),
+                };
+                let f = if name == "min" { quote!(min) } else { quote!(max) };
+                (
+                    quote!((#b).iter().map(|x| -> &str { #s }).#f().ok_or(::kaitai_rt::Error::IndexOutOfBounds { index: 0, len: 0 })?),
+                    ETy::Str,
+                )
+            }
             (ETy::Array(el), "min" | "max") => {
                 let (elem, float) = match &**el {
                     ElemTy::Prim(p) if p.float => (quote!(*x as f64), true),
@@ -1400,6 +1444,13 @@ impl Compiler<'_> {
                     _ => quote!(max_f),
                 };
                 (quote!(::kaitai_rt::#f((#b).iter().map(|x| #elem))?), if float { ETy::Float } else { ETy::Int })
+            }
+            (ETy::LitArray(e, _), "min" | "max") if matches!(**e, ETy::Str) => {
+                let f = if name == "min" { quote!(min) } else { quote!(max) };
+                (
+                    quote!((#b).into_iter().#f().ok_or(::kaitai_rt::Error::IndexOutOfBounds { index: 0, len: 0 })?),
+                    ETy::Str,
+                )
             }
             (ETy::Bytes, "min") => (quote!(::kaitai_rt::min_of((#b).iter().map(|x| *x as i64))?), ETy::Int),
             (ETy::Bytes, "max") => (quote!(::kaitai_rt::max_of((#b).iter().map(|x| *x as i64))?), ETy::Int),

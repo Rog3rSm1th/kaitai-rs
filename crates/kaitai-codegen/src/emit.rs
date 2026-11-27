@@ -394,7 +394,21 @@ impl Compiler<'_> {
         }
         let mut methods = Vec::new();
         for inst in &ti.instances {
-            methods.push(self.emit_instance_method(tid, inst)?);
+            match self.emit_instance_method(tid, inst) {
+                Ok(m) => methods.push(m),
+                // A ternary over different struct types has no Rust type: no
+                // method, but its uses see through it (see `expr`).
+                Err(e) if matches!(&inst.kind, InstKind::Value { expr: Expr::Ternary { .. }, .. })
+                    && e.0.contains("ternary branches have different types") =>
+                {
+                    self.late_warning(format!(
+                        "{}: instance `{}` mixes different types: no method is generated ({e})",
+                        self.label(tid),
+                        inst.ks_id
+                    ));
+                }
+                Err(e) => return Err(e),
+            }
         }
         for f in fields.iter().filter(|f| f.process.is_some()) {
             if matches!(f.elem, ElemTy::User { .. } | ElemTy::Switch(_)) {
