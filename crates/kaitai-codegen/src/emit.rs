@@ -227,6 +227,22 @@ impl Compiler<'_> {
                 Unmatched,
             },
         };
+        // Canonical value for the conformance harness: unmatched is null.
+        let kv_arms = sw.variants.iter().map(|(v, e)| {
+            let v = ident(v);
+            match e {
+                ElemTy::Prim(_) | ElemTy::Bits(..) | ElemTy::Bytes(_) | ElemTy::Str(..) => {
+                    quote!(#name::#v(x) => ::kaitai_rt::kst::ToKv::to_kv(x),)
+                }
+                ElemTy::Enum { .. } => quote!(#name::#v(x) => ::kaitai_rt::kst::Kv::Int(x.to_i64() as i128),),
+                _ => quote!(#name::#v(_) => ::kaitai_rt::kst::Kv::Str(::std::string::String::from("<struct>")),),
+            }
+        });
+        let kv_extra = match sw.fallback {
+            SwitchFallback::Default(_) => quote!(),
+            SwitchFallback::Raw => quote!(#name::Raw(b) => ::kaitai_rt::kst::ToKv::to_kv(b),),
+            SwitchFallback::Unmatched => quote!(#name::Unmatched => ::kaitai_rt::kst::Kv::Null,),
+        };
         quote! {
             #[doc = #doc]
             #[derive(Debug, Clone, PartialEq)]
@@ -234,6 +250,23 @@ impl Compiler<'_> {
             pub enum #name #lt {
                 #(#vars)*
                 #extra
+            }
+
+            #[doc(hidden)]
+            impl #lt ::kaitai_rt::kst::ToKv for #name #lt {
+                fn to_kv(&self) -> ::kaitai_rt::kst::Kv {
+                    match self {
+                        #(#kv_arms)*
+                        #kv_extra
+                    }
+                }
+            }
+
+            #[doc(hidden)]
+            impl #lt ::kaitai_rt::kst::ToKv for &#name #lt {
+                fn to_kv(&self) -> ::kaitai_rt::kst::Kv {
+                    ::kaitai_rt::kst::ToKv::to_kv(*self)
+                }
             }
         }
     }
@@ -386,15 +419,20 @@ impl Compiler<'_> {
                 };
                 let (on, on_ty) = self.expr(on, &cx)?;
                 let mut arms = Vec::new();
+                let mut default = quote!(_ => return Err(::kaitai_rt::Error::UndecidedEndianness),);
                 for (key, e) in cases {
-                    let pat = self.case_pattern(key, &on_ty, &cx)?;
                     let le = *e == Endian::Le;
+                    if matches!(key, Expr::Name(n) if n == "_") {
+                        default = quote!(_ => #le,);
+                        continue;
+                    }
+                    let pat = self.case_pattern(key, &on_ty, &cx)?;
                     arms.push(quote!(#pat => #le,));
                 }
                 prelude = quote! {
                     let _is_le: bool = match #on {
                         #(#arms)*
-                        _ => return Err(::kaitai_rt::Error::UndecidedEndianness),
+                        #default
                     };
                 };
             }
@@ -642,14 +680,23 @@ impl Compiler<'_> {
             }
             None => quote!(),
         };
-        let value = self.emit_field_value(field, &Cx { type_io: true, ..*cx })?;
-        Ok(quote!({
+        // `if:` is checked before seeking (the position may be invalid).
+        let unconditional = Field { cond: None, ..field.clone() };
+        let value = self.emit_field_value(&unconditional, &Cx { type_io: true, ..*cx })?;
+        let block = quote!({
             let mut _pio = (#src).clone();
             #seek
             let _tio: &::kaitai_rt::Reader<'_> = &*io;
             let io = &mut _pio;
             #value
-        }))
+        });
+        Ok(match &field.cond {
+            Some(c) => {
+                let c = self.bool_expr(c, cx)?;
+                quote!(if #c { ::core::option::Option::Some(#block) } else { ::core::option::Option::None })
+            }
+            None => block,
+        })
     }
 
     fn emit_field_read(&self, f: &Field, cx: &Cx) -> Result<TokenStream> {
@@ -1050,7 +1097,11 @@ impl Compiler<'_> {
                     Some(p) => quote!(::core::option::Option::Some(#p)),
                     None => quote!(::core::option::Option::None),
                 };
-                out = quote!(::kaitai_rt::bytes_terminate_or_strip(#out, #t, #inc, #pad));
+                out = if b.term_width == 2 {
+                    quote!(::kaitai_rt::bytes_terminate_or_strip_units(#out, &[#t, #t], #inc, #pad))
+                } else {
+                    quote!(::kaitai_rt::bytes_terminate_or_strip(#out, #t, #inc, #pad))
+                };
             }
             (None, Some(p)) => out = quote!(::kaitai_rt::bytes_strip_right(#out, #p)),
             (None, None) => {}

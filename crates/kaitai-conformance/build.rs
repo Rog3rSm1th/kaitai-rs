@@ -42,6 +42,8 @@ struct Spec {
     data: String,
     asserts: Vec<(String, Option<String>)>,
     exception: Option<String>,
+    /// Extra formats the asserts refer to.
+    imports: Vec<String>,
 }
 
 fn load_spec(path: &Path) -> Result<Spec, String> {
@@ -63,7 +65,11 @@ fn load_spec(path: &Path) -> Result<Spec, String> {
             asserts.push((actual, expected));
         }
     }
-    Ok(Spec { id, data, asserts, exception })
+    let imports = match v.get("imports") {
+        Some(Value::Sequence(items)) => items.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+        _ => Vec::new(),
+    };
+    Ok(Spec { id, data, asserts, exception, imports })
 }
 
 /// The tested format, with one `value` instance per assert side.
@@ -71,6 +77,14 @@ fn instrumented_ksy(ksy: &Path, spec: &Spec) -> Result<String, String> {
     let text = std::fs::read_to_string(ksy).map_err(|e| format!("cannot read format: {e}"))?;
     let mut v: Value = serde_yaml::from_str(&text).map_err(|e| e.to_string())?;
     let root = v.as_mapping_mut().ok_or("format is not a mapping")?;
+    if !spec.imports.is_empty() {
+        let meta = root.entry("meta".into()).or_insert_with(|| Value::Mapping(Mapping::new()));
+        let meta = meta.as_mapping_mut().ok_or("meta is not a mapping")?;
+        let imports = meta.entry("imports".into()).or_insert_with(|| Value::Sequence(Vec::new()));
+        if let Value::Sequence(list) = imports {
+            list.extend(spec.imports.iter().map(|i| Value::String(i.clone())));
+        }
+    }
     let instances = root.entry("instances".into()).or_insert_with(|| Value::Mapping(Mapping::new()));
     let instances = instances.as_mapping_mut().ok_or("instances is not a mapping")?;
     for (i, (actual, expected)) in spec.asserts.iter().enumerate() {
@@ -80,7 +94,8 @@ fn instrumented_ksy(ksy: &Path, spec: &Spec) -> Result<String, String> {
             Value::Mapping(m)
         };
         instances.insert(format!("kst_actual_{i}").into(), inst(actual));
-        if let Some(e) = expected {
+        // `expected: null`: the value is absent (checked in the test).
+        if let Some(e) = expected.as_ref().filter(|e| e.as_str() != "null") {
             instances.insert(format!("kst_expected_{i}").into(), inst(e));
         }
     }
@@ -95,7 +110,10 @@ fn main() {
     let (specs_dir, formats, data_dir) = (root.join("spec/ks"), root.join("formats"), root.join("src"));
     println!("cargo:rerun-if-changed={}", root.display());
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
-    let opts = kaitai_codegen::Options { import_paths: vec![formats.clone()] };
+    // The official test setup imports from `formats/ks_path`; some formats
+    // also use the gallery (`/common/...`).
+    let gallery = manifest.join("../../vendor/kaitai_struct_formats");
+    let opts = kaitai_codegen::Options { import_paths: vec![formats.join("ks_path"), formats.clone(), gallery] };
 
     let mut specs: Vec<PathBuf> = std::fs::read_dir(&specs_dir)
         .expect("spec directory")
@@ -113,8 +131,9 @@ fn main() {
             continue;
         }
         let compiled = load_spec(path).and_then(|spec| {
-            let ksy = instrumented_ksy(&formats.join(format!("{}.ksy", spec.id)), &spec)?;
-            let output = kaitai_codegen::compile_str_with(&ksy, &opts).map_err(|e| e.to_string())?;
+            let ksy_path = formats.join(format!("{}.ksy", spec.id));
+            let ksy = instrumented_ksy(&ksy_path, &spec)?;
+            let output = kaitai_codegen::compile_str_at(&ksy, &ksy_path, &opts).map_err(|e| e.to_string())?;
             Ok((spec, output))
         });
         let (spec, output) = match compiled {
@@ -146,6 +165,10 @@ fn main() {
         for (i, (actual, expected)) in spec.asserts.iter().enumerate() {
             let label = format!("`{actual}`");
             match expected {
+                Some(e) if e == "null" => writeln!(
+                    out,
+                    "    match r.kst_actual_{i}() {{\n        Err(::kaitai_rt::Error::MissingField(_)) => {{}}\n        Ok(v) if (&W(&v)).kv() == ::kaitai_rt::kst::Kv::Null => {{}}\n        other => failures.push(format!(\"{{}}: expected null, got {{:?}}\", {label:?}, other.map(|v| (&W(&v)).kv()))),\n    }}"
+                ),
                 Some(_) => writeln!(
                     out,
                     "    match (r.kst_actual_{i}(), r.kst_expected_{i}()) {{\n        (Ok(a), Ok(e)) => if let Err(m) = check((&W(&a)).kv(), (&W(&e)).kv()) {{ failures.push(format!(\"{{}}: {{m}}\", {label:?})); }}\n        (a, e) => failures.push(format!(\"{{}}: {{:?}} / {{:?}}\", {label:?}, a.err(), e.err())),\n    }}"

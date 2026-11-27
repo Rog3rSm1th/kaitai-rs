@@ -472,6 +472,19 @@ pub fn bytes_terminate_or_strip(b: &[u8], term: u8, include: bool, pad: Option<u
     }
 }
 
+/// Like [`bytes_terminate_or_strip`] with a multi-byte terminator (UTF-16),
+/// searched at multiples of its length.
+pub fn bytes_terminate_or_strip_units<'b>(b: &'b [u8], term: &[u8], include: bool, pad: Option<u8>) -> &'b [u8] {
+    let n = term.len();
+    match (0..b.len() / n).map(|i| i * n).find(|&i| &b[i..i + n] == term) {
+        Some(i) => &b[..if include { i + n } else { i }],
+        None => match pad {
+            Some(p) => bytes_strip_right(b, p),
+            None => b,
+        },
+    }
+}
+
 /// Cuts the buffer at the first terminator.
 #[inline]
 pub fn bytes_terminate(b: &[u8], term: u8, include: bool) -> &[u8] {

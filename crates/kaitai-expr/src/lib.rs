@@ -188,16 +188,46 @@ fn lex(src: &str) -> Result<Vec<(usize, Tok)>> {
                         closed = Some(i + 1 + j);
                         break;
                     }
-                    '\\' => match chars.next().map(|(_, e)| e) {
-                        Some('n') => s.push('\n'),
-                        Some('t') => s.push('\t'),
-                        Some('r') => s.push('\r'),
-                        Some('0') => s.push('\0'),
-                        Some('\\') => s.push('\\'),
-                        Some('"') => s.push('"'),
-                        Some('\'') => s.push('\''),
-                        _ => return err(i + 1 + j, "unsupported escape sequence"),
-                    },
+                    '\\' => {
+                        let at = i + 1 + j;
+                        let hex = |n: usize, chars: &mut std::str::CharIndices| -> Result<u32> {
+                            let digits: String = (0..n).filter_map(|_| chars.next().map(|(_, c)| c)).collect();
+                            u32::from_str_radix(&digits, 16).or_else(|_| err(at, "invalid escape sequence"))
+                        };
+                        match chars.next().map(|(_, e)| e) {
+                            Some('n') => s.push('\n'),
+                            Some('t') => s.push('\t'),
+                            Some('r') => s.push('\r'),
+                            Some('a') => s.push('\u{7}'),
+                            Some('b') => s.push('\u{8}'),
+                            Some('f') => s.push('\u{c}'),
+                            Some('v') => s.push('\u{b}'),
+                            Some('e') => s.push('\u{1b}'),
+                            Some('\\') => s.push('\\'),
+                            Some('"') => s.push('"'),
+                            Some('\'') => s.push('\''),
+                            Some('x') => s.push(char::from_u32(hex(2, &mut chars)?).unwrap_or('\u{fffd}')),
+                            Some('u') => match char::from_u32(hex(4, &mut chars)?) {
+                                Some(c) => s.push(c),
+                                None => return err(at, "invalid \\u escape"),
+                            },
+                            // Octal: `\0`, `\12`, `\177`.
+                            Some(d @ '0'..='7') => {
+                                let mut v = d.to_digit(8).unwrap();
+                                for _ in 0..2 {
+                                    match chars.clone().next() {
+                                        Some((_, c @ '0'..='7')) => {
+                                            v = v * 8 + c.to_digit(8).unwrap();
+                                            chars.next();
+                                        }
+                                        _ => break,
+                                    }
+                                }
+                                s.push(char::from_u32(v).unwrap_or('\u{fffd}'));
+                            }
+                            _ => return err(at, "unsupported escape sequence"),
+                        }
+                    }
                     _ => s.push(ch),
                 }
             }
@@ -485,6 +515,7 @@ mod tests {
         assert_eq!(parse("1.to_s").unwrap(), Expr::Attr { e: i(1), name: "to_s".into() });
         assert_eq!(parse("'a\\b'").unwrap(), Expr::Str("a\\b".into()));
         assert_eq!(parse("\"a\\nb\"").unwrap(), Expr::Str("a\nb".into()));
+        assert_eq!(parse("\"\\u00a3\\x41\\101\\0\"").unwrap(), Expr::Str("\u{a3}AA\0".into()));
         assert_eq!(parse("[1, 2]").unwrap(), Expr::Array(vec![Expr::Int(1), Expr::Int(2)]));
     }
 

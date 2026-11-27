@@ -427,7 +427,9 @@ impl Compiler<'_> {
                 }
             }
         };
-        if root && target == cx.tid {
+        // `_root` is the current object for the root type, unless it is also
+        // nested somewhere (recursion): then instances receive it.
+        if root && target == cx.tid && (!cx.self_mode || self.parents[target].is_empty()) {
             return self.expr(&rest_expr, cx);
         }
         // `_root.a.b` seen from the type of `_root.a`, when it is the only
@@ -488,7 +490,7 @@ impl Compiler<'_> {
                 if is_constant(&value) {
                     return Ok((value, ety));
                 }
-                let unsized_bytes = || BytesSpec { source: BytesSource::Eos, pad_right: None, terminate: None };
+                let unsized_bytes = || BytesSpec { source: BytesSource::Eos, pad_right: None, terminate: None, term_width: 1 };
                 let (elem, repeat) = match ety {
                     ETy::Int => (
                         ElemTy::Prim(Prim { rust: "i64", method: String::new(), float: false, dyn_methods: None }),
@@ -531,7 +533,11 @@ impl Compiler<'_> {
                         repeat,
                         cond: None,
                     };
+                // The root type nested in itself: its `_root` is not known
+                // when it is parsed on its own, so instances receive it.
+                let nested_root = root && target == cx.tid;
                 let kind = match (field.is_scalar(), cx.self_mode) {
+                    (_, true) if nested_root => CtxKind::MethodArg,
                     (true, _) => CtxKind::Stored,
                     (false, false) => CtxKind::Ref,
                     (false, true) => CtxKind::MethodArg,

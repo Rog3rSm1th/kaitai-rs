@@ -75,6 +75,14 @@ pub fn compile_str_with(src: &str, opts: &Options) -> Result<Output> {
     Compiler::new(&loaded)?.run()
 }
 
+/// Like [`compile_str_with`], for the contents of the file at `path`:
+/// relative imports are resolved next to it, and it is never imported twice.
+pub fn compile_str_at(src: &str, path: &Path, opts: &Options) -> Result<Output> {
+    let spec = kaitai_ksy::parse(src).map_err(|e| Error(format!("{}: invalid YAML: {e}", path.display())))?;
+    let loaded = load_imports(spec, Some(path), opts)?;
+    Compiler::new(&loaded)?.run()
+}
+
 /// Compiles a `.ksy` file.
 pub fn compile_file(path: impl AsRef<Path>) -> Result<Output> {
     compile_file_with(path, &Options::default())
@@ -202,6 +210,8 @@ struct BytesSpec {
     pad_right: Option<u8>,
     /// Terminator applied after a fixed-size read.
     terminate: Option<(u8, bool)>,
+    /// Width of the terminator in bytes (2 for UTF-16 strings).
+    term_width: u8,
 }
 
 #[derive(Debug, Clone)]
@@ -956,7 +966,7 @@ impl<'s> Compiler<'s> {
             None => bail!("{what}: missing `type`"),
         };
         // Strings and byte arrays have no size here: only their Rust type matters.
-        let unsized_bytes = || BytesSpec { source: BytesSource::Eos, pad_right: None, terminate: None };
+        let unsized_bytes = || BytesSpec { source: BytesSource::Eos, pad_right: None, terminate: None, term_width: 1 };
         let mut elem = match ty {
             "bool" => ElemTy::Bits(1, Endian::Be),
             "str" => ElemTy::Str(unsized_bytes(), Enc::Utf8),
@@ -1113,7 +1123,8 @@ impl<'s> Compiler<'s> {
         what: &str,
     ) -> Result<ElemTy> {
         for k in m.keys() {
-            if !matches!(k.as_str(), Some("switch-on" | "cases")) {
+            let vendor = k.as_str().is_some_and(|k| k.starts_with('-'));
+            if !vendor && !matches!(k.as_str(), Some("switch-on" | "cases")) {
                 bail!("{what}: unexpected key `{k:?}` in `type`");
             }
         }
@@ -1212,6 +1223,7 @@ impl<'s> Compiler<'s> {
                 if let BytesSource::Term { term, include, consume, eos_error } = spec.source {
                     spec.source = BytesSource::TermMulti { term: vec![term, term], include, consume, eos_error };
                 }
+                spec.term_width = 2;
             }
             Ok(ElemTy::Str(spec, enc))
         };
@@ -1270,7 +1282,7 @@ impl<'s> Compiler<'s> {
                     other => bytes.push(value_to_byte(other, what)?),
                 }
             }
-            return Ok(BytesSpec { source: BytesSource::Contents(bytes), pad_right: None, terminate: None });
+            return Ok(BytesSpec { source: BytesSource::Contents(bytes), pad_right: None, terminate: None, term_width: 1 });
         }
         let term = match attr.terminator {
             Some(t) => Some(int_to_u8(t, what)?),
@@ -1293,7 +1305,7 @@ impl<'s> Compiler<'s> {
         } else {
             bail!("{what}: unknown size (`size`, `size-eos`, `terminator` or `contents` is required)");
         };
-        Ok(BytesSpec { source, pad_right, terminate })
+        Ok(BytesSpec { source, pad_right, terminate, term_width: 1 })
     }
 
     /// Nodes of the "stored inline" graph: types, then switch enums.
