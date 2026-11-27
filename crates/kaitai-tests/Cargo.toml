@@ -1,0 +1,11 @@
+[package]
+name = "kaitai-tests"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+kaitai-rt.workspace = true
+
+[build-dependencies]
+kaitai-codegen.workspace = true

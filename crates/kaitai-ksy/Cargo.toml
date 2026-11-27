@@ -1,0 +1,12 @@
+[package]
+name = "kaitai-ksy"
+description = "Modèle de données des fichiers .ksy (Kaitai Struct)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_yaml.workspace = true
+indexmap.workspace = true

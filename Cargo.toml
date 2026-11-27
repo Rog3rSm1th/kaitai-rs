@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+rust-version = "1.77"
+
+[workspace.dependencies]
+kaitai-rt = { path = "crates/kaitai-rt" }
+kaitai-ksy = { path = "crates/kaitai-ksy" }
+kaitai-expr = { path = "crates/kaitai-expr" }
+kaitai-codegen = { path = "crates/kaitai-codegen" }
+serde = { version = "1", features = ["derive"] }
+serde_yaml = "0.9"
+indexmap = { version = "2", features = ["serde"] }
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full"] }
+prettyplease = "0.2"

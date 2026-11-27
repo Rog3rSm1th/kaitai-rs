@@ -1,0 +1,496 @@
+//! Parser du langage d'expressions de Kaitai Struct.
+//!
+//! Priorités (de la plus faible à la plus forte), comme en Python :
+//! `?:` < `or` < `and` < `not` < comparaisons < `|` < `^` < `&`
+//! < `<<` `>>` < `+` `-` < `*` `/` `%` < unaires `-` `~` < `.` `[]` `()`.
+
+use std::fmt;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Expr {
+    Int(i128),
+    Float(f64),
+    Bool(bool),
+    Str(String),
+    /// Identifiant : champ, `_io`, `_root`, `_parent`, `_`, `_index`…
+    Name(String),
+    /// `a::b::valeur` : `path` contient les types puis le nom de l'enum.
+    EnumRef { path: Vec<String>, value: String },
+    Unary { op: UnOp, e: Box<Expr> },
+    Binary { op: BinOp, l: Box<Expr>, r: Box<Expr> },
+    Ternary { cond: Box<Expr>, then: Box<Expr>, else_: Box<Expr> },
+    Attr { e: Box<Expr>, name: String },
+    Call { e: Box<Expr>, name: String, args: Vec<Expr> },
+    Index { e: Box<Expr>, idx: Box<Expr> },
+    Array(Vec<Expr>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnOp {
+    Neg,
+    BitNot,
+    Not,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Shl,
+    Shr,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+}
+
+impl BinOp {
+    pub fn is_comparison(self) -> bool {
+        matches!(self, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseError {
+    pub pos: usize,
+    pub msg: String,
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} (colonne {})", self.msg, self.pos + 1)
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+type Result<T> = std::result::Result<T, ParseError>;
+
+#[derive(Debug, Clone, PartialEq)]
+enum Tok {
+    Int(i128),
+    Float(f64),
+    Str(String),
+    Ident(String),
+    Op(&'static str),
+    Eof,
+}
+
+const OPS: &[&str] = &[
+    "::", "<<", ">>", "<=", ">=", "==", "!=", "<", ">", "+", "-", "*", "/", "%", "&", "|", "^",
+    "~", "?", ":", "(", ")", "[", "]", ",", ".",
+];
+
+fn err<T>(pos: usize, msg: impl Into<String>) -> Result<T> {
+    Err(ParseError { pos, msg: msg.into() })
+}
+
+fn lex(src: &str) -> Result<Vec<(usize, Tok)>> {
+    let b = src.as_bytes();
+    let mut i = 0;
+    let mut out = Vec::new();
+    while i < b.len() {
+        let c = b[i];
+        let start = i;
+        if c.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if c.is_ascii_digit() {
+            let (radix, skip) = match b.get(i + 1) {
+                Some(b'x' | b'X') if c == b'0' => (16, 2),
+                Some(b'b' | b'B') if c == b'0' => (2, 2),
+                Some(b'o' | b'O') if c == b'0' => (8, 2),
+                _ => (10, 0),
+            };
+            i += skip;
+            let ds = i;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                if radix == 10 && (b[i] == b'e' || b[i] == b'E') {
+                    break;
+                }
+                i += 1;
+            }
+            let mut is_float = false;
+            if radix == 10 {
+                if i + 1 < b.len() && b[i] == b'.' && b[i + 1].is_ascii_digit() {
+                    is_float = true;
+                    i += 1;
+                    while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'_') {
+                        i += 1;
+                    }
+                }
+                if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
+                    is_float = true;
+                    i += 1;
+                    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+                        i += 1;
+                    }
+                    while i < b.len() && b[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                }
+            }
+            let text: String = src[ds..i].chars().filter(|&c| c != '_').collect();
+            let tok = if is_float {
+                Tok::Float(text.parse().or_else(|_| err(start, "flottant invalide"))?)
+            } else {
+                Tok::Int(
+                    i128::from_str_radix(&text, radix).or_else(|_| err(start, "entier invalide"))?,
+                )
+            };
+            out.push((start, tok));
+            continue;
+        }
+        if c.is_ascii_alphabetic() || c == b'_' {
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            out.push((start, Tok::Ident(src[start..i].to_string())));
+            continue;
+        }
+        if c == b'\'' {
+            // Chaîne simple : pas d'échappement.
+            let end = src[i + 1..].find('\'').map(|e| i + 1 + e);
+            let Some(end) = end else { return err(start, "chaîne non terminée") };
+            out.push((start, Tok::Str(src[i + 1..end].to_string())));
+            i = end + 1;
+            continue;
+        }
+        if c == b'"' {
+            let mut s = String::new();
+            let mut chars = src[i + 1..].char_indices();
+            let mut closed = None;
+            while let Some((j, ch)) = chars.next() {
+                match ch {
+                    '"' => {
+                        closed = Some(i + 1 + j);
+                        break;
+                    }
+                    '\\' => match chars.next().map(|(_, e)| e) {
+                        Some('n') => s.push('\n'),
+                        Some('t') => s.push('\t'),
+                        Some('r') => s.push('\r'),
+                        Some('0') => s.push('\0'),
+                        Some('\\') => s.push('\\'),
+                        Some('"') => s.push('"'),
+                        Some('\'') => s.push('\''),
+                        _ => return err(i + 1 + j, "échappement non supporté"),
+                    },
+                    _ => s.push(ch),
+                }
+            }
+            let Some(end) = closed else { return err(start, "chaîne non terminée") };
+            out.push((start, Tok::Str(s)));
+            i = end + 1;
+            continue;
+        }
+        match OPS.iter().find(|op| src[i..].starts_with(**op)) {
+            Some(op) => {
+                out.push((start, Tok::Op(op)));
+                i += op.len();
+            }
+            None => return err(start, format!("caractère inattendu `{}`", c as char)),
+        }
+    }
+    out.push((src.len(), Tok::Eof));
+    Ok(out)
+}
+
+struct Parser {
+    toks: Vec<(usize, Tok)>,
+    i: usize,
+}
+
+impl Parser {
+    fn peek(&self) -> &Tok {
+        &self.toks[self.i].1
+    }
+    fn pos(&self) -> usize {
+        self.toks[self.i].0
+    }
+    fn bump(&mut self) -> Tok {
+        let t = self.toks[self.i].1.clone();
+        if self.i + 1 < self.toks.len() {
+            self.i += 1;
+        }
+        t
+    }
+    fn eat(&mut self, op: &str) -> bool {
+        if matches!(self.peek(), Tok::Op(o) if *o == op) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+    fn expect(&mut self, op: &str) -> Result<()> {
+        if self.eat(op) {
+            Ok(())
+        } else {
+            err(self.pos(), format!("`{op}` attendu"))
+        }
+    }
+    fn ident(&mut self) -> Result<String> {
+        match self.bump() {
+            Tok::Ident(s) => Ok(s),
+            _ => err(self.toks[self.i.saturating_sub(1)].0, "identifiant attendu"),
+        }
+    }
+
+    fn expr(&mut self) -> Result<Expr> {
+        let cond = self.binary(0)?;
+        if self.eat("?") {
+            let then = self.expr()?;
+            self.expect(":")?;
+            let else_ = self.expr()?;
+            return Ok(Expr::Ternary { cond: Box::new(cond), then: Box::new(then), else_: Box::new(else_) });
+        }
+        Ok(cond)
+    }
+
+    fn infix(&self) -> Option<(BinOp, u8)> {
+        Some(match self.peek() {
+            Tok::Ident(s) if s == "or" => (BinOp::Or, 2),
+            Tok::Ident(s) if s == "and" => (BinOp::And, 3),
+            Tok::Op(o) => match *o {
+                "==" => (BinOp::Eq, 5),
+                "!=" => (BinOp::Ne, 5),
+                "<" => (BinOp::Lt, 5),
+                "<=" => (BinOp::Le, 5),
+                ">" => (BinOp::Gt, 5),
+                ">=" => (BinOp::Ge, 5),
+                "|" => (BinOp::BitOr, 6),
+                "^" => (BinOp::BitXor, 7),
+                "&" => (BinOp::BitAnd, 8),
+                "<<" => (BinOp::Shl, 9),
+                ">>" => (BinOp::Shr, 9),
+                "+" => (BinOp::Add, 10),
+                "-" => (BinOp::Sub, 10),
+                "*" => (BinOp::Mul, 11),
+                "/" => (BinOp::Div, 11),
+                "%" => (BinOp::Mod, 11),
+                _ => return None,
+            },
+            _ => return None,
+        })
+    }
+
+    fn binary(&mut self, min: u8) -> Result<Expr> {
+        let mut lhs = self.prefix()?;
+        while let Some((op, bp)) = self.infix() {
+            if bp < min {
+                break;
+            }
+            self.bump();
+            let rhs = self.binary(bp + 1)?;
+            lhs = Expr::Binary { op, l: Box::new(lhs), r: Box::new(rhs) };
+        }
+        Ok(lhs)
+    }
+
+    fn prefix(&mut self) -> Result<Expr> {
+        let (op, bp) = match self.peek() {
+            Tok::Ident(s) if s == "not" => (UnOp::Not, 4),
+            Tok::Op("-") => (UnOp::Neg, 12),
+            Tok::Op("~") => (UnOp::BitNot, 12),
+            _ => return self.postfix(),
+        };
+        self.bump();
+        let e = self.binary(bp)?;
+        Ok(Expr::Unary { op, e: Box::new(e) })
+    }
+
+    fn postfix(&mut self) -> Result<Expr> {
+        let mut e = self.primary()?;
+        loop {
+            if self.eat(".") {
+                let name = self.ident()?;
+                if self.eat("(") {
+                    let args = self.list(")")?;
+                    e = Expr::Call { e: Box::new(e), name, args };
+                } else {
+                    e = Expr::Attr { e: Box::new(e), name };
+                }
+            } else if self.eat("[") {
+                let idx = self.expr()?;
+                self.expect("]")?;
+                e = Expr::Index { e: Box::new(e), idx: Box::new(idx) };
+            } else {
+                return Ok(e);
+            }
+        }
+    }
+
+    fn list(&mut self, close: &str) -> Result<Vec<Expr>> {
+        let mut items = Vec::new();
+        if self.eat(close) {
+            return Ok(items);
+        }
+        loop {
+            items.push(self.expr()?);
+            if self.eat(close) {
+                return Ok(items);
+            }
+            self.expect(",")?;
+        }
+    }
+
+    fn primary(&mut self) -> Result<Expr> {
+        let pos = self.pos();
+        match self.bump() {
+            Tok::Int(v) => Ok(Expr::Int(v)),
+            Tok::Float(v) => Ok(Expr::Float(v)),
+            Tok::Str(s) => Ok(Expr::Str(s)),
+            Tok::Ident(s) if s == "true" => Ok(Expr::Bool(true)),
+            Tok::Ident(s) if s == "false" => Ok(Expr::Bool(false)),
+            Tok::Ident(first) => {
+                if !matches!(self.peek(), Tok::Op("::")) {
+                    return Ok(Expr::Name(first));
+                }
+                let mut path = vec![first];
+                while self.eat("::") {
+                    path.push(self.ident()?);
+                }
+                let value = path.pop().expect("au moins deux segments");
+                Ok(Expr::EnumRef { path, value })
+            }
+            Tok::Op("(") => {
+                let e = self.expr()?;
+                self.expect(")")?;
+                Ok(e)
+            }
+            Tok::Op("[") => Ok(Expr::Array(self.list("]")?)),
+            Tok::Eof => err(pos, "fin d'expression inattendue"),
+            t => err(pos, format!("jeton inattendu {t:?}")),
+        }
+    }
+}
+
+/// Analyse une expression Kaitai.
+pub fn parse(src: &str) -> Result<Expr> {
+    let mut p = Parser { toks: lex(src)?, i: 0 };
+    let e = p.expr()?;
+    if *p.peek() != Tok::Eof {
+        return err(p.pos(), "jeton en trop");
+    }
+    Ok(e)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn n(s: &str) -> Box<Expr> {
+        Box::new(Expr::Name(s.into()))
+    }
+    fn i(v: i128) -> Box<Expr> {
+        Box::new(Expr::Int(v))
+    }
+
+    #[test]
+    fn precedence() {
+        assert_eq!(
+            parse("a + b * 2").unwrap(),
+            Expr::Binary {
+                op: BinOp::Add,
+                l: n("a"),
+                r: Box::new(Expr::Binary { op: BinOp::Mul, l: n("b"), r: i(2) })
+            }
+        );
+        // `&` lie plus fort que `==` (comme en Python, contrairement au C).
+        assert_eq!(
+            parse("flags & 1 == 1").unwrap(),
+            Expr::Binary {
+                op: BinOp::Eq,
+                l: Box::new(Expr::Binary { op: BinOp::BitAnd, l: n("flags"), r: i(1) }),
+                r: i(1)
+            }
+        );
+        assert_eq!(
+            parse("not a and b").unwrap(),
+            Expr::Binary {
+                op: BinOp::And,
+                l: Box::new(Expr::Unary { op: UnOp::Not, e: n("a") }),
+                r: n("b")
+            }
+        );
+        assert_eq!(
+            parse("a - b - c").unwrap(),
+            Expr::Binary {
+                op: BinOp::Sub,
+                l: Box::new(Expr::Binary { op: BinOp::Sub, l: n("a"), r: n("b") }),
+                r: n("c")
+            }
+        );
+    }
+
+    #[test]
+    fn literals() {
+        assert_eq!(parse("0xff_ff").unwrap(), Expr::Int(0xffff));
+        assert_eq!(parse("0b101").unwrap(), Expr::Int(5));
+        assert_eq!(parse("1.5e2").unwrap(), Expr::Float(150.0));
+        assert_eq!(parse("'a\\b'").unwrap(), Expr::Str("a\\b".into()));
+        assert_eq!(parse("\"a\\nb\"").unwrap(), Expr::Str("a\nb".into()));
+        assert_eq!(parse("[1, 2]").unwrap(), Expr::Array(vec![Expr::Int(1), Expr::Int(2)]));
+    }
+
+    #[test]
+    fn postfix_and_enums() {
+        assert_eq!(
+            parse("hdr.entries[i].len").unwrap(),
+            Expr::Attr {
+                e: Box::new(Expr::Index {
+                    e: Box::new(Expr::Attr { e: n("hdr"), name: "entries".into() }),
+                    idx: n("i")
+                }),
+                name: "len".into()
+            }
+        );
+        assert_eq!(
+            parse("kind == chunk::kinds::ihdr").unwrap(),
+            Expr::Binary {
+                op: BinOp::Eq,
+                l: n("kind"),
+                r: Box::new(Expr::EnumRef {
+                    path: vec!["chunk".into(), "kinds".into()],
+                    value: "ihdr".into()
+                })
+            }
+        );
+        assert_eq!(
+            parse("name.to_i(16)").unwrap(),
+            Expr::Call { e: n("name"), name: "to_i".into(), args: vec![Expr::Int(16)] }
+        );
+    }
+
+    #[test]
+    fn ternary() {
+        assert_eq!(
+            parse("a > 0 ? 1 : b ? 2 : 3").unwrap(),
+            Expr::Ternary {
+                cond: Box::new(Expr::Binary { op: BinOp::Gt, l: n("a"), r: i(0) }),
+                then: i(1),
+                else_: Box::new(Expr::Ternary { cond: n("b"), then: i(2), else_: i(3) })
+            }
+        );
+    }
+
+    #[test]
+    fn errors() {
+        assert!(parse("a +").is_err());
+        assert!(parse("(a").is_err());
+        assert!(parse("a b").is_err());
+        assert!(parse("'abc").is_err());
+    }
+}
