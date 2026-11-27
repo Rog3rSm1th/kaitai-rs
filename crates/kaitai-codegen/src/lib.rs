@@ -489,6 +489,8 @@ struct Compiler<'s> {
     /// (tokens of the struct holding it, type of that struct). Gives the
     /// `_parent` of a method call receiver.
     owners: RefCell<HashMap<(usize, String), (proc_macro2::TokenStream, usize)>>,
+    /// `struct` parameters to resolve from their callers: (type, param id).
+    any_struct_params: Vec<(usize, String)>,
     /// Fields that would recurse forever (see `infinite_fields`).
     infinite: HashSet<(usize, usize)>,
     /// Types that store each type inline (for `_parent`).
@@ -697,6 +699,7 @@ impl<'s> Compiler<'s> {
             owners: RefCell::new(HashMap::new()),
             parents: Vec::new(),
             infinite: HashSet::new(),
+            any_struct_params: Vec::new(),
             temp_struct: Cell::new(false),
             temp_bytes: Cell::new(false),
             temp_self: Cell::new(false),
@@ -989,10 +992,22 @@ impl<'s> Compiler<'s> {
         };
         // Strings and byte arrays have no size here: only their Rust type matters.
         let unsized_bytes = || BytesSpec { source: BytesSource::Eos, pad_right: None, terminate: None, term_width: 1 };
+        // `T[]`: an array parameter (a `Vec<T>`).
+        let (ty, repeat) = match ty.strip_suffix("[]") {
+            Some(t) => (t, Repeat::Eos),
+            None => (ty, Repeat::None),
+        };
         let mut elem = match ty {
             "bool" => ElemTy::Bits(1, Endian::Be),
             "str" => ElemTy::Str(unsized_bytes(), Enc::Utf8),
             "bytes" => ElemTy::Bytes(unsized_bytes()),
+            "io" => ElemTy::Stream,
+            // Any struct: its type is resolved from the callers (see
+            // `resolve_struct_params`).
+            "struct" => {
+                self.any_struct_params.push((tid, id.clone()));
+                ElemTy::User { id: usize::MAX, size: None, args: Vec::new(), boxed: false }
+            }
             // The endianness of a parameter is irrelevant: it is never read.
             s => match parse_prim(s, &TypeEndian::Fixed(Endian::Le), Endian::Be, &what)? {
                 Some(p) => p,
@@ -1016,7 +1031,7 @@ impl<'s> Compiler<'s> {
             parent: None,
             doc: attr.doc.clone(),
             elem,
-            repeat: Repeat::None,
+            repeat,
             cond: None,
         })
     }
@@ -1386,6 +1401,74 @@ impl<'s> Compiler<'s> {
     // Phase 2b: a type stored inline in itself (directly or through other
     // types / switch enums) would have an infinite size. Every inline edge
     // that closes such a cycle is boxed.
+    /// A `struct` parameter takes the type its callers pass: it must be the
+    /// same struct type everywhere.
+    fn resolve_struct_params(&mut self) -> Result<()> {
+        let pending = std::mem::take(&mut self.any_struct_params);
+        let mut unresolved: Vec<(usize, String)> = pending.clone();
+        // Several rounds: a `struct` parameter may be passed on to another.
+        for _ in 0..8 {
+            let mut resolved = Vec::new();
+            for (callee, pname) in &unresolved {
+                let index = self.types[*callee].fields.iter().filter(|f| f.param).position(|f| f.ks_id == *pname);
+                let Some(index) = index else { continue };
+                let mut found: HashSet<usize> = HashSet::new();
+                let mut unknown = false;
+                for (caller, ti) in self.types.iter().enumerate() {
+                    let inst_fields = ti.instances.iter().filter_map(|i| match &i.kind {
+                        InstKind::Parse { field, .. } => Some(&**field),
+                        InstKind::Value { .. } => None,
+                    });
+                    for f in ti.fields.iter().chain(inst_fields) {
+                        let ElemTy::User { id, args, .. } = &f.elem else { continue };
+                        if id != callee {
+                            continue;
+                        }
+                        let Some(arg) = args.get(index) else { continue };
+                        let ty = match arg {
+                            Expr::Name(n) if n == "_root" => Some(self.root_of(caller)),
+                            Expr::Name(n) => match self.types[caller].fields.iter().find(|f| f.ks_id == *n) {
+                                Some(f) if f.param => match &f.elem {
+                                    ElemTy::User { id, .. } if *id != usize::MAX => Some(*id),
+                                    _ => None,
+                                },
+                                _ => self.static_type(arg, caller),
+                            },
+                            _ => self.static_type(arg, caller),
+                        };
+                        match ty {
+                            Some(t) => {
+                                found.insert(t);
+                            }
+                            None => unknown = true,
+                        }
+                    }
+                }
+                if !unknown && found.len() == 1 {
+                    resolved.push((*callee, pname.clone(), *found.iter().next().expect("one type")));
+                }
+            }
+            if resolved.is_empty() {
+                break;
+            }
+            for (callee, pname, t) in resolved {
+                if let Some(f) = self.types[callee].fields.iter_mut().find(|f| f.ks_id == pname) {
+                    if let ElemTy::User { id, .. } = &mut f.elem {
+                        *id = t;
+                    }
+                }
+                unresolved.retain(|(c, p)| !(*c == callee && *p == pname));
+            }
+        }
+        if let Some((callee, pname)) = unresolved.first() {
+            bail!(
+                "{}: parameter `{pname}` of type `struct`: its callers must all pass the same struct type",
+                self.label(*callee)
+            );
+        }
+        Ok(())
+    }
+
     /// A type that contains itself through fields that are always present,
     /// unsized and not repeated can never be parsed (it would recurse
     /// forever). Returns the fields `(type, index)` entering such a cycle.
@@ -1583,6 +1666,7 @@ impl<'s> Compiler<'s> {
 
     fn run(mut self) -> Result<Output> {
         self.resolve_fields()?;
+        self.resolve_struct_params()?;
         self.box_recursion();
         for (t, i) in self.infinite_fields() {
             let what = format!("{}: `{}`", self.label(t), self.types[t].fields[i].ks_id);

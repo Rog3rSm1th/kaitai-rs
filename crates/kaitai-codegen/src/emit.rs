@@ -1092,6 +1092,18 @@ impl Compiler<'_> {
                 out.push(t);
                 continue;
             }
+            // Array parameters: the callee keeps its own `Vec`.
+            if !matches!(p.repeat, Repeat::None) {
+                let elem_ty = self.elem_rust_ty(&p.elem);
+                out.push(match &ty {
+                    ETy::Array(_) => quote!((#t).to_vec()),
+                    ETy::LitArray(..) => {
+                        quote!((#t).iter().map(|x| *x as #elem_ty).collect::<::std::vec::Vec<_>>())
+                    }
+                    _ => bail!("{what}: argument `{}` expects an array, found {}", p.ks_id, ty.name()),
+                });
+                continue;
+            }
             let mismatch = || -> Result<TokenStream> {
                 bail!("{what}: argument `{}` expects a different type, found {}", p.ks_id, ty.name())
             };
