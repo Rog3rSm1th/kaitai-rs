@@ -102,8 +102,9 @@ pub type Result<T, E = Error> = core::result::Result<T, E>;
 pub struct Reader<'a> {
     data: &'a [u8],
     pos: usize,
-    bits: u64,
-    bits_left: u32,
+    /// Bits of the current byte not read yet (bit fields), and their count.
+    bits: u8,
+    bits_left: u8,
 }
 
 macro_rules! read_prim {
@@ -161,10 +162,11 @@ impl<'a> Reader<'a> {
     /// makes no progress.
     #[inline]
     pub fn mark(&self) -> (usize, u32) {
-        (self.pos, self.bits_left)
+        (self.pos, u32::from(self.bits_left))
     }
 
     /// Moves to absolute position `pos` (`pos == size` is allowed).
+    #[inline]
     pub fn seek(&mut self, pos: usize) -> Result<()> {
         if pos > self.data.len() {
             return Err(Error::SeekOutOfBounds { pos, size: self.data.len() });
@@ -235,45 +237,47 @@ impl<'a> Reader<'a> {
     }
 
     /// Reads an `n`-bit integer (1..=64), most significant bits first.
+    #[inline]
     pub fn read_bits_int_be(&mut self, n: u32) -> Result<u64> {
         debug_assert!((1..=64).contains(&n));
-        let bits_needed = n as i32 - self.bits_left as i32;
-        let new_bits_left = (-bits_needed).rem_euclid(8) as u32;
-        let res = if bits_needed > 0 {
-            let bytes_needed = ((bits_needed - 1) / 8 + 1) as usize;
-            let buf = self.take(bytes_needed)?;
-            let acc = buf.iter().fold(0u128, |acc, &b| (acc << 8) | b as u128);
-            let r = (acc >> new_bits_left) | ((self.bits as u128) << bits_needed);
-            self.bits = (acc & ((1u128 << new_bits_left) - 1)) as u64;
-            r as u64
-        } else {
-            let r = self.bits >> (-bits_needed) as u32;
-            self.bits &= (1u64 << new_bits_left) - 1;
-            r
-        };
-        self.bits_left = new_bits_left;
-        Ok(res)
+        let left = u32::from(self.bits_left);
+        if n <= left {
+            // Served from the bits of the current byte.
+            let rest = left - n;
+            self.bits_left = rest as u8;
+            let r = u64::from(self.bits) >> rest;
+            self.bits &= ((1u16 << rest) - 1) as u8;
+            return Ok(r);
+        }
+        let need = n - left; // 1..=64: at most 8 more bytes
+        let buf = self.take(need.div_ceil(8) as usize)?;
+        let acc = buf.iter().fold(0u64, |a, &b| (a << 8) | u64::from(b));
+        let extra = buf.len() as u32 * 8 - need; // 0..=7 bits kept
+        let r = ((u128::from(self.bits) << need) | u128::from(acc >> extra)) as u64;
+        self.bits = (acc & ((1 << extra) - 1)) as u8;
+        self.bits_left = extra as u8;
+        Ok(r)
     }
 
     /// Reads an `n`-bit integer (1..=64), least significant bits first.
+    #[inline]
     pub fn read_bits_int_le(&mut self, n: u32) -> Result<u64> {
         debug_assert!((1..=64).contains(&n));
-        let bits_needed = n as i32 - self.bits_left as i32;
-        let new_bits_left = (-bits_needed).rem_euclid(8) as u32;
-        let res = if bits_needed > 0 {
-            let bytes_needed = ((bits_needed - 1) / 8 + 1) as usize;
-            let buf = self.take(bytes_needed)?;
-            let acc = buf.iter().enumerate().fold(0u128, |acc, (i, &b)| acc | ((b as u128) << (i * 8)));
-            let r = (acc << self.bits_left) | self.bits as u128;
-            self.bits = (acc >> bits_needed) as u64;
-            r
-        } else {
-            let r = self.bits as u128;
-            self.bits >>= n;
-            r
-        };
-        self.bits_left = new_bits_left;
-        Ok((res & ((1u128 << n) - 1)) as u64)
+        let left = u32::from(self.bits_left);
+        if n <= left {
+            let r = u64::from(self.bits) & ((1 << n) - 1);
+            self.bits = (u16::from(self.bits) >> n) as u8;
+            self.bits_left = (left - n) as u8;
+            return Ok(r);
+        }
+        let need = n - left;
+        let buf = self.take(need.div_ceil(8) as usize)?;
+        let acc = buf.iter().rev().fold(0u64, |a, &b| (a << 8) | u64::from(b));
+        let extra = buf.len() as u32 * 8 - need;
+        let r = ((u128::from(acc) << left) | u128::from(self.bits)) as u64 & (u64::MAX >> (64 - n));
+        self.bits = (u128::from(acc) >> need) as u8;
+        self.bits_left = extra as u8;
+        Ok(r)
     }
 
     /// Reads `n` bytes without copying.
@@ -294,6 +298,7 @@ impl<'a> Reader<'a> {
 
     /// Reads up to a multi-byte terminator (UTF-16 `strz`), searched at
     /// multiples of its length.
+    #[inline]
     pub fn read_bytes_term_multi(
         &mut self,
         term: &[u8],
@@ -321,7 +326,7 @@ impl<'a> Reader<'a> {
     pub fn read_bytes_term(&mut self, term: u8, include: bool, consume: bool, eos_error: bool) -> Result<&'a [u8]> {
         self.align_to_byte();
         let rest = &self.data[self.pos..];
-        match rest.iter().position(|&b| b == term) {
+        match find_byte(rest, term) {
             Some(i) => {
                 self.pos += if consume { i + 1 } else { i };
                 Ok(&rest[..if include { i + 1 } else { i }])
@@ -335,6 +340,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Checks fixed contents (signature, "magic").
+    #[inline]
     pub fn ensure_fixed_contents(&mut self, expected: &'static [u8]) -> Result<&'a [u8]> {
         self.align_to_byte();
         let pos = self.pos;
@@ -356,6 +362,24 @@ impl<'a> Reader<'a> {
     pub fn substream_full(&mut self) -> Reader<'a> {
         Reader::new(self.read_bytes_full())
     }
+}
+
+/// Position of the first `b` in `hay`, testing 8 bytes at a time.
+#[inline]
+pub fn find_byte(hay: &[u8], b: u8) -> Option<usize> {
+    const LO: u64 = 0x0101_0101_0101_0101;
+    const HI: u64 = 0x8080_8080_8080_8080;
+    let pat = LO * u64::from(b);
+    let mut chunks = hay.chunks_exact(8);
+    for (i, c) in chunks.by_ref().enumerate() {
+        let x = u64::from_le_bytes(c.try_into().expect("8 bytes")) ^ pat;
+        let found = x.wrapping_sub(LO) & !x & HI;
+        if found != 0 {
+            return Some(i * 8 + found.trailing_zeros() as usize / 8);
+        }
+    }
+    let rest = chunks.remainder();
+    rest.iter().position(|&x| x == b).map(|i| hay.len() - rest.len() + i)
 }
 
 /// Decodes bytes into a `&str` (UTF-8 or ASCII).
@@ -495,7 +519,7 @@ pub fn bytes_strip_right(b: &[u8], pad: u8) -> &[u8] {
 /// padding is only stripped when there is no terminator.
 #[inline]
 pub fn bytes_terminate_or_strip(b: &[u8], term: u8, include: bool, pad: Option<u8>) -> &[u8] {
-    match b.iter().position(|&x| x == term) {
+    match find_byte(b, term) {
         Some(i) => &b[..if include { i + 1 } else { i }],
         None => match pad {
             Some(p) => bytes_strip_right(b, p),
@@ -1033,6 +1057,52 @@ macro_rules! include_ksy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn find_byte_matches_position() {
+        let hay: Vec<u8> = (0..300u32).map(|i| (i * 7 % 251) as u8).collect();
+        for b in 0..=255u8 {
+            for start in [0, 1, 5, 13] {
+                let h = &hay[start..];
+                assert_eq!(find_byte(h, b), h.iter().position(|&x| x == b), "byte {b} start {start}");
+            }
+        }
+    }
+
+    /// Bit readers against a bit-by-bit reference, on random widths.
+    #[test]
+    fn bits_reference() {
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rand = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let data: Vec<u8> = (0..4096).map(|_| rand() as u8).collect();
+        let bit = |i: usize, be: bool| (data[i / 8] >> if be { 7 - i % 8 } else { i % 8 }) & 1;
+        for be in [true, false] {
+            let (mut r, mut pos) = (Reader::new(&data), 0usize);
+            loop {
+                let n = (rand() % 64 + 1) as u32;
+                if pos + n as usize > data.len() * 8 {
+                    assert!(if be { r.read_bits_int_be(n) } else { r.read_bits_int_le(n) }.is_err());
+                    break;
+                }
+                let expected = (0..n as usize).fold(0u64, |acc, k| {
+                    let b = u64::from(bit(pos + k, be));
+                    if be {
+                        (acc << 1) | b
+                    } else {
+                        acc | (b << k)
+                    }
+                });
+                let got = if be { r.read_bits_int_be(n) } else { r.read_bits_int_le(n) }.unwrap();
+                assert_eq!(got, expected, "be={be} pos={pos} n={n}");
+                pos += n as usize;
+            }
+        }
+    }
 
     #[test]
     fn error_messages() {

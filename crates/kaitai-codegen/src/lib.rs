@@ -1271,12 +1271,9 @@ impl<'s> Compiler<'s> {
                 }
                 instances.push(self.resolve_instance(tid, name, attr, &what)?);
             }
-            // Instances and processed user types are evaluated by methods,
-            // which need the type's streams.
-            let processed_user =
-                fields.iter().any(|f| f.process.is_some() && matches!(f.elem, ElemTy::User { .. } | ElemTy::Switch(_)));
+            // `stores_io` is set during emission, when a method or an
+            // expression uses the type's streams.
             self.types[tid].fields = fields;
-            self.types[tid].stores_io = !instances.is_empty() || processed_user;
             self.types[tid].instances = instances;
             self.style_warnings(tid);
         }

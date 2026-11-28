@@ -74,6 +74,15 @@ impl<'f> Cx<'f> {
     }
 }
 
+/// Whether generated tokens use the identifier `name`.
+pub(crate) fn mentions(t: &TokenStream, name: &str) -> bool {
+    t.clone().into_iter().any(|tt| match tt {
+        proc_macro2::TokenTree::Ident(i) => i == name,
+        proc_macro2::TokenTree::Group(g) => mentions(&g.stream(), name),
+        _ => false,
+    })
+}
+
 pub(crate) fn int_lit(v: i64) -> TokenStream {
     if v >= 0 {
         let l = Literal::i64_suffixed(v);
@@ -884,12 +893,28 @@ impl Compiler<'_> {
             .map(|p| {
                 let name = names::local(&p.field.ks_id);
                 let ty = self.ref_ty(&p.field, tid);
-                // `&T` -> `&'s T`.
-                let ty: TokenStream = ty.to_string().replacen('&', "&'s ", 1).parse().expect("valid type");
+                // `&T` -> `&'s T`; without a lifetime of its own, the type
+                // ties borrowed arguments to `'s` too (see `method_ret`).
+                let mut ty = ty.to_string().replacen('&', "&'s ", 1);
+                if !self.types[tid].needs_lt {
+                    ty = ty.replace("'_", "'s");
+                }
+                let ty: TokenStream = ty.parse().expect("valid type");
                 quote!(#name: #ty)
             })
             .collect();
         (quote!(<'s>), quote!(&'s self), params)
+    }
+
+    /// Return type of a method of `tid` with generics `sl`: elided lifetimes
+    /// become `'s`, and so does `'a` when the type has no lifetime (the
+    /// result then borrows from the arguments).
+    fn method_ret(&self, tid: usize, ret: TokenStream, sl: &TokenStream) -> TokenStream {
+        let ret = name_lifetimes(ret, sl);
+        if sl.is_empty() || self.types[tid].needs_lt {
+            return ret;
+        }
+        ret.to_string().replace("'a", "'s").parse().expect("valid type")
     }
 
     fn emit_instance_method(&self, tid: usize, inst: &crate::Instance) -> Result<TokenStream> {
@@ -937,16 +962,29 @@ impl Compiler<'_> {
             }
         };
         let (sl, self_ref, mp) = self.method_sig(tid, &inst.ks_id);
-        let ret = name_lifetimes(ret, &sl);
+        let ret = self.method_ret(tid, ret, &sl);
+        let streams = self.stream_prelude(tid, &body);
         Ok(quote! {
             #doc
             pub fn #name #sl (#self_ref #(, #mp)*) -> ::kaitai_rt::Result<#ret> {
-                let io = &self._io;
-                let _root_io = &self._root_io;
+                #streams
                 #is_le
                 Ok(#body)
             }
         })
+    }
+
+    /// The streams a method body uses, bound from the struct. A type only
+    /// stores its streams when one of its methods uses them (another
+    /// emission pass follows when that changes).
+    fn stream_prelude(&self, tid: usize, body: &TokenStream) -> TokenStream {
+        let (io, rio) = (mentions(body, "io"), mentions(body, "_root_io"));
+        if (io || rio) && !self.types[tid].has_io() {
+            self.io_needed.borrow_mut().insert(tid);
+        }
+        let io = io.then(|| quote!(let io = &self._io;));
+        let rio = rio.then(|| quote!(let _root_io = &self._root_io;));
+        quote!(#io #rio)
     }
 
     /// `fn x(&self)` parsing a processed user type from its stored bytes.
@@ -1021,12 +1059,12 @@ impl Compiler<'_> {
         let is_le = if self.types[tid].endian.is_dynamic() { quote!(let _is_le = self._is_le;) } else { quote!() };
         let doc = format!(" Parses `{}` from its processed bytes.", f.ks_id);
         let (sl, self_ref, mp) = self.method_sig(tid, &f.ks_id);
-        let ret = name_lifetimes(ret, &sl);
+        let ret = self.method_ret(tid, ret, &sl);
+        let streams = self.stream_prelude(tid, &body);
         Ok(quote! {
             #[doc = #doc]
             pub fn #method #sl (#self_ref #(, #mp)*) -> ::kaitai_rt::Result<#ret> {
-                let io = &self._io;
-                let _root_io = &self._root_io;
+                #streams
                 #is_le
                 Ok(#body)
             }
