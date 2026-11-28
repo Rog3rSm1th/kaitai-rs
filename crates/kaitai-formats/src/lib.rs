@@ -56,4 +56,42 @@ pub fn find(id: &str) -> Option<&'static Format> {
     FORMATS.iter().find(|f| f.id == id)
 }
 
+/// Where two trees of the same data differ (compiled parser vs `.ksy`
+/// interpreter), ignoring what only one side can know: the byte ranges of
+/// instances, values the compiled tree could not evaluate (`NeedsContext`),
+/// and the wording of errors.
+#[doc(hidden)]
+pub fn tree_diff(a: &Value, b: &Value, path: &str) -> Option<String> {
+    use kaitai_rt::tree::FieldKind;
+    match (a, b) {
+        (Value::NeedsContext, _) | (_, Value::NeedsContext) | (Value::Error(_), Value::Error(_)) => None,
+        (Value::Struct(x), Value::Struct(y)) => {
+            if x.type_name != y.type_name || x.span != y.span || x.fields.len() != y.fields.len() {
+                return Some(format!(
+                    "{path}: {} {:?} ({} fields) / {} {:?} ({} fields)",
+                    x.type_name,
+                    x.span,
+                    x.fields.len(),
+                    y.type_name,
+                    y.span,
+                    y.fields.len()
+                ));
+            }
+            x.fields.iter().zip(&y.fields).find_map(|(f, g)| {
+                let p = format!("{path}.{}", f.name);
+                if f.name != g.name || f.kind != g.kind || (f.kind != FieldKind::Instance && f.span != g.span) {
+                    return Some(format!("{p}: {:?} {:?} / {} {:?} {:?}", f.kind, f.span, g.name, g.kind, g.span));
+                }
+                tree_diff(&f.value, &g.value, &p)
+            })
+        }
+        (Value::List(x), Value::List(y)) if x.len() == y.len() => {
+            x.iter().zip(y).enumerate().find_map(|(i, (u, v))| tree_diff(u, v, &format!("{path}[{i}]")))
+        }
+        (Value::Float(x), Value::Float(y)) if x.is_nan() && y.is_nan() => None,
+        _ if a == b => None,
+        _ => Some(format!("{path}: {a:?} / {b:?}")),
+    }
+}
+
 include!(concat!(env!("OUT_DIR"), "/formats.rs"));

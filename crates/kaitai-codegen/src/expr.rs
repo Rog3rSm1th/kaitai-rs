@@ -1287,7 +1287,7 @@ impl Compiler<'_> {
     }
 
     /// Static size of an element, in bits.
-    fn elem_bits(&self, e: &ElemTy, what: &str) -> Result<u64> {
+    pub(crate) fn elem_bits(&self, e: &ElemTy, what: &str) -> Result<u64> {
         let literal = |e: &Expr| match e {
             Expr::Int(n) if *n >= 0 => Some(*n as u64 * 8),
             _ => None,
@@ -1331,7 +1331,7 @@ impl Compiler<'_> {
     }
 
     /// Static size of a type (sum of its fields), in bits.
-    fn type_bits(&self, tid: usize, what: &str, depth: u8) -> Result<u64> {
+    pub(crate) fn type_bits(&self, tid: usize, what: &str, depth: u8) -> Result<u64> {
         if depth >= MAX_DEPTH {
             bail!("{what}: recursive type, its size is not static");
         }

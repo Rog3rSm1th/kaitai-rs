@@ -80,6 +80,7 @@ dependencies = [
  "indexmap",
  "kaitai-expr",
  "kaitai-ksy",
+ "kaitai-rt",
  "prettyplease",
  "proc-macro2",
  "quote",

@@ -5,6 +5,8 @@
 //! A file rejected on its signature (bad magic near offset 0) is just not in
 //! that format and is counted apart; any other error is reported.
 //! `KAITAI_FILES=<format>` prints the status of every file of one format.
+//! `KAITAI_INTERP=1` also parses each file with the `.ksy` interpreter and
+//! compares its tree with the compiled parser's.
 
 use std::path::{Path, PathBuf};
 
@@ -60,6 +62,26 @@ fn find_files(dir: &Path, exts: &[&str], out: &mut Vec<PathBuf>, max: usize) {
     }
 }
 
+fn ctx() -> Ctx {
+    Ctx { instances: true, depth: 48, max_bytes: 0, max_nodes: 200_000, ..Ctx::default() }
+}
+
+/// Where the interpreter's tree differs from `tree`.
+fn interp_diff(id: &str, data: &[u8], tree: &Value) -> Option<String> {
+    let gallery = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/kaitai_struct_formats");
+    let ksy = gallery.join(kaitai_formats::find(id)?.path);
+    let src = std::fs::read_to_string(&ksy).ok()?;
+    let opts = kaitai_codegen::Options { import_paths: vec![gallery], ..Default::default() };
+    let mut c = ctx();
+    match kaitai_codegen::interpret(&src, Some(&ksy), data, &opts, &mut c) {
+        Err(e) => Some(format!("spec: {e}")),
+        Ok(out) => match out.error {
+            Some(e) => Some(format!("parse: {e}")),
+            None => kaitai_formats::tree_diff(tree, &out.tree, id),
+        },
+    }
+}
+
 /// Parses with format `id` and evaluates every instance.
 fn check(id: &str, data: &[u8]) -> Result<Result<(), String>, Error> {
     // ID3v2 tags: the format depends on the version byte.
@@ -70,9 +92,16 @@ fn check(id: &str, data: &[u8]) -> Result<Result<(), String>, Error> {
         _ => id,
     };
     let format = kaitai_formats::find(id).expect("known format");
-    let mut ctx = Ctx { instances: true, depth: 48, max_bytes: 0, max_nodes: 200_000, ..Ctx::default() };
-    let tree = (format.parse)(data, &mut ctx)?;
-    Ok(first_error(&tree).map_or(Ok(()), |e| Err(e.to_string())))
+    let tree = (format.parse)(data, &mut ctx())?;
+    if let Some(e) = first_error(&tree) {
+        return Ok(Err(e.to_string()));
+    }
+    if std::env::var_os("KAITAI_INTERP").is_some() {
+        if let Some(d) = interp_diff(id, data, &tree) {
+            return Ok(Err(format!("interpreter differs: {d}")));
+        }
+    }
+    Ok(Ok(()))
 }
 
 fn main() {

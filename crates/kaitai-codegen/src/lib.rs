@@ -10,6 +10,9 @@
 pub mod build;
 mod emit;
 mod expr;
+mod interp;
+
+pub use interp::{interpret, Interpretation};
 mod names;
 
 use std::cell::{Cell, RefCell};
@@ -58,6 +61,9 @@ pub struct Options {
     /// like the `-I` option of the official compiler. Relative imports are
     /// looked up next to the importing file, then in these directories.
     pub import_paths: Vec<PathBuf>,
+    /// Files available in memory (path -> contents), looked up before the
+    /// file system: imports where there is no file system (WebAssembly).
+    pub files: std::collections::BTreeMap<PathBuf, String>,
     /// Also generate a hidden `_tree` method building a generic
     /// `kaitai_rt::tree::Value` (for viewers such as the `kaitai` CLI).
     pub tree: bool,
@@ -121,11 +127,14 @@ pub fn compile_file(path: impl AsRef<Path>) -> Result<Output> {
 /// Like [`compile_file`], with options.
 pub fn compile_file_with(path: impl AsRef<Path>, opts: &Options) -> Result<Output> {
     let path = path.as_ref();
-    compile_spec(read_spec(path)?, Some(path), opts)
+    compile_spec(read_spec(path, opts)?, Some(path), opts)
 }
 
-fn read_spec(path: &Path) -> Result<TypeSpec> {
-    let src = std::fs::read_to_string(path).map_err(|e| Error(format!("cannot read {}: {e}", path.display())))?;
+fn read_spec(path: &Path, opts: &Options) -> Result<TypeSpec> {
+    let src = match opts.files.get(path) {
+        Some(s) => s.clone(),
+        None => std::fs::read_to_string(path).map_err(|e| Error(format!("cannot read {}: {e}", path.display())))?,
+    };
     kaitai_ksy::parse(&src).map_err(|e| Error(format!("{}: invalid YAML: {e}", path.display())))
 }
 
@@ -144,7 +153,7 @@ fn resolve_import(imp: &str, dir: Option<&Path>, opts: &Options) -> Result<PathB
         }
     }
     candidates.extend(opts.import_paths.iter().map(|p| p.join(&file)));
-    match candidates.iter().find(|c| c.is_file()) {
+    match candidates.iter().find(|c| opts.files.contains_key(*c) || c.is_file()) {
         Some(c) => Ok(c.clone()),
         None => {
             let tried: Vec<String> = candidates.iter().map(|c| c.display().to_string()).collect();
@@ -233,7 +242,7 @@ fn load_imports(root: TypeSpec, root_path: Option<&Path>, opts: &Options) -> Res
             if !seen.insert(canon) {
                 continue;
             }
-            let spec = read_spec(&path)?;
+            let spec = read_spec(&path, opts)?;
             out.push(Loaded { spec, path: Some(path) });
             queue.push_back(out.len() - 1);
         }

@@ -132,6 +132,21 @@ impl<'a> Reader<'a> {
         Reader { data, pos: 0, bits: 0, bits_left: 0 }
     }
 
+    /// A stream at a saved state (see [`Reader::state`]).
+    #[doc(hidden)]
+    #[inline]
+    pub fn from_state(data: &'a [u8], (pos, bits, bits_left): (usize, u8, u8)) -> Self {
+        Reader { data, pos, bits, bits_left }
+    }
+
+    /// Position and pending bits, to resume reading later
+    /// ([`Reader::from_state`]); used by interpreters.
+    #[doc(hidden)]
+    #[inline]
+    pub fn state(&self) -> (usize, u8, u8) {
+        (self.pos, self.bits, self.bits_left)
+    }
+
     /// Current position (in bytes).
     #[inline]
     pub fn pos(&self) -> usize {
