@@ -107,6 +107,9 @@ function setStatus(text, link) {
 
 async function loadFile(name, bytes) {
   state.file = { name, bytes };
+  state.cursor = null;
+  state.hit = null;
+  inspect();
   $('hex-name').textContent = `${name} · ${bytes.length.toLocaleString()} bytes`;
   await call({ type: 'data', data: bytes, name });
   renderHex(true);
@@ -520,6 +523,10 @@ function pathOf(node) {
 }
 
 function select(node, scrollTree) {
+  if (node.s) {
+    state.cursor = node.s[0];
+    inspect();
+  }
   if (state.selected) state.rows.get(state.selected)?._line.classList.remove('selected');
   state.selected = node;
   const row = state.rows.get(node);
@@ -628,8 +635,11 @@ function renderHex(reset) {
   const sel = state.selected?.s;
   const hov = state.hover;
   const bs = bands();
+  const hit = state.hit;
   const cls = (i) => {
+    if (i === state.cursor) return state.errorAt === i ? ' bad cur' : ' cur';
     if (i === state.errorAt) return ' bad';
+    if (hit && hit[0] <= i && i < hit[1]) return ' hit';
     if (sel && sel[0] <= i && i < sel[1] && !bs.length) return ' sel';
     if (hov && hov[0] <= i && i < hov[1]) return ' hov';
     for (let k = 0; k < bs.length; k++) if (bs[k][0] <= i && i < bs[k][1]) return ` bd${(k % 6) + 1}`;
@@ -663,7 +673,99 @@ hex.addEventListener('scroll', () => renderHex(false));
 window.addEventListener('resize', () => renderHex(false));
 hex.addEventListener('click', (e) => {
   const o = e.target.dataset?.o;
-  if (o !== undefined) revealByte(Number(o));
+  if (o === undefined) return;
+  state.cursor = Number(o);
+  revealByte(state.cursor);
+  inspect();
+});
+
+// ---------- data inspector ----------
+
+/// The bytes at the cursor read in every common way, little- and big-endian.
+function inspect() {
+  const box = $('inspector');
+  const bytes = state.file?.bytes;
+  const at = state.cursor;
+  if (!bytes || at == null || at >= bytes.length) {
+    box.innerHTML = '<span class="none">Click a byte to see it as integers, floats, time and text.</span>';
+    return;
+  }
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const left = bytes.length - at;
+  const num = (size, f) => (left >= size ? [f(true), f(false)] : ['—', '—']);
+  const fmt = (v) => (typeof v === 'number' && !Number.isInteger(v) ? v.toPrecision(9).replace(/\.?0+$/, '') : String(v));
+  const time = (s) => {
+    const d = new Date(Number(s) * 1000);
+    return Number.isNaN(d.getTime()) ? '—' : d.toISOString().replace('.000Z', 'Z');
+  };
+  const rows = [
+    ['u8 / s8', [bytes[at], (bytes[at] << 24) >> 24]],
+    ['u16', num(2, (le) => dv.getUint16(at, le))],
+    ['s16', num(2, (le) => dv.getInt16(at, le))],
+    ['u32', num(4, (le) => dv.getUint32(at, le))],
+    ['s32', num(4, (le) => dv.getInt32(at, le))],
+    ['u64', num(8, (le) => dv.getBigUint64(at, le))],
+    ['s64', num(8, (le) => dv.getBigInt64(at, le))],
+    ['f32', num(4, (le) => dv.getFloat32(at, le))],
+    ['f64', num(8, (le) => dv.getFloat64(at, le))],
+    ['unix time (u32)', num(4, (le) => time(dv.getUint32(at, le)))],
+  ];
+  const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(at, at + 24)).replace(/[\x00-\x1f]/g, '·');
+  const bits = bytes[at].toString(2).padStart(8, '0');
+  const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  let h = `<table><tr class="head"><th>@ 0x${at.toString(16)} (${at})</th><th>little-endian</th><th>big-endian</th></tr>`;
+  for (const [name, [le, be]] of rows) h += `<tr><th>${name}</th><td>${esc(fmt(le))}</td><td>${esc(fmt(be))}</td></tr>`;
+  h += `<tr><th>bits</th><td colspan="2">${bits}</td></tr><tr><th>UTF-8</th><td colspan="2">${esc(text)}</td></tr></table>`;
+  box.innerHTML = h;
+}
+
+// ---------- search ----------
+
+/// Hex bytes when written as spaced pairs (`89 50 4e`, or one pair), else text
+/// (`cafe` is text, `ca fe` bytes).
+function searchPattern(q) {
+  const t = q.trim();
+  if (/^[0-9a-fA-F]{2}(\s+[0-9a-fA-F]{2})*$/.test(t)) {
+    return Uint8Array.from(t.split(/\s+/), (b) => parseInt(b, 16));
+  }
+  return new TextEncoder().encode(q);
+}
+
+function findNext(backwards) {
+  const input = $('search');
+  const bytes = state.file?.bytes;
+  const q = input.value;
+  if (!bytes || !q) return;
+  const p = searchPattern(q);
+  const n = bytes.length;
+  const from = state.hit ? state.hit[0] + (backwards ? -1 : 1) : (state.cursor ?? 0);
+  for (let k = 0; k < n; k++) {
+    const i = (((backwards ? from - k : from + k) % n) + n) % n;
+    if (i + p.length > n) continue;
+    let ok = true;
+    for (let j = 0; j < p.length && ok; j++) ok = bytes[i + j] === p[j];
+    if (ok) {
+      state.hit = [i, i + p.length];
+      state.cursor = i;
+      input.classList.remove('miss');
+      scrollHexTo(i);
+      renderHex(false);
+      inspect();
+      return;
+    }
+  }
+  state.hit = null;
+  input.classList.add('miss');
+  toast('Not found');
+  renderHex(false);
+}
+
+$('search').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') findNext(e.shiftKey);
+});
+$('search').addEventListener('input', () => {
+  state.hit = null;
+  $('search').classList.remove('miss');
 });
 
 // ---------- splitters ----------
@@ -777,6 +879,7 @@ if (startUrl) {
 highlight(null);
 setMode('custom');
 renderHex(false);
+inspect();
 
 // `#ksy=…`: a shared spec.
 if (location.hash.startsWith('#ksy=')) {

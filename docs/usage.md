@@ -385,6 +385,12 @@ the spec (or press *New*) and the file is parsed again as you type. Select a
 field to highlight its bytes, click a byte to find its field. Everything
 runs in the browser.
 
+The data inspector under the hex view reads the bytes at the cursor as
+integers (8 to 64 bits, signed and unsigned), floats, a Unix time, bits and
+UTF-8, little- and big-endian side by side. *Find* searches bytes (`89 50
+4e 47`, spaced pairs) or text (`IHDR`); Enter goes to the next match,
+Shift+Enter to the previous one.
+
 *Save* downloads the spec, *JSON* the tree. *Share* puts a link to the spec
 in the address bar (and the clipboard): the spec is compressed in the part
 after `#`, which browsers never send to the server; the file is not shared.
