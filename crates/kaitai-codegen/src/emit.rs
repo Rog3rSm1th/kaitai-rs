@@ -427,9 +427,26 @@ impl Compiler<'_> {
         let mut inits = Vec::new();
         let mut params = Vec::new();
         let mut param_names = Vec::new();
+        let io_uses = self.io_value_uses(tid);
+        self.io_values.borrow_mut().retain(|(t, _), _| *t != tid);
         for (i, f) in fields.iter().enumerate() {
             let what = format!("{}: `{}`", self.label(tid), f.ks_id);
             let cx = Cx { prior: &fields[..i], self_mode: false, ..Cx::for_self(tid, fields, &what, 0) };
+            // Stream values first used by this field: computed now.
+            for (_, id) in io_uses.iter().filter(|(at, _)| *at == i) {
+                let ty = match self.expr(&Expr::Name(id.clone()), &cx)? {
+                    (t, ETy::Int) => Some((t, quote!(i64))),
+                    (t, ETy::Bool) => Some((t, quote!(bool))),
+                    _ => None,
+                };
+                if let Some((t, ty)) = ty {
+                    let iv = ident(&format!("_iv_{id}"));
+                    reads.push(quote!(let #iv: #ty = #t;));
+                    decls.push(quote!(#[doc(hidden)] #skip pub #iv: #ty,));
+                    inits.push(quote!(#iv));
+                    self.io_values.borrow_mut().insert((tid, id.clone()), ty);
+                }
+            }
             let fid = names::field(&f.ks_id);
             let local = names::local(&f.ks_id);
             let ty = self.field_rust_ty(f);
@@ -576,6 +593,13 @@ impl Compiler<'_> {
         } else {
             (quote!(), quote!())
         };
+        let origin = if self.write {
+            decls.push(quote!(#[doc(hidden)] #skip pub _origin: ::kaitai_rt::Origin,));
+            inits.push(quote!(_origin: ::kaitai_rt::Origin(_origin)));
+            quote!(let _origin = io.addr();)
+        } else {
+            quote!()
+        };
         let tree = if self.tree { self.emit_tree(tid)? } else { quote!() };
         let write = if self.write { self.emit_write(tid) } else { quote!() };
         // The stream the struct was read from (`x._io` in Kaitai), e.g. to
@@ -622,6 +646,7 @@ impl Compiler<'_> {
                 #[doc(hidden)]
                 pub fn _read(io: &mut #io_ty, _root_io: &#io_ty #(, #params)*) -> ::kaitai_rt::Result<Self> {
                     #span_start
+                    #origin
                     #prelude
                     #(#cache_slots)*
                     #(#reads)*
@@ -642,7 +667,7 @@ impl Compiler<'_> {
 
     /// The `root` argument for the `_tree` of `child`, called from a type of
     /// file `from`: the same root within a file, none across files.
-    fn tree_root_arg(&self, from: usize, child: usize) -> TokenStream {
+    pub(crate) fn tree_root_arg(&self, from: usize, child: usize) -> TokenStream {
         if self.types[from].ns == self.types[child].ns {
             quote!(_tree_root)
         } else {
@@ -652,7 +677,7 @@ impl Compiler<'_> {
 
     /// Type of the `root` parameter of `_tree` in an item of type `owner`
     /// (`needs_lt`: the item has a lifetime parameter).
-    fn tree_root_ty(&self, owner: usize, needs_lt: bool) -> TokenStream {
+    pub(crate) fn tree_root_ty(&self, owner: usize, needs_lt: bool) -> TokenStream {
         let root = self.root_of(owner);
         let n = ident(&self.types[root].rust_name);
         match (self.types[root].needs_lt, needs_lt) {
@@ -736,7 +761,24 @@ impl Compiler<'_> {
 
     /// Arguments of instance `inst` of `tid` called from its own `_tree`, or
     /// `None` when they need values the tree cannot provide (`_parent`).
-    fn tree_method_args(&self, tid: usize, inst: &str) -> Option<Vec<TokenStream>> {
+    pub(crate) fn tree_method_args(&self, tid: usize, inst: &str) -> Option<Vec<TokenStream>> {
+        let args = self.root_method_args(tid, inst)?;
+        // A reference into the result of another instance call would borrow
+        // a temporary: not supported in a tree.
+        let borrows_call = |a: &TokenStream| {
+            let s = a.to_string();
+            s.matches('?').count() > 1 && s.contains('&')
+        };
+        if args.iter().any(borrows_call) {
+            return None;
+        }
+        Some(args)
+    }
+
+    /// Arguments of instance `inst` of `tid` (its context values), computed
+    /// from `self` and the root (`_tree_root`), if they can be. They may
+    /// borrow temporaries: use them within one statement.
+    pub(crate) fn root_method_args(&self, tid: usize, inst: &str) -> Option<Vec<TokenStream>> {
         let what = format!("{}: tree of `{inst}`", self.label(tid));
         let cx = Cx { tree_root: true, ..Cx::for_self(tid, &self.types[tid].fields, &what, 0) };
         // Evaluating them must not require new parameters of `tid`.
@@ -748,17 +790,7 @@ impl Compiler<'_> {
             self.ctx_params.borrow_mut()[tid].truncate(before.1);
             return None;
         }
-        let args = r.ok()?;
-        // A reference into the result of another instance call would borrow
-        // a temporary: not supported in a tree.
-        let borrows_call = |a: &TokenStream| {
-            let s = a.to_string();
-            s.matches('?').count() > 1 && s.contains('&')
-        };
-        if args.iter().any(borrows_call) {
-            return None;
-        }
-        Some(args)
+        r.ok()
     }
 
     /// `_tree`: the struct as a generic `tree::Value`.
@@ -984,6 +1016,11 @@ impl Compiler<'_> {
         let cx = Cx { cur_inst: Some(&inst.ks_id), ..Cx::for_self(tid, &self.types[tid].fields, &what, 0) };
         let is_le = if self.types[tid].endian.is_dynamic() { quote!(let _is_le = self._is_le;) } else { quote!() };
         let (ret, body) = match &inst.kind {
+            InstKind::Value { .. } if self.io_values.borrow().contains_key(&(tid, inst.ks_id.clone())) => {
+                let ty = self.io_values.borrow()[&(tid, inst.ks_id.clone())].clone();
+                let iv = ident(&format!("_iv_{}", inst.ks_id));
+                (ty, quote!(self.#iv))
+            }
             InstKind::Value { expr, enum_id, cond } => {
                 let (ret, val) = match enum_id {
                     Some(eid) => {

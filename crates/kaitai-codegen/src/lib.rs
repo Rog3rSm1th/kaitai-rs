@@ -20,7 +20,7 @@ pub use interp::{interpret, Interpretation};
 mod names;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -708,6 +708,10 @@ struct Compiler<'s> {
     /// `pos:` instances evaluated while parsing their type: computed once and
     /// stored (Kaitai's instance cache), as (type, instance).
     cached: RefCell<BTreeSet<(usize, String)>>,
+    /// Value instances reading the stream (`_io.pos`…) used while parsing
+    /// their type: computed where first used, as Kaitai caches them, and
+    /// stored in `_iv_<name>`; (type, instance) -> Rust type.
+    io_values: RefCell<BTreeMap<(usize, String), proc_macro2::TokenStream>>,
     /// Context arguments each instance method actually uses:
     /// (type, instance) -> keys of `lazy_args`.
     inst_uses: RefCell<HashMap<(usize, String), BTreeSet<String>>>,
@@ -1063,6 +1067,7 @@ impl<'s> Compiler<'s> {
             retry: Cell::new(false),
             inst_uses: RefCell::new(HashMap::new()),
             cached: RefCell::new(BTreeSet::new()),
+            io_values: RefCell::new(BTreeMap::new()),
             owners: RefCell::new(HashMap::new()),
             parents: Vec::new(),
             infinite: HashSet::new(),

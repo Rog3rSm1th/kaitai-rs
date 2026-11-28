@@ -335,6 +335,12 @@ impl Compiler<'_> {
             bail!("{what}: instance `{}` needs context values, not available when writing", inst.ks_id);
         }
         match (&inst.kind, recv) {
+            // Computed earlier while parsing (see `io_values`).
+            (InstKind::Value { .. }, None) if self.io_values.borrow().contains_key(&(uid, inst.ks_id.clone())) => {
+                let iv = ident(&format!("_iv_{}", inst.ks_id));
+                let ty = self.io_values.borrow()[&(uid, inst.ks_id.clone())].to_string();
+                Ok((quote!(#iv), if ty == "bool" { ETy::Bool } else { ETy::Int }))
+            }
             (InstKind::Value { expr, cond, enum_id }, None) => {
                 let icx = Cx { underscore: None, in_repeat: false, depth: cx.depth + 1, ..*cx };
                 let (t, ety) = self.expr(expr, &icx)?;
@@ -367,8 +373,10 @@ impl Compiler<'_> {
             // which keeps track of where the struct comes from.
             (InstKind::Value { expr, cond, enum_id: None }, Some(r))
                 if r.to_string() == "self"
+                    // Only its type: what the expression reads (`_io`…) is
+                    // not used when writing.
                     && matches!(
-                        self.value_result(expr, &Cx { depth: cx.depth + 1, ..*cx })?.1,
+                        self.value_result(expr, &Cx { depth: cx.depth + 1, writing: false, ..*cx })?.1,
                         ETy::User(_) | ETy::Array(_)
                     ) =>
             {

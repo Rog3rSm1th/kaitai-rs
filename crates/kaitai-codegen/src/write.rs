@@ -23,6 +23,12 @@ impl Compiler<'_> {
     /// `_write` and `_to_bytes` of type `tid`.
     pub(crate) fn emit_write(&self, tid: usize) -> TokenStream {
         let rt = quote!(::kaitai_rt);
+        // Tells apart objects of different types read at the same place
+        // (FNV-1a of the type's name, folded to 32 bits for 32-bit targets).
+        let type_key =
+            self.types[tid].rust_name.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+        let type_key = proc_macro2::Literal::u32_unsuffixed(type_key);
+        let type_key = quote!((#type_key as usize));
         let to_bytes = quote! {
             /// The struct, serialized.
             pub fn _to_bytes(&self) -> #rt::Result<#rt::__alloc::vec::Vec<u8>> {
@@ -31,39 +37,57 @@ impl Compiler<'_> {
                 w.finish_checked()
             }
 
-            /// Identity of the object, to find its stream when writing.
+            /// Identity of the object, to find its stream when writing: where
+            /// it was read, and its type (an instance computed again gives
+            /// a new object, read from the same place); its address in
+            /// memory for objects built in code.
             #[doc(hidden)]
             pub fn _addr(&self) -> usize {
-                self as *const Self as *const u8 as usize
+                match self._origin.0 {
+                    0 => self as *const Self as *const u8 as usize,
+                    at => at.wrapping_mul(0x9e37_79b9_7f4a_7c15u64 as usize) ^ #type_key,
+                }
             }
         };
-        match self.write_body(tid) {
-            Ok(body) => quote! {
-                /// Serializes the struct: the counterpart of `read`.
-                pub fn _write(&self, io: &mut #rt::Writer) -> #rt::Result<()> {
-                    #body
-                    Ok(())
-                }
-                #to_bytes
-            },
+        // `_write_in` receives the root of the file (as `_tree` does), for
+        // the `_root` values needed when writing: types that need none are
+        // generated as before; the others read them from the root.
+        let root_ty = self.tree_root_ty(tid, self.types[tid].needs_lt);
+        let root_binding = if self.root_of(tid) == tid {
+            quote!(let _tree_root: ::core::option::Option<&#root_ty> = ::core::option::Option::Some(root.unwrap_or(self));)
+        } else {
+            quote!(let _tree_root = root;)
+        };
+        let body = self.write_body(tid, false).or_else(|e| self.write_body(tid, true).map_err(|_| e));
+        let body = match body {
+            Ok(body) => quote!(#body Ok(())),
             Err(e) => {
                 self.late_warning(format!("{}: cannot be written ({})", self.label(tid), e.0));
                 let why = e.0;
-                quote! {
-                    /// This type cannot be written (see the error).
-                    pub fn _write(&self, io: &mut #rt::Writer) -> #rt::Result<()> {
-                        Err(#rt::Error::WriteUnsupported(#why))
-                    }
-                    #to_bytes
-                }
+                quote!(Err(#rt::Error::WriteUnsupported(#why)))
             }
+        };
+        quote! {
+            /// Serializes the struct: the counterpart of `read`.
+            pub fn _write(&self, io: &mut #rt::Writer) -> #rt::Result<()> {
+                self._write_in(io, ::core::option::Option::None)
+            }
+
+            #[doc(hidden)]
+            #[allow(unused_variables, unreachable_code, clippy::all)]
+            pub fn _write_in(&self, io: &mut #rt::Writer, root: ::core::option::Option<&#root_ty>) -> #rt::Result<()> {
+                #root_binding
+                #body
+            }
+            #to_bytes
         }
     }
 
-    fn write_body(&self, tid: usize) -> Result<TokenStream> {
+    /// `with_root`: `_root` values are read from the root (`_tree_root`).
+    fn write_body(&self, tid: usize, with_root: bool) -> Result<TokenStream> {
         let ti = &self.types[tid];
         let what = format!("{}: write", self.label(tid));
-        let cx = Cx { writing: true, ..Cx::for_self(tid, &ti.fields, &what, 0) };
+        let cx = Cx { writing: true, tree_root: with_root, ..Cx::for_self(tid, &ti.fields, &what, 0) };
         let mut out = Vec::new();
         for f in ti.fields.iter().filter(|f| !f.param) {
             let fid = names::field(&f.ks_id);
@@ -90,9 +114,15 @@ impl Compiler<'_> {
                 Some(Expr::Attr { e, name }) if name == "_io" => Some(match &**e {
                     Expr::Name(n) if n == "_root" => quote!(::kaitai_rt::Target::Root),
                     Expr::Name(n) if n == "_parent" => quote!(::kaitai_rt::Target::Parent),
-                    obj => match self.expr(obj, &cx)? {
-                        (t, crate::expr::ETy::User(_)) => quote!(::kaitai_rt::Target::Stream((#t)._addr())),
-                        _ => bail!("instance `{id}`: `io` must be the stream of a struct"),
+                    obj => match self.expr(obj, &cx) {
+                        Ok((t, crate::expr::ETy::User(_))) => quote!(::kaitai_rt::Target::Stream((#t)._addr())),
+                        Ok(_) => bail!("instance `{id}`: `io` must be the stream of a struct"),
+                        // Reached through context values: the stream's
+                        // object is written by its owner. When its type
+                        // reads that stream to the end, the instance's bytes
+                        // are among its values: nothing to write here.
+                        Err(_) if self.stream_owner_covers(tid, obj) => continue,
+                        Err(e) => return Err(e),
                     },
                 }),
                 Some(_) => bail!("instance `{id}`: unsupported `io`"),
@@ -106,13 +136,24 @@ impl Compiler<'_> {
                     }
                 }
             }
-            if !self.lazy_args_of(tid, id).is_empty() {
-                bail!("instance `{id}` needs context values");
-            }
+            // Context values of the instance, from the root when known.
+            let margs = if self.lazy_args_of(tid, id).is_empty() {
+                Vec::new()
+            } else if with_root {
+                match self.root_method_args(tid, id) {
+                    Some(a) => a,
+                    None => bail!("instance `{id}` needs context values"),
+                }
+            } else {
+                bail!("instance `{id}` needs context values")
+            };
             let m = names::method(id);
             let p = self.int_expr(pos, &cx)?;
-            // Cached instances return a reference already.
-            let value = if self.caches(tid, inst) { quote!(self.#m()?) } else { quote!(&self.#m()?) };
+            // Cached instances return a reference already. The value is the
+            // scrutinee of a `match`: temporaries of its arguments live
+            // until the instance is written.
+            let value =
+                if self.caches(tid, inst) { quote!(self.#m(#(#margs),*)?) } else { quote!(&self.#m(#(#margs),*)?) };
             let write = self.write_value(field, quote!(_inst), &cx)?;
             let key = format!("{}.{id}", self.label(tid));
             let place = match target {
@@ -134,12 +175,38 @@ impl Compiler<'_> {
             out.push(quote!({
                 let _at = ::kaitai_rt::to_usize(#p)?;
                 if io.claim_instance(_at, #key) {
-                    let _inst = #value;
-                    #place
+                    match #value {
+                        _inst => {
+                            #place
+                        }
+                    }
                 }
             }));
         }
         Ok(quote!(#(#out)*))
+    }
+
+    /// Whether `obj` (an `io:` object of an instance of `tid`) has a type
+    /// whose fields read its whole stream: its last field repeats or reads
+    /// up to the end of the stream.
+    fn stream_owner_covers(&self, tid: usize, obj: &Expr) -> bool {
+        let what = format!("{}: stream owner", self.label(tid));
+        let cx = Cx::for_self(tid, &self.types[tid].fields, &what, 0);
+        // Only to know its type: it must not need new values.
+        let before = (self.lazy_args.borrow()[tid].len(), self.ctx_params.borrow()[tid].len());
+        let ety = self.expr(obj, &cx);
+        let after = (self.lazy_args.borrow()[tid].len(), self.ctx_params.borrow()[tid].len());
+        let Ok((_, crate::expr::ETy::User(t))) = ety else { return false };
+        if after != before {
+            return false;
+        }
+        let Some(last) = self.types[t].fields.iter().rev().find(|f| !f.param) else { return false };
+        matches!(last.repeat, Repeat::Eos)
+            || match &last.elem {
+                ElemTy::Bytes(b) | ElemTy::Str(b, _) => matches!(b.source, BytesSource::Eos),
+                ElemTy::User { size: Some(UserSize::Eos), .. } => true,
+                _ => false,
+            }
     }
 
     /// Whether an element reads no byte: types that only decode their
@@ -225,6 +292,11 @@ impl Compiler<'_> {
     /// An element from a reference `x`.
     fn write_elem(&self, elem: &ElemTy, x: TokenStream, name: &str, cx: &Cx) -> Result<TokenStream> {
         let rt = quote!(::kaitai_rt);
+        // The root, for the context values of the child (see `emit_write`).
+        let r = match elem {
+            ElemTy::User { id, .. } => self.tree_root_arg(cx.tid, *id),
+            _ => quote!(),
+        };
         Ok(match elem {
             ElemTy::Prim(p) => match &p.dyn_methods {
                 Some((le, be)) => {
@@ -266,9 +338,9 @@ impl Compiler<'_> {
             }
             ElemTy::User { size, .. } => match size {
                 // The same stream as this object's.
-                None => quote!({ io.note_stream_here((#x)._addr()); (#x)._write(io)?; }),
+                None => quote!({ io.note_stream_here((#x)._addr()); (#x)._write_in(io, #r)?; }),
                 Some(UserSize::Size(e)) if uses_io(e) => {
-                    quote!({ io.note_stream_here((#x)._addr()); (#x)._write(io)?; })
+                    quote!({ io.note_stream_here((#x)._addr()); (#x)._write_in(io, #r)?; })
                 }
                 Some(UserSize::Size(e)) => {
                     // The substream's size bounds what the type writes.
@@ -276,7 +348,7 @@ impl Compiler<'_> {
                     quote!({
                         let _n = #rt::to_usize(#n)?;
                         let mut _w = #rt::Writer::for_child(::core::option::Option::Some(_n));
-                        (#x)._write(&mut _w)?;
+                        (#x)._write_in(&mut _w, #r)?;
                         io.note_stream((#x)._addr());
                         let _at = io.write_child(&mut _w, ::core::option::Option::Some(_n), #name)?;
                         io.adopt(_w, _at);
@@ -286,7 +358,7 @@ impl Compiler<'_> {
                     let sized = self.write_sized(quote!(_b), size, name, cx)?;
                     quote!({
                         let mut _w = #rt::Writer::for_child(::core::option::Option::None);
-                        (#x)._write(&mut _w)?;
+                        (#x)._write_in(&mut _w, #r)?;
                         let _at = io.len();
                         io.note_stream((#x)._addr());
                         let _b = _w.take_bytes();

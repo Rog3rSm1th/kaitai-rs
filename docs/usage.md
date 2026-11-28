@@ -196,6 +196,10 @@ let table = file.section_table()?;         // `pos:`/`io:` instances re-read the
 - By default results are not cached (no `RefCell`): call once and keep the
   value if it is expensive. Instances evaluated while parsing (because a
   `seq` field needs them) are computed once and stored.
+- Stream values (`value: _io.pos`, `_io.size`…) are, as in Kaitai, those
+  of the first evaluation: when a `seq` field uses one (the `size: 0, if:
+  ofs < 0` idiom saves the start of a struct), it is computed there and
+  stored; otherwise the stream is where the struct ends.
 - With `Options { cache: true, .. }` (`ksc-rs --cache`), instances read from
   the stream (`pos:`, `io:`) whose value does not borrow the input are read
   on the first call and then returned as `&T` (a `OnceCell` in the struct,
@@ -321,18 +325,25 @@ std::fs::write("out.png", img._to_bytes()?)?;
   that stream is written. Filler (the end of a substream its type does not
   read, gaps) never overwrites bytes that come from values. Instances that
   read nothing (types decoding their parameters) have nothing to write.
-- A size computed from the stream (`_io.size - _io.pos`) is given by the value.
+  Streams inside an instance's value can be targets of other instances
+  (RIFF: chunks inside a list read by an instance).
+- Values from `_root` needed by instances are read from the root object,
+  which `_write` passes down. An instance reading another object's stream
+  through `_parent` values is skipped when that object's type reads its
+  whole stream (a string table): its bytes are written with that object.
+- A size computed from the stream (`_io.size - _io.pos`) is given by the
+  value; a position saved while parsing (`value: _io.pos`, see
+  [stream values](#instances)) is the one stored in the object.
 - Not supported (the type's `_write` returns `Error::WriteUnsupported`, and
-  the compiler warns): positions or sizes depending on the stream position
-  at parse time (`value: _io.pos` used as a `pos:`), custom processors,
-  values from `_parent`/`_root` only known while parsing.
+  the compiler warns): custom processors, other values from `_parent` only
+  known while parsing.
 
-On the official test suite, 265 of the 280 parsable specs can be written:
-218 give back identical bytes, all give back the same object. On real
+On the official test suite, 269 of the 280 parsable specs can be written:
+222 give back identical bytes, all give back the same object. On real
 files, PNG, GIF, JPEG, ZIP, gzip, OGG, Java class, WebP and ID3v2 files are
-rewritten byte for byte; BMP, ICO, TrueType fonts, ICC profiles and gettext
-catalogs give back the same object (bytes the format does not describe are
-not kept). WAV (RIFF) and ELF are not writable yet.
+rewritten byte for byte; BMP, ICO, WAV, TrueType fonts, ICC profiles,
+gettext catalogs and ELF binaries give back the same object (bytes the
+format does not describe, such as alignment, are written as zeros).
 
 ## Errors
 

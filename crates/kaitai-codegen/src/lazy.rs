@@ -133,6 +133,30 @@ impl Compiler<'_> {
         }
     }
 
+    /// Value instances of `tid` reading the stream (`_io`), with the index
+    /// of the first `seq` field whose expressions use them.
+    pub(crate) fn io_value_uses(&self, tid: usize) -> Vec<(usize, String)> {
+        let ti = &self.types[tid];
+        let mut out = Vec::new();
+        for inst in &ti.instances {
+            let InstKind::Value { expr, cond: None, enum_id: None } = &inst.kind else { continue };
+            let mut n = HashSet::new();
+            names(expr, &mut n);
+            if !n.contains("_io") {
+                continue;
+            }
+            let first = ti.fields.iter().position(|f| {
+                let mut n = HashSet::new();
+                self.field_names(f, &mut n);
+                !f.param && n.contains(&inst.ks_id)
+            });
+            if let Some(i) = first {
+                out.push((i, inst.ks_id.clone()));
+            }
+        }
+        out
+    }
+
     fn field_names(&self, f: &Field, out: &mut HashSet<String>) {
         let mut exprs: Vec<&Expr> = Vec::new();
         exprs.extend(f.cond.iter());

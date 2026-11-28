@@ -456,9 +456,20 @@ pub struct Writer {
     child: bool,
     /// Streams of the objects written here: (object address, offset).
     streams: Vec<(usize, usize)>,
-    /// Bytes for other streams (with their `known` mask), placed when
-    /// those streams are reached.
-    patches: Vec<(Target, usize, Vec<u8>, Vec<bool>)>,
+    /// Bytes for other streams, placed when those streams are reached.
+    patches: Vec<Patch>,
+}
+
+/// Bytes for `pos` of another stream (see [`Writer::patch`]).
+#[derive(Debug, Clone)]
+struct Patch {
+    target: Target,
+    pos: usize,
+    bytes: Vec<u8>,
+    known: Vec<bool>,
+    /// Streams of the objects in `bytes` (address, offset in `bytes`): they
+    /// are located once the patch is placed.
+    streams: Vec<(usize, usize)>,
 }
 
 /// The stream an instance with `io:` writes to (see [`Writer::patch`]).
@@ -554,10 +565,12 @@ impl Writer {
     #[doc(hidden)]
     pub fn adopt(&mut self, mut child: Writer, at: usize) {
         self.streams.extend(child.streams.iter().map(|&(a, o)| (a, at + o)));
-        for (target, pos, bytes, known) in core::mem::take(&mut child.patches) {
+        for mut p in core::mem::take(&mut child.patches) {
             // The child's parent writes here: its stream is this one.
-            let target = if target == Target::Parent { Target::Here } else { target };
-            self.patches.push((target, pos, bytes, known));
+            if p.target == Target::Parent {
+                p.target = Target::Here;
+            }
+            self.patches.push(p);
         }
     }
 
@@ -566,7 +579,7 @@ impl Writer {
     #[doc(hidden)]
     pub fn patch(&mut self, target: Target, pos: usize, bytes: Vec<u8>) {
         let known = alloc::vec![true; bytes.len()];
-        self.patches.push((target, pos, bytes, known));
+        self.patches.push(Patch { target, pos, bytes, known, streams: Vec::new() });
     }
 
     /// An instance's value, written in `value`, for `pos` of `target`.
@@ -574,29 +587,43 @@ impl Writer {
     pub fn patch_child(&mut self, target: Target, pos: usize, mut value: Writer) {
         let (bytes, known) = value.take_parts();
         // The value's parent is the object owning the instance, whose stream
-        // is this writer. (Streams inside the value are not located.)
-        for (t, p, b, k) in core::mem::take(&mut value.patches) {
-            self.patches.push((if t == Target::Parent { Target::Here } else { t }, p, b, k));
+        // is this writer.
+        for mut p in core::mem::take(&mut value.patches) {
+            if p.target == Target::Parent {
+                p.target = Target::Here;
+            }
+            self.patches.push(p);
         }
-        self.patches.push((target, pos, bytes, known));
+        // Streams inside the value are where the value lands.
+        let streams = core::mem::take(&mut value.streams);
+        self.patches.push(Patch { target, pos, bytes, known, streams });
     }
 
-    /// Places the patches whose stream is here; keeps the others.
+    /// Places the patches whose stream is here; keeps the others. A placed
+    /// patch locates the streams in it, which other patches may target.
     fn place_patches(&mut self) {
         let back = self.pos;
-        for (target, pos, bytes, known) in core::mem::take(&mut self.patches) {
-            let base = match target {
-                Target::Here => Some(0),
-                Target::Root | Target::Parent if !self.child => Some(0),
-                Target::Stream(a) => self.streams.iter().rev().find(|s| s.0 == a).map(|s| s.1),
-                _ => None,
-            };
-            match base {
-                Some(b) => {
-                    self.pos = b + pos;
-                    self.raw_masked(&bytes, Some(&known));
+        loop {
+            let mut placed = false;
+            for p in core::mem::take(&mut self.patches) {
+                let base = match p.target {
+                    Target::Here => Some(0),
+                    Target::Root | Target::Parent if !self.child => Some(0),
+                    Target::Stream(a) => self.streams.iter().rev().find(|s| s.0 == a).map(|s| s.1),
+                    _ => None,
+                };
+                match base {
+                    Some(b) => {
+                        self.pos = b + p.pos;
+                        self.raw_masked(&p.bytes, Some(&p.known));
+                        self.streams.extend(p.streams.iter().map(|&(a, o)| (a, b + p.pos + o)));
+                        placed = true;
+                    }
+                    None => self.patches.push(p),
                 }
-                None => self.patches.push((target, pos, bytes, known)),
+            }
+            if !placed || self.patches.is_empty() {
+                break;
             }
         }
         self.pos = back;
@@ -1677,6 +1704,25 @@ impl<T> InstanceCache<T> {
         }
         let v = Box::new(f()?);
         Ok(self.0.get_or_init(|| v))
+    }
+}
+
+/// Where an object was read, in the input (`Options::write`): its identity
+/// when writing, stable across instances computed again. 0 for objects
+/// built in code. Never part of equality.
+#[doc(hidden)]
+#[derive(Clone, Copy, Default)]
+pub struct Origin(pub usize);
+
+impl PartialEq for Origin {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl fmt::Debug for Origin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Origin")
     }
 }
 
