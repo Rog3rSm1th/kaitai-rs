@@ -65,6 +65,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "kaitai-cli"
+version = "0.1.0"
+dependencies = [
+ "kaitai-formats",
+ "kaitai-rt",
+]
+
+[[package]]
 name = "kaitai-codegen"
 version = "0.1.0"
 dependencies = [
@@ -90,6 +98,14 @@ dependencies = [
 [[package]]
 name = "kaitai-expr"
 version = "0.1.0"
+
+[[package]]
+name = "kaitai-formats"
+version = "0.1.0"
+dependencies = [
+ "kaitai-codegen",
+ "kaitai-rt",
+]
 
 [[package]]
 name = "kaitai-gallery"

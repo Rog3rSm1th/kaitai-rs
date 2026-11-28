@@ -43,6 +43,9 @@ pub(crate) struct Cx<'f> {
     /// Inside a lazily read instance: `io` is the instance's stream, and
     /// `_io` in expressions means the type's own stream (`_tio`).
     pub type_io: bool,
+    /// In `_tree`: `_root` values come from `_tree_root` (an
+    /// `Option<&Root>`), not from method arguments.
+    pub tree_root: bool,
     /// Reading a switch-on from processed bytes: `io` is already its
     /// substream.
     pub no_switch_size: bool,
@@ -51,7 +54,7 @@ pub(crate) struct Cx<'f> {
 impl<'f> Cx<'f> {
     /// Context of an instance method of type `tid`.
     pub fn for_self(tid: usize, all: &'f [Field], what: &'f str, depth: u8) -> Self {
-        Cx { tid, prior: all, all, underscore: None, in_repeat: false, what, self_mode: true, depth, parent_override: None, building: None, lazy_forward: false, cur_inst: None, type_io: false, no_switch_size: false }
+        Cx { tid, prior: all, all, underscore: None, in_repeat: false, what, self_mode: true, depth, parent_override: None, building: None, lazy_forward: false, cur_inst: None, type_io: false, no_switch_size: false, tree_root: false }
     }
 }
 
@@ -214,6 +217,46 @@ impl Compiler<'_> {
         let sw = &self.switches[sid];
         let name = ident(&sw.rust_name);
         let lt = if sw.needs_lt { quote!(<'a>) } else { quote!() };
+        let tree_impl = if self.tree {
+            let root_ty = {
+                let root = self.root_of(sw.owner);
+                let n = ident(&self.types[root].rust_name);
+                match (self.types[root].needs_lt, sw.needs_lt) {
+                    (false, _) => quote!(#n),
+                    (true, true) => quote!(#n<'a>),
+                    (true, false) => quote!(#n<'_>),
+                }
+            };
+            let arms = sw.variants.iter().map(|(v, e)| {
+                let v = ident(v);
+                let conv = self.tree_elem(quote!(x), e, sw.owner);
+                quote!(#name::#v(x) => #conv,)
+            });
+            let extra = match sw.fallback {
+                SwitchFallback::Default(_) => quote!(),
+                SwitchFallback::Raw => quote!(#name::Raw(b) => ::kaitai_rt::tree::Value::bytes(b, o),),
+                SwitchFallback::Unmatched => quote!(#name::Unmatched => ::kaitai_rt::tree::Value::Null,),
+            };
+            quote! {
+                #[allow(unused_variables, clippy::all)]
+                impl #lt #name #lt {
+                    #[doc(hidden)]
+                    pub fn _tree(
+                        &self,
+                        o: &mut ::kaitai_rt::tree::Ctx,
+                        root: ::core::option::Option<&#root_ty>,
+                    ) -> ::kaitai_rt::tree::Value {
+                        let _tree_root = root;
+                        match self {
+                            #(#arms)*
+                            #extra
+                        }
+                    }
+                }
+            }
+        } else {
+            quote!()
+        };
         let doc = format!(" Possible values of {}.", sw.label);
         let vars = sw.variants.iter().map(|(v, e)| {
             let v = ident(v);
@@ -255,6 +298,8 @@ impl Compiler<'_> {
                 #(#vars)*
                 #extra
             }
+
+            #tree_impl
 
             #[doc(hidden)]
             impl #lt ::kaitai_rt::kst::ToKv for #name #lt {
@@ -362,6 +407,7 @@ impl Compiler<'_> {
                 lazy_forward: false,
                 cur_inst: None,
                 type_io: false,
+                tree_root: false,
                 no_switch_size: false,
             };
             let fid = names::field(&f.ks_id);
@@ -446,6 +492,7 @@ impl Compiler<'_> {
                 lazy_forward: false,
                 cur_inst: None,
                 type_io: false,
+                tree_root: false,
                 no_switch_size: false,
                 };
                 let (on, on_ty) = self.expr(on, &cx)?;
@@ -498,6 +545,7 @@ impl Compiler<'_> {
         }
 
         let walk = if self.walk { self.emit_walk(tid)? } else { quote!() };
+        let tree = if self.tree { self.emit_tree(tid)? } else { quote!() };
         // The stream the struct was read from (`x._io` in Kaitai), e.g. to
         // pass to an instance method expecting `_root.x._io`.
         let io_accessor = if ti.has_io() {
@@ -552,6 +600,260 @@ impl Compiler<'_> {
                 #io_accessor
 
                 #walk
+
+                #tree
+            }
+        })
+    }
+
+    /// `tree::Value` of an element, from a reference `x` to it.
+    /// The `root` argument for the `_tree` of `child`, called from a type of
+    /// file `from`: the same root within a file, none across files.
+    fn tree_root_arg(&self, from: usize, child: usize) -> TokenStream {
+        if self.types[from].ns == self.types[child].ns {
+            quote!(_tree_root)
+        } else {
+            quote!(::core::option::Option::None)
+        }
+    }
+
+    /// Type of the `root` parameter of `_tree` in type `tid`.
+    fn tree_root_ty(&self, tid: usize) -> TokenStream {
+        let root = self.root_of(tid);
+        let n = ident(&self.types[root].rust_name);
+        match (self.types[root].needs_lt, self.types[tid].needs_lt) {
+            (false, _) => quote!(#n),
+            (true, true) => quote!(#n<'a>),
+            (true, false) => quote!(#n<'_>),
+        }
+    }
+
+    pub(crate) fn tree_elem(&self, x: TokenStream, elem: &ElemTy, from: usize) -> TokenStream {
+        let v = quote!(::kaitai_rt::tree::Value);
+        match elem {
+            ElemTy::Prim(p) if p.float => quote!(#v::Float(*#x as f64)),
+            ElemTy::Prim(_) => quote!(#v::Int(*#x as i128)),
+            ElemTy::Bits(1, _) => quote!(#v::Bool(*#x)),
+            ElemTy::Bits(..) => quote!(#v::Int(*#x as i128)),
+            ElemTy::Bytes(_) => quote!(#v::bytes(&(#x)[..], o)),
+            ElemTy::Str(..) => quote!(#v::Str(::std::string::ToString::to_string(#x))),
+            ElemTy::Enum { .. } => quote!(#v::Enum { name: (#x).ks_name(), value: (#x).to_i64() }),
+            ElemTy::User { id, .. } => {
+                let r = self.tree_root_arg(from, *id);
+                quote!((#x)._tree(o, #r))
+            }
+            ElemTy::Switch(sid) => {
+                let r = self.tree_root_arg(from, self.switches[*sid].owner);
+                quote!((#x)._tree(o, #r))
+            }
+            ElemTy::Stream => quote!(#v::Null),
+        }
+    }
+
+    /// `tree::Value` of a field-like value, from a reference `x` to it.
+    fn tree_field(&self, x: TokenStream, elem: &ElemTy, repeat: &Repeat, cond: bool, from: usize) -> TokenStream {
+        let v = quote!(::kaitai_rt::tree::Value);
+        let body = |y: TokenStream| -> TokenStream {
+            if matches!(repeat, Repeat::None) {
+                self.tree_elem(y, elem, from)
+            } else {
+                let one = self.tree_elem(quote!(e), elem, from);
+                quote!({
+                    let mut _l = ::std::vec::Vec::new();
+                    for e in (#y).iter() {
+                        _l.push(#one);
+                    }
+                    #v::List(_l)
+                })
+            }
+        };
+        if cond {
+            let inner = body(quote!(x));
+            quote!(match #x {
+                ::core::option::Option::Some(x) => #inner,
+                ::core::option::Option::None => #v::Null,
+            })
+        } else {
+            body(x)
+        }
+    }
+
+    /// `tree::Value` of a `value` instance result (`v` is a reference).
+    fn tree_ety(&self, ety: &ETy, from: usize) -> TokenStream {
+        let v = quote!(::kaitai_rt::tree::Value);
+        match ety {
+            ETy::Int => quote!(#v::Int(*v as i128)),
+            ETy::Float => quote!(#v::Float(*v)),
+            ETy::Bool => quote!(#v::Bool(*v)),
+            ETy::Str => quote!(#v::Str(::std::string::ToString::to_string(v))),
+            ETy::Bytes => quote!(#v::bytes(&v[..], o)),
+            ETy::Enum(_) => quote!(#v::Enum { name: v.ks_name(), value: v.to_i64() }),
+            ETy::User(id) => {
+                let r = self.tree_root_arg(from, *id);
+                quote!(v._tree(o, #r))
+            }
+            ETy::Opaque(sid) => {
+                let r = self.tree_root_arg(from, self.switches[*sid].owner);
+                quote!(v._tree(o, #r))
+            }
+            ETy::Array(el) => {
+                let one = self.tree_elem(quote!(e), el, from);
+                quote!({
+                    let mut _l = ::std::vec::Vec::new();
+                    for e in v.iter() {
+                        _l.push(#one);
+                    }
+                    #v::List(_l)
+                })
+            }
+            ETy::LitArray(..) => quote!(#v::Str(::std::format!("{:?}", v))),
+            ETy::Io | ETy::Root => quote!(#v::Null),
+        }
+    }
+
+    /// Arguments of instance `inst` of `tid` called from its own `_tree`, or
+    /// `None` when they need values the tree cannot provide (`_parent`).
+    fn tree_method_args(&self, tid: usize, inst: &str) -> Option<Vec<TokenStream>> {
+        let what = format!("{}: tree of `{inst}`", self.label(tid));
+        let cx = Cx { tree_root: true, ..Cx::for_self(tid, &self.types[tid].fields, &what, 0) };
+        // Evaluating them must not require new parameters of `tid`.
+        let before = (self.lazy_args.borrow()[tid].len(), self.ctx_params.borrow()[tid].len());
+        let r = self.method_args(tid, inst, &quote!(self), &cx);
+        let after = (self.lazy_args.borrow()[tid].len(), self.ctx_params.borrow()[tid].len());
+        if after != before {
+            self.lazy_args.borrow_mut()[tid].truncate(before.0);
+            self.ctx_params.borrow_mut()[tid].truncate(before.1);
+            return None;
+        }
+        let args = r.ok()?;
+        // A reference into the result of another instance call would borrow
+        // a temporary: not supported in a tree.
+        let borrows_call = |a: &TokenStream| {
+            let s = a.to_string();
+            s.matches('?').count() > 1 && s.contains('&')
+        };
+        if args.iter().any(borrows_call) {
+            return None;
+        }
+        Some(args)
+    }
+
+    /// `_tree`: the struct as a generic `tree::Value`.
+    fn emit_tree(&self, tid: usize) -> Result<TokenStream> {
+        let ti = &self.types[tid];
+        let v = quote!(::kaitai_rt::tree::Value);
+        let kind = |k: &str| {
+            let k = ident(k);
+            quote!(::kaitai_rt::tree::FieldKind::#k)
+        };
+        let mut pushes = Vec::new();
+        let field = |name: &str, k: TokenStream, value: TokenStream| {
+            quote!(_f.push(::kaitai_rt::tree::Field { name: #name, kind: #k, value: #value });)
+        };
+        for f in &ti.fields {
+            let fid = names::field(&f.ks_id);
+            let k = if f.param { kind("Param") } else { kind("Seq") };
+            // Processed fields hold bytes.
+            let elem = if f.process.is_some() {
+                ElemTy::Bytes(BytesSpec { source: BytesSource::Owned, pad_right: None, terminate: None, term_width: 1 })
+            } else {
+                f.elem.clone()
+            };
+            let value = self.tree_field(quote!((&self.#fid)), &elem, &f.repeat, f.cond.is_some(), tid);
+            pushes.push(field(&f.ks_id, k, value));
+            // ... and their parsed form.
+            if f.process.is_some()
+                && matches!(f.elem, ElemTy::User { .. } | ElemTy::Switch(_))
+                && self.lazy_args_of(tid, &f.ks_id).is_empty()
+            {
+                let m = names::method(&f.ks_id);
+                let repeat = !matches!(f.repeat, Repeat::None);
+                let conv = self.tree_field(quote!((&r)), &f.elem, &f.repeat, f.cond.is_some() && !repeat, tid);
+                let value = quote!(#v::or_error(self.#m().map(|r| #conv)));
+                pushes.push(field(&f.ks_id, kind("Processed"), value));
+            }
+        }
+        let mut instances = Vec::new();
+        for inst in &ti.instances {
+            if self.no_method.borrow().contains(&(tid, inst.ks_id.clone())) {
+                continue;
+            }
+            let m = names::method(&inst.ks_id);
+            // Context arguments: `_root` values come from the root passed to
+            // `_tree`; others cannot be provided here.
+            let margs = if self.lazy_args_of(tid, &inst.ks_id).is_empty() {
+                Vec::new()
+            } else {
+                match self.tree_method_args(tid, &inst.ks_id) {
+                    Some(a) => a,
+                    None => {
+                        instances.push(field(&inst.ks_id, kind("Instance"), quote!(#v::NeedsContext)));
+                        continue;
+                    }
+                }
+            };
+            let conv = match &inst.kind {
+                InstKind::Parse { field, .. } => {
+                    self.tree_field(quote!((&r)), &field.elem, &field.repeat, field.cond.is_some(), tid)
+                }
+                InstKind::Value { expr, enum_id, cond } => {
+                    let what = format!("{}: instance `{}`", self.label(tid), inst.ks_id);
+                    let cx = Cx::for_self(tid, &ti.fields, &what, 0);
+                    let ety = match enum_id {
+                        Some(e) => ETy::Enum(*e),
+                        None => match self.value_result(expr, &cx) {
+                            Ok((_, ety, _)) => ety,
+                            Err(_) => continue,
+                        },
+                    };
+                    let one = self.tree_ety(&ety, tid);
+                    if cond.is_some() {
+                        quote!(match &r {
+                            ::core::option::Option::Some(v) => #one,
+                            ::core::option::Option::None => #v::Null,
+                        })
+                    } else {
+                        quote!({ let v = &r; #one })
+                    }
+                }
+            };
+            // Arguments bound first: temporaries live as long as the result.
+            let names: Vec<_> = (0..margs.len()).map(|i| ident(&format!("_a{i}"))).collect();
+            let value = quote!(#v::or_error((|| -> ::kaitai_rt::Result<#v> {
+                #(let #names = #margs;)*
+                let r = self.#m(#(#names),*)?;
+                Ok(#conv)
+            })()));
+            instances.push(field(&inst.ks_id, kind("Instance"), value));
+        }
+        let type_name = self.types[tid].path.last().cloned().unwrap_or_else(|| self.types[tid].ns.clone());
+        let root_ty = self.tree_root_ty(tid);
+        // The root of the file: given by the caller, or `self` for the root.
+        let root_binding = if self.root_of(tid) == tid {
+            quote!(let _tree_root: ::core::option::Option<&#root_ty> = ::core::option::Option::Some(root.unwrap_or(self));)
+        } else {
+            quote!(let _tree_root = root;)
+        };
+        Ok(quote! {
+            #[doc(hidden)]
+            #[allow(unused_mut, unused_variables, clippy::all)]
+            pub fn _tree(
+                &self,
+                o: &mut ::kaitai_rt::tree::Ctx,
+                root: ::core::option::Option<&#root_ty>,
+            ) -> ::kaitai_rt::tree::Value {
+                #root_binding
+                if o.depth == 0 {
+                    return #v::Truncated;
+                }
+                o.depth -= 1;
+                let mut _f = ::std::vec::Vec::new();
+                #(#pushes)*
+                if o.instances {
+                    #(#instances)*
+                }
+                o.depth += 1;
+                #v::Struct(::kaitai_rt::tree::Struct { type_name: #type_name, fields: _f })
             }
         })
     }
@@ -650,11 +952,13 @@ impl Compiler<'_> {
     /// `tid` itself has no lifetime parameter.
     pub(crate) fn ref_ty(&self, f: &Field, tid: usize) -> TokenStream {
         let ty = if f.is_scalar() { self.field_rust_ty(f) } else {
-            let mut t = self.elem_rust_ty(&f.elem);
-            if !matches!(f.repeat, Repeat::None) {
-                t = quote!(::std::vec::Vec<#t>);
+            let t = self.elem_rust_ty(&f.elem);
+            // Arrays as slices: callers may pass a `Vec` or a slice.
+            if matches!(f.repeat, Repeat::None) {
+                t
+            } else {
+                quote!([#t])
             }
-            t
         };
         let ty = quote!(&#ty);
         if self.types[tid].needs_lt {
@@ -1367,6 +1671,7 @@ fn emit_enum(e: &EnumInfo) -> TokenStream {
     let vars: Vec<_> = e.variants.iter().map(|(_, v, _, _)| ident(v)).collect();
     let vals: Vec<_> = e.variants.iter().map(|(v, _, _, _)| int_lit(*v)).collect();
     let docs: Vec<_> = e.variants.iter().map(|(_, _, d, _)| doc_attr(d.as_deref())).collect();
+    let ks_ids: Vec<_> = e.variants.iter().map(|(_, _, _, id)| id.clone()).collect();
     quote! {
         #[doc = #doc]
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1390,6 +1695,14 @@ fn emit_enum(e: &EnumInfo) -> TokenStream {
                 match self {
                     #(Self::#vars => #vals,)*
                     Self::Unknown(v) => v,
+                }
+            }
+
+            /// The Kaitai name of the member (`None` for an unknown value).
+            pub fn ks_name(self) -> ::core::option::Option<&'static str> {
+                match self {
+                    #(Self::#vars => ::core::option::Option::Some(#ks_ids),)*
+                    Self::Unknown(_) => ::core::option::Option::None,
                 }
             }
         }

@@ -634,6 +634,90 @@ pub trait KaitaiEnum: Copy {
     fn to_i64(self) -> i64;
 }
 
+/// A generic view of parsed data, built by the `_tree()` methods that
+/// `kaitai_codegen::Options::tree` generates (used by the `kaitai` CLI).
+pub mod tree {
+    /// A parsed value.
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum Value {
+        Int(i128),
+        Float(f64),
+        Bool(bool),
+        Str(String),
+        /// Byte array: its length and its first bytes (at most
+        /// [`Ctx::max_bytes`]).
+        Bytes { len: usize, head: Vec<u8> },
+        /// Enum value: the Kaitai name of the member, if known.
+        Enum { name: Option<&'static str>, value: i64 },
+        Struct(Struct),
+        List(Vec<Value>),
+        /// Absent (`if:` false, unmatched switch-on).
+        Null,
+        /// An instance that could not be evaluated.
+        Error(String),
+        /// Not expanded: maximum depth reached.
+        Truncated,
+        /// An instance that needs values from `_root`/`_parent` passed by
+        /// the caller: not evaluated in the tree.
+        NeedsContext,
+    }
+
+    /// A struct: its Kaitai type name and its fields, in order.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Struct {
+        pub type_name: &'static str,
+        pub fields: Vec<Field>,
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Field {
+        pub name: &'static str,
+        pub kind: FieldKind,
+        pub value: Value,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum FieldKind {
+        /// Read from `seq`.
+        Seq,
+        /// A type parameter.
+        Param,
+        /// A lazily evaluated instance.
+        Instance,
+        /// A user type parsed from processed bytes (`process:`).
+        Processed,
+    }
+
+    /// What to build.
+    #[derive(Debug, Clone)]
+    pub struct Ctx {
+        /// Evaluate instances (they may read anywhere in the file).
+        pub instances: bool,
+        /// Remaining depth of nested structs.
+        pub depth: u32,
+        /// Bytes kept from each byte array.
+        pub max_bytes: usize,
+    }
+
+    impl Default for Ctx {
+        fn default() -> Self {
+            Ctx { instances: false, depth: 64, max_bytes: 64 }
+        }
+    }
+
+    impl Value {
+        /// A byte array, keeping its first `ctx.max_bytes` bytes.
+        pub fn bytes(b: &[u8], ctx: &Ctx) -> Value {
+            Value::Bytes { len: b.len(), head: b[..b.len().min(ctx.max_bytes)].to_vec() }
+        }
+
+        /// The value of an instance or processed type that may fail.
+        pub fn or_error(r: crate::Result<Value>) -> Value {
+            r.unwrap_or_else(|e| Value::Error(e.to_string()))
+        }
+    }
+}
+
 /// Value comparison for the conformance tests (`kaitai-conformance`):
 /// converts generated values into a canonical form.
 #[doc(hidden)]

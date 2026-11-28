@@ -1,0 +1,13 @@
+[package]
+name = "kaitai-formats"
+description = "Every format of the official Kaitai Struct gallery, with a registry for viewers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+kaitai-rt.workspace = true
+
+[build-dependencies]
+kaitai-codegen.workspace = true

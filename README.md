@@ -44,6 +44,36 @@ fn main() -> Result<(), kaitai_rt::Error> {
 
 From the command line: `cargo run -p ksc-rs -- format.ksy -o format.rs [-I import_dir]`.
 
+### Viewing any file: the `kaitai` CLI
+
+`kaitai` detects the format of a file among the gallery formats (by extension
+and leading `contents` signature; the first one that parses wins) and prints
+its tree:
+
+```console
+$ cargo install --path crates/kaitai-cli
+$ kaitai icon.png
+icon.png: png - PNG (Portable Network Graphics) file (image/png.ksy)
+png
+├── magic: 89 50 4e 47 0d 0a 1a 0a (8 bytes)
+├── ihdr_len: 13 (0xd)
+├── ihdr: ihdr_chunk
+│   ├── width: 22 (0x16)
+│   ├── color_type: truecolor_alpha (6)
+…
+```
+
+Options: `-f <id>` forces a format (`--list` lists the 189 formats that parse
+from data alone), `-i` also evaluates instances, `-d <n>` limits the depth,
+`-a` shows full arrays and byte arrays, `--json` prints JSON, `--check` only
+validates. Instances that need values from `_parent`, or that borrow the result
+of another instance, are shown as not evaluated.
+
+The tree comes from `Options::tree`, which generates a hidden
+`_tree(&self, ctx, root) -> kaitai_rt::tree::Value` method on every type
+(`ksc-rs --tree`); `kaitai-formats` compiles the whole gallery with it, along
+with a `FORMATS` registry (id, title, extensions, signature, parse function).
+
 The official format gallery and test suite are git submodules: clone with
 `git clone --recurse-submodules`, or run `git submodule update --init`.
 
@@ -55,7 +85,9 @@ The official format gallery and test suite are git submodules: clone with
 | `kaitai-ksy` | serde model of `.ksy` files |
 | `kaitai-expr` | Expression language parser |
 | `kaitai-codegen` | Type resolution and code generation (`quote` + `prettyplease`) |
-| `ksc-rs` | CLI |
+| `ksc-rs` | Compiler CLI |
+| `kaitai-formats` | The gallery compiled with `_tree` methods, plus a format registry |
+| `kaitai-cli` | `kaitai`: detects a file's format and prints its tree |
 | `kaitai-tests` | End-to-end tests (`formats/*.ksy` compiled by `build.rs`) |
 | `kaitai-gallery` | Compiles every format of `vendor/kaitai_struct_formats` (submodule) |
 | `kaitai-conformance` | Runs the official test specs of `vendor/kaitai_struct_tests` (submodule) |

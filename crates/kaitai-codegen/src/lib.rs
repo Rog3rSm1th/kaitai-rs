@@ -32,6 +32,23 @@ pub struct Output {
     pub dependencies: Vec<PathBuf>,
     /// Rust name of the root type.
     pub root_type: String,
+    /// What the root type describes (for format registries such as the CLI).
+    pub info: FormatInfo,
+}
+
+/// Metadata of the root type of a compiled format.
+#[derive(Debug, Clone, Default)]
+pub struct FormatInfo {
+    /// `meta/id`.
+    pub id: String,
+    /// `meta/title`.
+    pub title: Option<String>,
+    /// `meta/file-extension`.
+    pub file_extensions: Vec<String>,
+    /// Fixed bytes the format starts with (a leading `contents:`).
+    pub signature: Option<Vec<u8>>,
+    /// The root type can be parsed from data alone (no parameter).
+    pub standalone: bool,
 }
 
 /// Compilation options.
@@ -44,6 +61,9 @@ pub struct Options {
     /// Also generate a hidden `_walk` method that reads every instance
     /// recursively (for testing parsers on real files).
     pub walk: bool,
+    /// Also generate a hidden `_tree` method building a generic
+    /// `kaitai_rt::tree::Value` (for viewers such as the `kaitai` CLI).
+    pub tree: bool,
 }
 
 /// Compilation error.
@@ -77,6 +97,7 @@ pub fn compile_str_with(src: &str, opts: &Options) -> Result<Output> {
     let loaded = load_imports(spec, None, opts)?;
     let mut c = Compiler::new(&loaded)?;
     c.walk = opts.walk;
+    c.tree = opts.tree;
     c.run()
 }
 
@@ -87,6 +108,7 @@ pub fn compile_str_at(src: &str, path: &Path, opts: &Options) -> Result<Output> 
     let loaded = load_imports(spec, Some(path), opts)?;
     let mut c = Compiler::new(&loaded)?;
     c.walk = opts.walk;
+    c.tree = opts.tree;
     c.run()
 }
 
@@ -102,6 +124,7 @@ pub fn compile_file_with(path: impl AsRef<Path>, opts: &Options) -> Result<Outpu
     let loaded = load_imports(spec, Some(path), opts)?;
     let mut c = Compiler::new(&loaded)?;
     c.walk = opts.walk;
+    c.tree = opts.tree;
     c.run()
 }
 
@@ -323,6 +346,8 @@ enum SwitchFallback {
 }
 
 struct SwitchInfo {
+    /// Type owning the `switch-on` field.
+    owner: usize,
     rust_name: String,
     label: String,
     on: Expr,
@@ -598,6 +623,8 @@ struct Compiler<'s> {
     instance_called: Cell<bool>,
     /// Generate `_walk` methods (see `Options::walk`).
     walk: bool,
+    /// Generate `_tree` methods (see `Options::tree`).
+    tree: bool,
     /// Instances without a method (their value has no single Rust type).
     no_method: RefCell<HashSet<(usize, String)>>,
     /// Fields that would recurse forever (see `infinite_fields`).
@@ -904,6 +931,7 @@ impl<'s> Compiler<'s> {
             parents: Vec::new(),
             infinite: HashSet::new(),
             walk: false,
+            tree: false,
             instance_called: Cell::new(false),
             no_method: RefCell::new(HashSet::new()),
             any_struct_params: Vec::new(),
@@ -1483,6 +1511,7 @@ impl<'s> Compiler<'s> {
             (None, None) => SwitchFallback::Unmatched,
         };
         self.switches.push(SwitchInfo {
+            owner: tid,
             rust_name: String::new(),
             label: what.to_string(),
             on,
@@ -1786,6 +1815,28 @@ impl<'s> Compiler<'s> {
         Ok(())
     }
 
+    fn format_info(&self) -> FormatInfo {
+        let root = &self.types[0];
+        let meta = root.spec.meta.as_ref();
+        let file_extensions = match meta.and_then(|m| m.extra.get("file-extension")) {
+            Some(Value::String(s)) => vec![s.clone()],
+            Some(Value::Sequence(items)) => items.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+            _ => Vec::new(),
+        };
+        let signature = root.fields.iter().find(|f| !f.param).and_then(|f| match &f.elem {
+            ElemTy::Bytes(BytesSpec { source: BytesSource::Contents(v), .. })
+                if f.cond.is_none() && matches!(f.repeat, Repeat::None) =>
+            {
+                Some(v.clone())
+            }
+            _ => None,
+        });
+        let standalone = !root.fields.iter().any(|f| f.param)
+            && self.ctx_params.borrow()[0].is_empty()
+            && !matches!(root.endian, TypeEndian::Inherited);
+        FormatInfo { id: self.root_id.clone(), title: self.title.clone(), file_extensions, signature, standalone }
+    }
+
     /// A type that contains itself through fields that are always present,
     /// unsized and not repeated can never be parsed (it would recurse
     /// forever). Returns the fields `(type, index)` entering such a cycle.
@@ -2027,6 +2078,7 @@ impl<'s> Compiler<'s> {
             self.root_id,
             prettyplease::unparse(&file)
         );
+        let info = self.format_info();
         let mut warnings = self.warnings;
         LATE_WARNINGS.with(|w| warnings.append(&mut w.borrow_mut()));
         Ok(Output {
@@ -2034,6 +2086,7 @@ impl<'s> Compiler<'s> {
             warnings,
             dependencies: self.dependencies,
             root_type: self.types[0].rust_name.clone(),
+            info,
         })
     }
 }

@@ -1,0 +1,42 @@
+//! Every format of the official Kaitai Struct gallery, compiled by kaitai-rs
+//! with `_tree` methods, and [`FORMATS`]: a registry to detect a file's
+//! format and view it as a generic [`tree::Value`](kaitai_rt::tree::Value).
+
+use kaitai_rt::tree::{Ctx, Value};
+use kaitai_rt::Error;
+
+/// A format of the registry.
+#[derive(Debug, Clone, Copy)]
+pub struct Format {
+    /// `meta/id`, e.g. `png`.
+    pub id: &'static str,
+    /// Path of the `.ksy` in the gallery, e.g. `image/png.ksy`.
+    pub path: &'static str,
+    /// `meta/title`.
+    pub title: Option<&'static str>,
+    /// `meta/file-extension`.
+    pub extensions: &'static [&'static str],
+    /// Bytes the format starts with, if fixed.
+    pub signature: Option<&'static [u8]>,
+    /// Parses data and builds its tree.
+    pub parse: fn(&[u8], &mut Ctx) -> Result<Value, Error>,
+}
+
+impl Format {
+    /// Whether `ext` (without the dot) is one of the format's extensions.
+    pub fn has_extension(&self, ext: &str) -> bool {
+        self.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext))
+    }
+
+    /// Whether `data` starts with the format's signature.
+    pub fn matches_signature(&self, data: &[u8]) -> bool {
+        self.signature.is_some_and(|s| data.starts_with(s))
+    }
+}
+
+/// The format with this id.
+pub fn find(id: &str) -> Option<&'static Format> {
+    FORMATS.iter().find(|f| f.id == id)
+}
+
+include!(concat!(env!("OUT_DIR"), "/formats.rs"));

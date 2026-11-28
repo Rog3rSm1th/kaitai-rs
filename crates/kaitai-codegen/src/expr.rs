@@ -468,6 +468,14 @@ impl Compiler<'_> {
                 }
             }
         };
+        // In `_tree`, `_root` values are read from the root it was given.
+        if cx.tree_root && root && target != cx.tid {
+            let mut v = (quote!((_tree_root.ok_or(::kaitai_rt::Error::MissingField("_root"))?)), ETy::User(target));
+            for name in rest {
+                v = self.attr_of(v.0, v.1, name, cx)?;
+            }
+            return Ok(v);
+        }
         // `_root` is the current object for the root type, unless it is also
         // nested somewhere (recursion): then instances receive it.
         if root && target == cx.tid && (!cx.self_mode || self.parents[target].is_empty()) {
@@ -494,6 +502,10 @@ impl Compiler<'_> {
         // Already known: a method argument (instances), or a parameter.
         if cx.self_mode {
             let lazy = self.lazy_args.borrow()[cx.tid].iter().find(|p| p.key == key).map(|p| p.field.clone());
+            // `_tree` has no method arguments: such values are unavailable.
+            if lazy.is_some() && cx.tree_root {
+                bail!("{what}: `{key}` is not available in a tree");
+            }
             if let Some(f) = lazy {
                 self.use_lazy(cx, &key);
                 let arg = names::local(&f.ks_id);
@@ -612,6 +624,9 @@ impl Compiler<'_> {
                     kind,
                     parse_use: !cx.self_mode && !cx.lazy_forward,
                 };
+                if kind == CtxKind::MethodArg && cx.tree_root {
+                    bail!("{what}: `{key}` is not available in a tree");
+                }
                 if kind == CtxKind::MethodArg {
                     self.lazy_args.borrow_mut()[cx.tid].push(p);
                     self.use_lazy(cx, &key);
