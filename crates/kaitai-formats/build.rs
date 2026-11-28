@@ -48,10 +48,13 @@ fn main() {
         // `KAITAI_WRITE=1`: serialization too (`Format::write`).
         write: std::env::var_os("KAITAI_WRITE").is_some(),
         serde: std::env::var_os("CARGO_FEATURE_SERDE").is_some(),
+        // `KAITAI_LAZY=1`: checks the gallery with lazy arrays.
+        lazy: std::env::var_os("KAITAI_LAZY").is_some(),
         ..Default::default()
     };
     println!("cargo:rerun-if-env-changed=KAITAI_CACHE");
     println!("cargo:rerun-if-env-changed=KAITAI_WRITE");
+    println!("cargo:rerun-if-env-changed=KAITAI_LAZY");
     let all = std::env::var_os("CARGO_FEATURE_ALL_FORMATS").is_some();
     let allowed = |p: &Path| all || license(p).is_some_and(|l| PERMISSIVE.contains(&l.as_str()));
     let mut notices = String::from(

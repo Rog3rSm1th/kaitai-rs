@@ -12,6 +12,7 @@ mod diagram;
 mod emit;
 mod expr;
 mod interp;
+mod lazy;
 mod write;
 
 pub use diagram::{diagram, DiagramFormat};
@@ -85,6 +86,10 @@ pub struct Options {
     /// enums as their Kaitai name (or number when unknown), switch-ons as
     /// their value; internal fields are skipped.
     pub serde: bool,
+    /// Read arrays of fixed-size elements lazily (`kaitai_rt::LazyArray`):
+    /// `repeat-expr` fields of a standalone type of static size that no
+    /// expression reads. Their elements are parsed by `get(i)`.
+    pub lazy: bool,
     /// Generate what the conformance suite (kaitai-conformance) compares
     /// values with.
     #[doc(hidden)]
@@ -130,6 +135,7 @@ fn compile_spec(spec: TypeSpec, path: Option<&Path>, opts: &Options) -> Result<O
     c.cache = opts.cache;
     c.write = opts.write;
     c.serde = opts.serde;
+    c.lazy = opts.lazy;
     c.run()
 }
 
@@ -615,6 +621,8 @@ struct Field {
     elem: ElemTy,
     repeat: Repeat,
     cond: Option<Expr>,
+    /// Read lazily (`Options::lazy`): a `kaitai_rt::LazyArray`.
+    lazy: bool,
 }
 
 struct TypeInfo<'s> {
@@ -694,6 +702,8 @@ struct Compiler<'s> {
     write: bool,
     /// Derive `serde::Serialize` (see `Options::serde`).
     serde: bool,
+    /// Lazy arrays (see `Options::lazy`).
+    lazy: bool,
     /// Instances without a method (their value has no single Rust type).
     no_method: RefCell<HashSet<(usize, String)>>,
     /// Fields that would recurse forever (see `infinite_fields`).
@@ -1034,6 +1044,7 @@ impl<'s> Compiler<'s> {
             cache: false,
             write: false,
             serde: false,
+            lazy: false,
             instance_called: Cell::new(false),
             no_method: RefCell::new(HashSet::new()),
             any_struct_params: Vec::new(),
@@ -1378,6 +1389,7 @@ impl<'s> Compiler<'s> {
             elem,
             repeat,
             cond: None,
+            lazy: false,
         })
     }
 
@@ -1531,7 +1543,18 @@ impl<'s> Compiler<'s> {
             bail!("{what}: `valid/in-enum` needs an `enum`");
         }
         let parent = attr.parent.as_ref().map(|p| parse_expr(p, &what)).transpose()?;
-        Ok(Field { ks_id, param: false, process, valid, parent, doc: attr.doc.clone(), elem, repeat, cond })
+        Ok(Field {
+            ks_id,
+            param: false,
+            process,
+            valid,
+            parent,
+            doc: attr.doc.clone(),
+            elem,
+            repeat,
+            cond,
+            lazy: false,
+        })
     }
 
     fn resolve_switch(&mut self, tid: usize, attr: &Attr, m: &kaitai_ksy::Mapping, what: &str) -> Result<ElemTy> {
@@ -2112,7 +2135,7 @@ impl<'s> Compiler<'s> {
                 if !ti.needs_lt
                     && (ti.has_io()
                         || ctx_needs_lt
-                        || ti.fields.iter().any(|f| f.process.is_none() && self.elem_needs_lt(&f.elem)))
+                        || ti.fields.iter().any(|f| f.lazy || (f.process.is_none() && self.elem_needs_lt(&f.elem))))
                 {
                     self.types[t].needs_lt = true;
                     changed = true;
@@ -2146,6 +2169,9 @@ impl<'s> Compiler<'s> {
             self.infinite.insert((t, i));
         }
         self.compute_parents();
+        if self.lazy {
+            self.mark_lazy();
+        }
         *self.ctx_params.borrow_mut() = vec![Vec::new(); self.types.len()];
         *self.lazy_args.borrow_mut() = vec![Vec::new(); self.types.len()];
         // Emitting discovers which types must keep their `_io` and which

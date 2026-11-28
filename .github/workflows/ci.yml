@@ -42,6 +42,11 @@ jobs:
         env: { KAITAI_CACHE: "1" }
       - run: cargo clippy -p kaitai-formats
         env: { KAITAI_CACHE: "1" }
+      # Options::lazy on the official test suite and the gallery.
+      - run: cargo test -p kaitai-conformance --test kst
+        env: { KAITAI_LAZY: "1" }
+      - run: cargo clippy -p kaitai-formats
+        env: { KAITAI_LAZY: "1" }
       # Options::write on the gallery.
       - run: cargo clippy -p kaitai-formats
         env: { KAITAI_WRITE: "1" }

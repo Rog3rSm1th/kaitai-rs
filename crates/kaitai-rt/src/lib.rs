@@ -1545,6 +1545,113 @@ pub mod kst {
     }
 }
 
+/// An array of fixed-size elements parsed on access (`Options::lazy`): a
+/// view on its bytes; `get(i)` parses element `i` from its own offset.
+#[derive(Clone)]
+pub struct LazyArray<'a, T> {
+    data: &'a [u8],
+    root: Reader<'a>,
+    len: usize,
+    size: usize,
+    // For any stream lifetime: elements do not borrow the input (a `'a`
+    // here would make the struct holding the array invariant in `'a`).
+    read: fn(&mut Reader<'_>, &Reader<'_>) -> Result<T>,
+}
+
+impl<'a, T> LazyArray<'a, T> {
+    /// Reads the bytes of `len` elements of `size` bytes.
+    #[doc(hidden)]
+    pub fn read(
+        io: &mut Reader<'a>,
+        root: &Reader<'a>,
+        len: usize,
+        size: usize,
+        read: fn(&mut Reader<'_>, &Reader<'_>) -> Result<T>,
+    ) -> Result<Self> {
+        let bytes = len.checked_mul(size).ok_or(Error::InvalidSize(len as i64))?;
+        let data = io.read_bytes(bytes)?;
+        Ok(LazyArray { data, root: root.clone(), len, size, read })
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Element `i`, parsed now.
+    pub fn get(&self, i: usize) -> Result<T> {
+        if i >= self.len {
+            return Err(Error::IndexOutOfBounds { index: i as i64, len: self.len });
+        }
+        // Each element reads from the array's stream, at its own offset.
+        let mut io = Reader::new(self.data);
+        io.seek(i * self.size)?;
+        (self.read)(&mut io, &self.root)
+    }
+
+    /// Every element, parsed one by one.
+    pub fn iter(&self) -> LazyIter<'_, 'a, T> {
+        LazyIter { array: self, next: 0 }
+    }
+
+    /// Every element, parsed.
+    pub fn to_vec(&self) -> Result<Vec<T>> {
+        self.iter().collect()
+    }
+
+    /// The bytes of the array.
+    pub fn bytes(&self) -> &'a [u8] {
+        self.data
+    }
+}
+
+/// Iterator over a [`LazyArray`].
+pub struct LazyIter<'s, 'a, T> {
+    array: &'s LazyArray<'a, T>,
+    next: usize,
+}
+
+impl<T> Iterator for LazyIter<'_, '_, T> {
+    type Item = Result<T>;
+
+    fn next(&mut self) -> Option<Result<T>> {
+        let i = self.next;
+        (i < self.array.len).then(|| {
+            self.next += 1;
+            self.array.get(i)
+        })
+    }
+}
+
+impl<T> fmt::Debug for LazyArray<'_, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "LazyArray({} × {} bytes)", self.len, self.size)
+    }
+}
+
+/// Equal when they hold the same bytes.
+impl<T> PartialEq for LazyArray<'_, T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.data == other.data && self.len == other.len
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<T: serde::Serialize> serde::Serialize for LazyArray<'_, T> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> core::result::Result<S::Ok, S::Error> {
+        use alloc::string::ToString;
+        use serde::ser::{Error as _, SerializeSeq};
+        let mut seq = s.serialize_seq(Some(self.len))?;
+        for e in self.iter() {
+            seq.serialize_element(&e.map_err(|e| S::Error::custom(e.to_string()))?)?;
+        }
+        seq.end()
+    }
+}
+
 /// The cached value of an instance (`Options::cache`): computed on the first
 /// call, then borrowed. Boxed, as an instance may return its own type. Not
 /// part of equality, so that comparing two parsed objects does not depend on

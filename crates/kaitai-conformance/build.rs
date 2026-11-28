@@ -51,6 +51,7 @@ fn main() {
     let (specs_dir, formats, data_dir) = (root.join("spec/ks"), root.join("formats"), root.join("src"));
     println!("cargo:rerun-if-changed={}", root.display());
     println!("cargo:rerun-if-env-changed=KAITAI_CACHE");
+    println!("cargo:rerun-if-env-changed=KAITAI_LAZY");
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
     // The official test setup imports from `formats/ks_path`; some formats
     // also use the gallery (`/common/...`).
@@ -62,6 +63,8 @@ fn main() {
         tree: true,
         // `KAITAI_CACHE=1`: the same suite with cached instances.
         cache: std::env::var_os("KAITAI_CACHE").is_some(),
+        // `KAITAI_LAZY=1`: the same suite with lazy arrays.
+        lazy: std::env::var_os("KAITAI_LAZY").is_some(),
         ..Default::default()
     };
 

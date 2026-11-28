@@ -182,6 +182,7 @@ version = "0.1.0"
 dependencies = [
  "encoding_rs",
  "miniz_oxide",
+ "serde",
 ]
 
 [[package]]

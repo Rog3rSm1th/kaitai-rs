@@ -96,7 +96,8 @@ rustdoc). Imports (`meta/imports`) are compiled into the same file.
 - `tree`: also generate `_tree()` methods (see [Generic trees](#generic-trees));
 - `cache`: cache stream instances (see [Instances](#instances));
 - `write`: generate serialization (see [Writing](#writing));
-- `serde`: derive `serde::Serialize` (see [Exporting](#exporting-with-serde)).
+- `serde`: derive `serde::Serialize` (see [Exporting](#exporting-with-serde));
+- `lazy`: lazy arrays (see [Large files](#large-files)).
 
 ### Runtime features
 
@@ -249,6 +250,17 @@ let image = vdi::Vdi::parse(&map)?; // borrows the mapping
 `seq` fields are read eagerly when a type is parsed; `pos:` instances are
 read only when called, which is how formats with large bodies (archives,
 disk images) usually point at them.
+
+With `Options { lazy: true, .. }` (`ksc-rs --lazy`, `ksy!(…, lazy = true)`),
+arrays of fixed-size records are not parsed with their type: the field is a
+`kaitai_rt::LazyArray<'a, T>`, a view on the bytes, and `get(i)` parses
+record `i` from its own offset (`len()`, `iter()`, `to_vec()` too). Parsing
+a 65535-record table takes 0.1 µs instead of 660 µs. An array is lazy when
+it is a `repeat-expr` of a user type of static size, that type can be read
+on its own (no parameters, `_parent`, `_root`, `_io` or `pos`/`io`
+instances, no borrowed bytes or strings), and no expression of the spec
+reads the array; otherwise it stays a `Vec`. With `serde`, enable the
+`serde` feature of `kaitai-rt`.
 
 ### Streams
 

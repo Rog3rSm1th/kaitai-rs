@@ -162,6 +162,10 @@ impl Compiler<'_> {
     /// Writes field `f` from a reference `base` to its value (condition,
     /// repetition, processing).
     fn write_value(&self, f: &Field, base: TokenStream, cx: &Cx) -> Result<TokenStream> {
+        if f.lazy {
+            // The array's bytes, as read.
+            return Ok(quote!(io.write_bytes((#base).bytes());));
+        }
         let repeated = !matches!(f.repeat, Repeat::None);
         // In a repetition, `_index` is the number of elements before (`_v`).
         let one = self.write_one(f, quote!(x), &Cx { in_repeat: repeated, ..*cx })?;

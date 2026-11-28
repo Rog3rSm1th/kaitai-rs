@@ -381,6 +381,10 @@ impl Compiler<'_> {
     }
 
     pub(crate) fn field_rust_ty(&self, f: &Field) -> TokenStream {
+        if f.lazy {
+            let t = self.elem_rust_ty(&f.elem);
+            return quote!(::kaitai_rt::LazyArray<'a, #t>);
+        }
         let mut t =
             if f.process.is_some() { quote!(::kaitai_rt::__alloc::vec::Vec<u8>) } else { self.elem_rust_ty(&f.elem) };
         if !matches!(f.repeat, Repeat::None) {
@@ -779,7 +783,26 @@ impl Compiler<'_> {
             } else {
                 f.elem.clone()
             };
-            let value = self.tree_field(quote!((&self.#fid)), &elem, &f.repeat, f.cond.is_some(), tid);
+            let value = if f.lazy {
+                // Parsed here, up to `max_items`.
+                let one = self.tree_elem(quote!((&e)), &f.elem, tid);
+                quote!({
+                    let _l = &self.#fid;
+                    let mut _v = ::kaitai_rt::__alloc::vec::Vec::new();
+                    for _i in 0.._l.len().min(o.max_items) {
+                        _v.push(match _l.get(_i) {
+                            ::core::result::Result::Ok(e) => #one,
+                            ::core::result::Result::Err(e) => #v::Error(::kaitai_rt::__alloc::string::ToString::to_string(&e)),
+                        });
+                    }
+                    if _l.len() > o.max_items {
+                        _v.push(#v::More(_l.len() - o.max_items));
+                    }
+                    #v::List(_v)
+                })
+            } else {
+                self.tree_field(quote!((&self.#fid)), &elem, &f.repeat, f.cond.is_some(), tid)
+            };
             let span = if f.param { quote!(::core::option::Option::None) } else { quote!(o.span(self._spans[#i])) };
             pushes.push(field_at(&f.ks_id, k, value, span));
             // ... and their parsed form.
@@ -1222,6 +1245,17 @@ impl Compiler<'_> {
     }
 
     fn emit_field_value_unchecked(&self, f: &Field, cx: &Cx) -> Result<TokenStream> {
+        if f.lazy {
+            // Only the bytes are read; elements are parsed by `get(i)`.
+            let (ElemTy::User { id, .. }, Repeat::Expr(n)) = (&f.elem, &f.repeat) else { unreachable!("lazy field") };
+            let t = ident(&self.types[*id].rust_name);
+            let size = (self.type_bits(*id, cx.what, 0)? / 8) as usize;
+            let n = self.int_expr(n, cx)?;
+            return Ok(
+                quote!(::kaitai_rt::LazyArray::read(io, _root_io, ::kaitai_rt::to_usize(#n)?, #size, |io, root| #t::_read(io, root))?),
+            );
+        }
+
         let repeated = !matches!(f.repeat, Repeat::None);
         let elem_cx = Cx {
             in_repeat: repeated,

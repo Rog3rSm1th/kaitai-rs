@@ -4,7 +4,7 @@ use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 use kaitai_rt::Reader;
-use kaitai_tests::{png::Png, tcp_segment::TcpSegment};
+use kaitai_tests::{lazy::Lazy, png::Png, tcp_segment::TcpSegment};
 
 /// Runs `f` for about a second; prints the throughput over `bytes` per run.
 fn bench(name: &str, bytes: usize, mut f: impl FnMut()) {
@@ -52,6 +52,19 @@ fn main() {
     tcp.extend_from_slice(&[0xab; 1400]);
     bench("tcp segment, 1.4 kB", tcp.len(), || {
         black_box(TcpSegment::parse(black_box(&tcp)).unwrap());
+    });
+
+    // Options::lazy: a table of 65535 fixed-size records (lazy.ksy).
+    let n = 65_535usize;
+    let mut table = (n as u16).to_le_bytes().to_vec();
+    table.extend(std::iter::repeat_n([1u8, 2, 3, 4, 5, 0xa1], n + 2).flatten());
+    table.push(0);
+    bench("lazy table, 65k records: parse", table.len(), || {
+        black_box(Lazy::parse(black_box(&table)).unwrap());
+    });
+    bench("lazy table: parse + read all", table.len(), || {
+        let t = Lazy::parse(black_box(&table)).unwrap();
+        black_box(t.records.iter().map(|r| r.unwrap().id).sum::<u32>());
     });
 
     let words = vec![0x5au8; 1 << 20];

@@ -58,6 +58,11 @@ pub mod tree {
     kaitai_rt::include_ksy!("tree");
 }
 
+/// Compiled with `Options::lazy`.
+pub mod lazy {
+    kaitai_rt::include_ksy!("lazy");
+}
+
 /// Compiled with `Options::cache`.
 pub mod cache {
     kaitai_rt::include_ksy!("cache");

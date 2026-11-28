@@ -107,6 +107,7 @@ resolved within the file defining the type and must be unambiguous.
 | instances (`value`, `pos`, `io`) | `resolve_instance` | `emit_instance_method`, `emit_positioned`, `instance_value` | `instance`, `eval_instance` |
 | diagrams (`--mermaid`, `--dot`) | — | `diagram.rs` (on the resolved model); expressions print with `Display` (`kaitai-expr`) | — |
 | `Options::write` (serialization) | — | `write.rs` (`emit_write`, `write_elem`, `write_bytes`), `kaitai_rt::Writer`; KST round trips (`kst_write_*`), `KAITAI_WRITE=1` for the gallery and `real_files` | — |
+| `Options::lazy` | — | `lazy.rs` (`mark_lazy`, eligibility), `kaitai_rt::LazyArray`; `KAITAI_LAZY=1` for KST and the gallery | — |
 | `Options::cache` | — | `caches`, `kaitai_rt::InstanceCache` (`KAITAI_CACHE=1` runs KST and the gallery with it) | — |
 | `_parent`, `_root` | `compute_parents` | `ctx_value`, `method_args`, `emit_args` | `member`, `read_obj` (root) |
 | `parent:` key | `resolve_field` | `Cx::parent_override` | `read_field` (`child_parent`) |

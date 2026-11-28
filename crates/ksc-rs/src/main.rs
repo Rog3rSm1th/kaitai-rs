@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 
 const USAGE: &str =
-    "usage: ksc-rs <file.ksy> [-o <output.rs>] [-I <import dir>]... [--tree] [--cache] [--write] [--serde] [--mermaid | --dot]";
+    "usage: ksc-rs <file.ksy> [-o <output.rs>] [-I <import dir>]... [--tree] [--cache] [--write] [--serde] [--lazy] [--mermaid | --dot]";
 
 fn main() -> ExitCode {
     let (mut input, mut output, mut opts) = (None, None, kaitai_codegen::Options::default());
@@ -17,6 +17,7 @@ fn main() -> ExitCode {
             "--cache" => opts.cache = true,
             "--write" => opts.write = true,
             "--serde" => opts.serde = true,
+            "--lazy" => opts.lazy = true,
             "--mermaid" => diagram = Some(kaitai_codegen::DiagramFormat::Mermaid),
             "--dot" => diagram = Some(kaitai_codegen::DiagramFormat::Dot),
             "-h" | "--help" => {

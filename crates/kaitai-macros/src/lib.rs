@@ -59,17 +59,18 @@ fn expand(args: Args) -> syn::Result<TokenStream> {
                     }
                 }
             }
-            ("tree" | "cache" | "write" | "serde", Expr::Lit(ExprLit { lit: Lit::Bool(b), .. })) => {
+            ("tree" | "cache" | "write" | "serde" | "lazy", Expr::Lit(ExprLit { lit: Lit::Bool(b), .. })) => {
                 *match name.as_str() {
                     "tree" => &mut opts.tree,
                     "cache" => &mut opts.cache,
                     "write" => &mut opts.write,
-                    _ => &mut opts.serde,
+                    "serde" => &mut opts.serde,
+                    _ => &mut opts.lazy,
                 } = b.value;
             }
             _ => return Err(syn::Error::new_spanned(
                 o,
-                "unknown option: expected `import_paths = [\"dir\", ...]`, `tree`, `cache`, `write` or `serde` = bool",
+                "unknown option: expected `import_paths = [\"dir\", ...]`, `tree`, `cache`, `write`, `serde` or `lazy` = bool",
             )),
         }
     }

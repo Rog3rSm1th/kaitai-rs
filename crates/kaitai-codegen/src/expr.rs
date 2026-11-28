@@ -598,6 +598,7 @@ impl Compiler<'_> {
                     elem,
                     repeat,
                     cond: None,
+                    lazy: false,
                 };
                 // The root type nested in itself: its `_root` is not known
                 // when it is parsed on its own, so instances receive it.
