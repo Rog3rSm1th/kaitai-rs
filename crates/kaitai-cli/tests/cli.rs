@@ -43,6 +43,12 @@ fn views_a_file() {
     let other = dir.join("a.unknown");
     std::fs::write(&other, b"nothing").unwrap();
     assert!(kaitai(&[other.to_str().unwrap()]).2.contains("no format matches"));
+    // A custom spec, interpreted.
+    let ksy = dir.join("t.ksy");
+    std::fs::write(&ksy, "meta: {id: t, endian: be}\nseq:\n  - {id: magic, size: 8}\n  - {id: len, type: u4}\n  - {id: rest, size: 100}\n").unwrap();
+    let (code, out, err) = kaitai(&["-k", ksy.to_str().unwrap(), f]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("len: 13 (0xd)") && err.contains("parsing stopped (at offset 0xc)"), "{out}{err}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

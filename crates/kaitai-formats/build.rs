@@ -29,12 +29,14 @@ fn main() {
     ksy_files(&gallery, &mut files);
     files.sort();
     let mut modules = String::new();
+    let mut sources = String::from("/// The `.ksy` sources of the gallery: (path in the gallery, contents).\npub static SOURCES: &[(&str, &str)] = &[\n");
     let mut registry = String::from(
         "/// Every gallery format that can be parsed from data alone.\npub static FORMATS: &[Format] = &[\n",
     );
     for f in &files {
         println!("cargo:rerun-if-changed={}", f.display());
         let rel = f.strip_prefix(&gallery).unwrap_or(f).display().to_string();
+        writeln!(sources, "    ({rel:?}, include_str!({:?})),", f.display().to_string()).unwrap();
         let out = kaitai_codegen::compile_file_with(f, &opts).unwrap_or_else(|e| panic!("{rel}: {e}"));
         let name = f.file_stem().expect("file name").to_string_lossy().into_owned();
         std::fs::write(out_dir.join(format!("{name}.rs")), &out.code).expect("write generated code");
@@ -58,5 +60,7 @@ fn main() {
         .unwrap();
     }
     registry.push_str("];\n");
+    sources.push_str("];\n");
+    registry.push_str(&sources);
     std::fs::write(out_dir.join("formats.rs"), modules + "\n" + &registry).expect("write formats.rs");
 }

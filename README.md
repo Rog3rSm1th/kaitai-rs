@@ -73,23 +73,40 @@ of another instance, are shown as not evaluated.
 
 ### In the browser: `web/`
 
-`web/` is a viewer in the spirit of the [Kaitai Web IDE](https://ide.kaitai.io/):
-drop a file, its format is detected and parsed **in the browser** (nothing is
-uploaded) by the gallery parsers compiled to WebAssembly; the tree and a hex
-view are linked both ways (selecting a field highlights its bytes, clicking a
-byte reveals its field, even inside instances).
+`web/` is a Web IDE in the spirit of the [Kaitai Web IDE](https://ide.kaitai.io/),
+running entirely in the browser (nothing is uploaded):
+
+- drop a file: its format is detected and parsed by the gallery parsers
+  compiled to WebAssembly, and the format's `.ksy` opens in the editor;
+- edit the spec (or write a new one): the file is parsed again as you type,
+  by the `.ksy` interpreter, with errors located in the spec (YAML line) or
+  in the data (a partial tree, and the offset where parsing stopped);
+- the structure and the hex view are linked both ways: selecting a field
+  highlights its bytes (and colors the fields of a selected struct), clicking
+  a byte reveals its field, even inside instances.
 
 ```console
 $ rustup target add wasm32-unknown-unknown
-$ web/build.sh                       # builds web/kaitai_wasm.wasm (~6.5 MB)
+$ web/build.sh                       # builds web/kaitai_wasm.wasm (~9.5 MB)
 $ python3 -m http.server -d web 8000 # then open http://localhost:8000
 ```
 
-`?url=<file>` opens a file at startup. The WebAssembly module (`kaitai-wasm`)
-has a plain C ABI, so no binding generator is needed; parsing runs in a Web
-Worker. Editing a `.ksy` live, as in the official IDE, needs a `.ksy`
-interpreter (the compiler emits Rust, which cannot be compiled in a browser):
-that is the next step.
+`?sample` opens a generated PNG, `?url=<file>` a file next to the page. The
+WebAssembly module (`kaitai-wasm`) has a plain C ABI and embeds the gallery
+sources (for the editor and imports); parsing runs in a Web Worker.
+
+### The `.ksy` interpreter
+
+`kaitai_codegen::interpret(src, path, data, &options, &mut ctx)` parses data
+with a spec without generating code. It reuses the compiler's resolved model
+and evaluates expressions at run time; objects live in an arena and know
+their parent, so it also handles what compiled parsers cannot (`_parent`
+resolved dynamically, `struct` parameters of different types). It returns
+the same tree as compiled `_tree` methods, partial when parsing fails.
+**316 of the 320 official test specs pass through it** (the other 4 use
+custom processors, which are user code); `KAITAI_INTERP=1` with the
+`real_files` example checks that it builds the same trees as the compiled
+parsers on real files. The CLI uses it with `kaitai --ksy spec.ksy file`.
 
 The tree comes from `Options::tree`, which generates a hidden
 `_tree(&self, ctx, root) -> kaitai_rt::tree::Value` method on every type
@@ -108,11 +125,11 @@ The official format gallery and test suite are git submodules: clone with
 | `kaitai-rt` | Runtime: zero-copy `Reader`, primitives, bit fields, errors |
 | `kaitai-ksy` | serde model of `.ksy` files |
 | `kaitai-expr` | Expression language parser |
-| `kaitai-codegen` | Type resolution and code generation (`quote` + `prettyplease`) |
+| `kaitai-codegen` | Type resolution, code generation (`quote` + `prettyplease`) and the `.ksy` interpreter |
 | `ksc-rs` | Compiler CLI |
 | `kaitai-formats` | Every format of `vendor/kaitai_struct_formats` (submodule), compiled with `_tree` methods, plus a format registry |
 | `kaitai-cli` | `kaitai`: detects a file's format and prints its tree |
-| `kaitai-wasm` | WebAssembly interface of `kaitai-formats`, for the web viewer (`web/`) |
+| `kaitai-wasm` | WebAssembly interface of `kaitai-formats` and of the interpreter, for the Web IDE (`web/`) |
 | `kaitai-tests` | End-to-end tests (`formats/*.ksy` compiled by `build.rs`) |
 | `kaitai-conformance` | Runs the official test specs of `vendor/kaitai_struct_tests` (submodule) |
 
@@ -244,7 +261,6 @@ tested on real data.
 
 ## Roadmap
 
-1. A `.ksy` interpreter, for live editing in the web viewer
-2. Benchmarks against the official Rust runtime
-3. Optional caching for lazily parsed `pos:` instances that are only read
+1. Benchmarks against the official Rust runtime
+2. Optional caching for lazily parsed `pos:` instances that are only read
    after parsing (without `RefCell` in the default API)

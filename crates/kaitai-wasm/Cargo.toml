@@ -12,3 +12,4 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 kaitai-rt.workspace = true
 kaitai-formats = { path = "../kaitai-formats" }
+kaitai-codegen.workspace = true

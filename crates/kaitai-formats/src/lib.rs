@@ -51,6 +51,17 @@ pub fn candidates(ext: &str, data: &[u8]) -> Vec<&'static Format> {
     out
 }
 
+/// The `.ksy` source of a gallery file (`image/png.ksy`).
+pub fn source(path: &str) -> Option<&'static str> {
+    SOURCES.iter().find(|(p, _)| *p == path).map(|(_, s)| *s)
+}
+
+/// Options for `kaitai_codegen::interpret` where the gallery is available
+/// for imports, as in-memory files under `/gallery`.
+pub fn gallery_files() -> std::collections::BTreeMap<std::path::PathBuf, String> {
+    SOURCES.iter().map(|(p, s)| (std::path::Path::new("/gallery").join(p), s.to_string())).collect()
+}
+
 /// The format with this id.
 pub fn find(id: &str) -> Option<&'static Format> {
     FORMATS.iter().find(|f| f.id == id)

@@ -66,8 +66,11 @@ pub fn interpret(
     let result = it.read_obj(0, 0, None, Vec::new());
     let error = result.err().map(|e| e.to_string());
     let tree = it.tree(0, ctx);
+    // Only about the spec itself, not its imports.
     let mut warnings = c.warnings.clone();
     warnings.extend(crate::LATE_WARNINGS.with(|l| std::mem::take(&mut *l.borrow_mut())));
+    let own = |w: &String| w.strip_prefix(c.root_id.as_str()).is_some_and(|r| r.starts_with(':'));
+    warnings.retain(own);
     Ok(Interpretation { tree, error_at: if error.is_some() { it.error_at } else { None }, error, warnings })
 }
 
@@ -394,8 +397,9 @@ impl<'c> Interp<'c> {
                     self.objs[id].fields[i] = Some(slot);
                 }
                 Err(e) => {
+                    // The start of the innermost field that failed.
                     if self.error_at.is_none() {
-                        self.error_at = self.streams[io].abs();
+                        self.error_at = start.or_else(|| self.streams[io].abs());
                     }
                     if let Some(v) = self.partial.take() {
                         self.objs[id].fields[i] = Some(Slot { v, raw: None, span });
@@ -505,6 +509,8 @@ impl<'c> Interp<'c> {
                 Valid::InEnum => matches!(v, V::Enum(id, x) if self.c.enums[id].variants.iter().any(|m| m.0 == x)),
             };
             if !ok {
+                // Shown in the partial tree.
+                self.partial = Some(v.clone());
                 let field = intern(&f.ks_id);
                 return Err(kaitai_rt::Error::ValidationFailed { field }.into());
             }

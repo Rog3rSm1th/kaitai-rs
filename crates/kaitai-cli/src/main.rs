@@ -19,6 +19,8 @@ its tree.
 
 options:
   -f, --format <id>   use this format (see --list) instead of detecting it
+  -k, --ksy <spec>    parse with this .ksy file (interpreted; imports are
+                      looked up next to it, then in the gallery)
   -i, --instances     also evaluate instances (lazily computed values)
   -d, --depth <n>     expand nested structs down to depth <n> (default 64)
   -a, --all           show every array element and the full byte arrays
@@ -32,6 +34,7 @@ options:
 struct Args {
     file: Option<String>,
     format: Option<&'static Format>,
+    ksy: Option<String>,
     instances: bool,
     depth: u32,
     all: bool,
@@ -46,6 +49,7 @@ fn parse_args() -> Result<Args, String> {
     let mut a = Args {
         file: None,
         format: None,
+        ksy: None,
         instances: false,
         depth: 64,
         all: false,
@@ -63,6 +67,7 @@ fn parse_args() -> Result<Args, String> {
                 let id = value(&arg)?;
                 a.format = Some(kaitai_formats::find(&id).ok_or(format!("unknown format `{id}` (see --list)"))?);
             }
+            "-k" | "--ksy" => a.ksy = Some(value(&arg)?),
             "-i" | "--instances" => a.instances = true,
             "-d" | "--depth" => {
                 a.depth = value(&arg)?.parse().map_err(|_| "--depth expects a number".to_string())?;
@@ -133,6 +138,9 @@ fn main() -> ExitCode {
         ..Ctx::default()
     };
 
+    if let Some(ksy) = &args.ksy {
+        return interpret(&args, file, ksy, &data, &mut ctx);
+    }
     let tried: Vec<&Format> = match args.format {
         Some(f) => vec![f],
         None => {
@@ -147,7 +155,10 @@ fn main() -> ExitCode {
     let mut errors = Vec::new();
     for f in &tried {
         match (f.parse)(&data, &mut ctx) {
-            Ok(tree) => return show(&args, file, f, &tree),
+            Ok(tree) => {
+                let title = f.title.map(|t| format!(" - {t}")).unwrap_or_default();
+                return show(&args, &format!("{file}: {}{title} ({})", f.id, f.path), &tree);
+            }
             Err(e) => errors.push((f.id, e)),
         }
     }
@@ -158,11 +169,46 @@ fn main() -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn show(args: &Args, file: &str, f: &Format, tree: &Value) -> ExitCode {
+/// Parses with a `.ksy` file through the interpreter.
+fn interpret(args: &Args, file: &str, ksy: &str, data: &[u8], ctx: &mut Ctx) -> ExitCode {
+    let src = match std::fs::read_to_string(ksy) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("kaitai: cannot read {ksy}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let opts = kaitai_codegen::Options {
+        import_paths: vec!["/gallery".into()],
+        files: kaitai_formats::gallery_files(),
+        ..Default::default()
+    };
+    match kaitai_codegen::interpret(&src, Some(Path::new(ksy)), data, &opts, ctx) {
+        Err(e) => {
+            eprintln!("kaitai: {e}");
+            ExitCode::FAILURE
+        }
+        Ok(out) => {
+            for w in &out.warnings {
+                eprintln!("kaitai: warning: {w}");
+            }
+            let code = show(args, &format!("{file}: {ksy}"), &out.tree);
+            match out.error {
+                None => code,
+                Some(e) => {
+                    let at = out.error_at.map(|p| format!(" (at offset {p:#x})")).unwrap_or_default();
+                    eprintln!("kaitai: {file}: parsing stopped{at}: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+    }
+}
+
+fn show(args: &Args, header: &str, tree: &Value) -> ExitCode {
     let mut out = std::io::stdout().lock();
-    let title = f.title.map(|t| format!(" - {t}")).unwrap_or_default();
     if args.check {
-        let _ = writeln!(out, "{file}: {}{title} ({}): OK", f.id, f.path);
+        let _ = writeln!(out, "{header}: OK");
         return ExitCode::SUCCESS;
     }
     if args.json {
@@ -171,7 +217,7 @@ fn show(args: &Args, file: &str, f: &Format, tree: &Value) -> ExitCode {
     }
     let color = args.color.unwrap_or_else(|| std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none());
     let style = render::Style { color, all: args.all, offsets: args.offsets };
-    let _ = writeln!(out, "{}", style.header(&format!("{file}: {}{title} ({})", f.id, f.path)));
+    let _ = writeln!(out, "{}", style.header(header));
     let _ = write!(out, "{}", render::tree(tree, &style));
     ExitCode::SUCCESS
 }

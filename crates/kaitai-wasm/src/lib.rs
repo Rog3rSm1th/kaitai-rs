@@ -67,11 +67,99 @@ pub unsafe extern "C" fn kaitai_parse(
     format_len: usize,
     instances: u32,
 ) {
-    let slice = |p: *const u8, n: usize| if n == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(p, n) } };
-    let data = slice(data, data_len);
-    let name = String::from_utf8_lossy(slice(name, name_len));
-    let format = String::from_utf8_lossy(slice(format, format_len));
+    let data = unsafe { slice(data, data_len) };
+    let name = String::from_utf8_lossy(unsafe { slice(name, name_len) });
+    let format = String::from_utf8_lossy(unsafe { slice(format, format_len) });
     set_result(parse_json(data, &name, &format, instances != 0));
+}
+
+/// The `.ksy` source of a gallery file (`image/png.ksy`), or nothing.
+///
+/// # Safety
+/// The pointer must be valid for its length.
+#[no_mangle]
+pub unsafe extern "C" fn kaitai_source(path: *const u8, path_len: usize) {
+    let path = String::from_utf8_lossy(unsafe { slice(path, path_len) });
+    set_result(kaitai_formats::source(&path).unwrap_or("").to_string());
+}
+
+/// Parses data with a `.ksy` source (see [`interpret_json`]).
+///
+/// # Safety
+/// The pointers must be valid for their lengths.
+#[no_mangle]
+pub unsafe extern "C" fn kaitai_interpret(
+    ksy: *const u8,
+    ksy_len: usize,
+    path: *const u8,
+    path_len: usize,
+    data: *const u8,
+    data_len: usize,
+    instances: u32,
+) {
+    let ksy = String::from_utf8_lossy(unsafe { slice(ksy, ksy_len) });
+    let path = String::from_utf8_lossy(unsafe { slice(path, path_len) });
+    set_result(interpret_json(&ksy, &path, unsafe { slice(data, data_len) }, instances != 0));
+}
+
+/// # Safety
+/// `p` must be valid for `n` bytes (or `n` is 0).
+unsafe fn slice<'a>(p: *const u8, n: usize) -> &'a [u8] {
+    if n == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(p, n) }
+    }
+}
+
+thread_local! {
+    /// The gallery, for imports.
+    static OPTIONS: kaitai_codegen::Options = kaitai_codegen::Options {
+        import_paths: vec!["/gallery".into()],
+        files: kaitai_formats::gallery_files(),
+        ..Default::default()
+    };
+}
+
+/// Interprets `ksy` (at `path`, e.g. `/gallery/image/png.ksy`, for relative
+/// imports) on `data`. Result: `{"tree": node, "error": msg | null,
+/// "error_at": offset | null, "warnings": [...]}`, or `{"spec_error": msg,
+/// "line": n | null}` when the spec is invalid.
+pub fn interpret_json(ksy: &str, path: &str, data: &[u8], instances: bool) -> String {
+    let mut ctx = Ctx { instances, max_bytes: 256, max_items: 2000, max_nodes: 200_000, ..Ctx::default() };
+    let path = (!path.is_empty()).then(|| std::path::Path::new(path));
+    let r = OPTIONS.with(|o| kaitai_codegen::interpret(ksy, path, data, o, &mut ctx));
+    let mut out = String::new();
+    match r {
+        Err(e) => {
+            out.push_str("{\"spec_error\":");
+            json_str(&e.to_string(), &mut out);
+            // serde_yaml reports `at line N column M`.
+            let line = e.to_string().split("at line ").nth(1).and_then(|r| r.split(' ').next()?.parse::<u32>().ok());
+            out.push_str(&format!(",\"line\":{}}}", line.map_or("null".into(), |l| l.to_string())));
+        }
+        Ok(i) => {
+            out.push_str("{\"tree\":");
+            out.push_str(&i.tree.to_json());
+            out.push_str(",\"error\":");
+            match &i.error {
+                Some(e) => json_str(e, &mut out),
+                None => out.push_str("null"),
+            }
+            out.push_str(&format!(
+                ",\"error_at\":{},\"warnings\":[",
+                i.error_at.map_or("null".into(), |p| p.to_string())
+            ));
+            for (k, w) in i.warnings.iter().enumerate() {
+                if k > 0 {
+                    out.push(',');
+                }
+                json_str(w, &mut out);
+            }
+            out.push_str("]}");
+        }
+    }
+    out
 }
 
 pub fn formats_json() -> String {
@@ -170,5 +258,13 @@ mod tests {
         );
         let j = super::parse_json(b"nothing", "a.xyz", "", false);
         assert!(j.starts_with("{\"error\":"), "{j}");
+        // The interpreter, with a gallery spec (and its imports).
+        let src = kaitai_formats::source("image/png.ksy").unwrap();
+        let j = super::interpret_json(src, "/gallery/image/png.ksy", &png, true);
+        assert!(j.starts_with("{\"tree\":{\"s\":[0,") && j.contains("\"error\":null"), "{j}");
+        let j = super::interpret_json("meta: {id: t}\nseq:\n  - id: a\n    type: u4le\n", "", b"ab", false);
+        assert!(j.contains("\"error\":\"unexpected end of stream") && j.contains("\"error_at\":0"), "{j}");
+        let j = super::interpret_json("meta: [", "", b"", false);
+        assert!(j.starts_with("{\"spec_error\":") && j.contains("\"line\":1"), "{j}");
     }
 }

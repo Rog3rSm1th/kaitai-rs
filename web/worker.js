@@ -1,43 +1,72 @@
 // Runs the parsers (kaitai_wasm.wasm) off the main thread.
-let exports = null;
+//
+// Messages: {type: 'formats'}, {type: 'source', path},
+// {type: 'data', data, name} (kept for the next calls),
+// {type: 'parse', format, instances} (compiled gallery parsers),
+// {type: 'interpret', ksy, path, instances} (.ksy interpreter).
+// Replies carry JSON; {crash: message} when the module trapped.
+let wasm = null;
+let file = null; // {data, name}
+let data = null; // [ptr, len] of the file in wasm memory
 
 async function load() {
   const res = await fetch('kaitai_wasm.wasm');
   const { instance } = await WebAssembly.instantiate(await res.arrayBuffer(), {});
-  exports = instance.exports;
+  wasm = instance.exports;
+  data = file ? put(file.data) : null;
 }
 
+const enc = new TextEncoder();
+
 function put(bytes) {
-  const p = exports.kaitai_alloc(bytes.length);
-  new Uint8Array(exports.memory.buffer, p, bytes.length).set(bytes);
+  const p = wasm.kaitai_alloc(bytes.length);
+  new Uint8Array(wasm.memory.buffer, p, bytes.length).set(bytes);
   return [p, bytes.length];
 }
 
-function result() {
-  const bytes = new Uint8Array(exports.memory.buffer, exports.kaitai_result_ptr(), exports.kaitai_result_len());
+/// Calls `f` with (pointer, length) pairs for `strings`, then reads the result.
+function withStrings(strings, f) {
+  const ptrs = strings.map((s) => put(enc.encode(s)));
+  try {
+    f(...ptrs.flat());
+  } finally {
+    ptrs.forEach(([p, n]) => wasm.kaitai_free(p, n));
+  }
+  const bytes = new Uint8Array(wasm.memory.buffer, wasm.kaitai_result_ptr(), wasm.kaitai_result_len());
   return new TextDecoder().decode(bytes);
 }
 
-const ready = load();
+let ready = load();
+
+function handle(msg) {
+  const inst = msg.instances ? 1 : 0;
+  switch (msg.type) {
+    case 'formats':
+      return withStrings([], () => wasm.kaitai_formats());
+    case 'source':
+      return JSON.stringify(withStrings([msg.path], wasm.kaitai_source));
+    case 'data':
+      file = { data: msg.data, name: msg.name };
+      if (data) wasm.kaitai_free(...data);
+      data = put(msg.data);
+      return 'null';
+    case 'parse':
+      return withStrings([file.name, msg.format], (a, b, c, d) => wasm.kaitai_parse(...data, a, b, c, d, inst));
+    case 'interpret':
+      return withStrings([msg.ksy, msg.path], (a, b, c, d) => wasm.kaitai_interpret(a, b, c, d, ...data, inst));
+  }
+  return 'null';
+}
 
 self.onmessage = async ({ data: msg }) => {
+  let json;
   try {
     await ready;
-    if (!exports) await load();
-    if (msg.type === 'formats') {
-      exports.kaitai_formats();
-      self.postMessage({ id: msg.id, json: result() });
-      return;
-    }
-    const enc = new TextEncoder();
-    const inputs = [put(msg.data), put(enc.encode(msg.name)), put(enc.encode(msg.format))];
-    exports.kaitai_parse(...inputs[0], ...inputs[1], ...inputs[2], msg.instances ? 1 : 0);
-    const json = result();
-    for (const [p, n] of inputs) exports.kaitai_free(p, n);
-    self.postMessage({ id: msg.id, json });
+    json = handle(msg);
   } catch (e) {
     // A trap (e.g. stack exhaustion) leaves the instance unusable: reload it.
-    exports = null;
-    self.postMessage({ id: msg.id, json: JSON.stringify({ error: 'parser crashed: ' + e.message, tried: [] }) });
+    json = JSON.stringify({ crash: e.message });
+    ready = load();
   }
+  self.postMessage({ id: msg.id, json });
 };

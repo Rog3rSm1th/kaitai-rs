@@ -1,16 +1,20 @@
 'use strict';
-// kaitai-rs viewer: tree of a parsed file (from worker.js) and a hex view.
+// kaitai-rs Web IDE: a .ksy editor, the parsed structure and a hex view.
+// Parsing runs in worker.js (WebAssembly): files are detected and parsed by
+// the compiled gallery parsers; an edited spec goes through the interpreter.
 
 const $ = (id) => document.getElementById(id);
+
+// ---------- worker ----------
+
 const worker = new Worker('worker.js');
 const pending = new Map();
 let nextId = 1;
-
-function call(msg, transfer) {
+function call(msg) {
   return new Promise((resolve) => {
     const id = nextId++;
     pending.set(id, resolve);
-    worker.postMessage({ ...msg, id }, transfer || []);
+    worker.postMessage({ ...msg, id });
   });
 }
 worker.onmessage = ({ data }) => {
@@ -19,86 +23,32 @@ worker.onmessage = ({ data }) => {
   resolve(JSON.parse(data.json));
 };
 
+// ---------- state ----------
+
 const state = {
-  file: null, // { name, bytes }
+  file: null, // {name, bytes}
+  format: null, // detected gallery format {id, title, path}
+  ksy: { path: '', original: null }, // spec in the editor; `original`: gallery text
   tree: null,
-  selected: null, // node
-  hover: null, // [start, end]
-  rows: new Map(), // node -> row element
+  errorAt: null,
+  selected: null,
+  hover: null,
+  rows: new Map(), // node -> row
   parents: new Map(), // node -> parent node
+  run: 0, // latest parse request
 };
 
-// ---------- formats ----------
-
-call({ type: 'formats' }).then((formats) => {
-  const sel = $('format');
-  for (const f of formats.sort((a, b) => a.id.localeCompare(b.id))) {
-    const o = document.createElement('option');
-    o.value = f.id;
-    o.textContent = f.title ? `${f.id} — ${f.title}` : f.id;
-    sel.appendChild(o);
-  }
-  $('status').textContent = `${formats.length} formats ready.`;
-});
-
-// ---------- loading a file ----------
-
-async function loadFile(file) {
-  state.file = { name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) };
-  parse();
-}
-
-async function parse() {
-  if (!state.file) return;
-  $('status').textContent = `Parsing ${state.file.name}…`;
-  const t0 = performance.now();
-  const r = await call({
-    type: 'parse',
-    data: state.file.bytes,
-    name: state.file.name,
-    format: $('format').value,
-    instances: $('instances').checked,
-  });
-  const ms = Math.round(performance.now() - t0);
-  state.selected = null;
-  state.hover = null;
-  state.rows = new Map();
-  state.parents = new Map();
-  const tree = $('tree');
-  tree.textContent = '';
-  if (r.error) {
-    state.tree = null;
-    $('status').textContent = `${state.file.name}: ${r.error}`;
-    const box = el('div', 'empty-error');
-    box.id = 'empty';
-    box.appendChild(el('strong', 'err', r.error));
-    for (const t of r.tried) {
-      const line = el('div');
-      line.append(el('span', 'name', t.id), el('span', 'dim', ': ' + t.error));
-      box.appendChild(line);
-    }
-    if (!r.tried.length) box.appendChild(el('div', '', 'Pick a format in the list to force one.'));
-    tree.appendChild(box);
-  } else {
-    state.tree = r.tree;
-    const st = $('status');
-    st.textContent = `${state.file.name} (${state.file.bytes.length.toLocaleString()} bytes): ${r.format.id}`
-      + (r.format.title ? ` — ${r.format.title}` : '') + ' · ';
-    const a = el('a', '', r.format.path);
-    a.href = 'https://github.com/kaitai-io/kaitai_struct_formats/blob/master/' + r.format.path;
-    a.target = '_blank';
-    a.rel = 'noopener';
-    st.append(a, ` · ${ms} ms`);
-    const root = makeRow({ name: r.format.id, kind: 'root', node: r.tree }, 0);
-    tree.appendChild(root);
-    expand(root);
-    for (const child of root._children.children) if (child._node.k === 'struct') expand(child);
-  }
-  renderHex(true);
-  details();
-}
-
-// ---------- tree ----------
+const TEMPLATE = `meta:
+  id: my_format
+  endian: le
+seq:
+  - id: magic
+    size: 4
+  - id: length
+    type: u4
+  - id: body
+    size: length
+`;
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -106,6 +56,219 @@ function el(tag, cls, text) {
   if (text !== undefined) e.textContent = text;
   return e;
 }
+
+// ---------- theme ----------
+
+function setTheme(t) {
+  if (t) document.documentElement.dataset.theme = t;
+  else delete document.documentElement.dataset.theme;
+  try {
+    t ? localStorage.setItem('theme', t) : localStorage.removeItem('theme');
+  } catch {}
+}
+try {
+  const t = localStorage.getItem('theme');
+  if (t) document.documentElement.dataset.theme = t;
+} catch {}
+$('theme').addEventListener('click', () => {
+  const dark = document.documentElement.dataset.theme
+    ? document.documentElement.dataset.theme === 'dark'
+    : matchMedia('(prefers-color-scheme: dark)').matches;
+  setTheme(dark ? 'light' : 'dark');
+});
+
+// ---------- formats ----------
+
+call({ type: 'formats' }).then((formats) => {
+  const sel = $('format');
+  for (const f of formats.sort((a, b) => a.id.localeCompare(b.id))) {
+    const o = el('option', '', f.title ? `${f.id} — ${f.title}` : f.id);
+    o.value = f.id;
+    sel.appendChild(o);
+  }
+  setStatus(`${formats.length} formats ready`);
+  showEmpty();
+});
+
+function setStatus(text, link) {
+  const st = $('status');
+  st.textContent = text;
+  if (link) {
+    st.append(' · ');
+    const a = el('a', '', link.text);
+    a.href = link.href;
+    a.target = '_blank';
+    a.rel = 'noopener';
+    st.append(a);
+  }
+}
+
+// ---------- files ----------
+
+async function loadFile(name, bytes) {
+  state.file = { name, bytes };
+  $('hex-name').textContent = `${name} · ${bytes.length.toLocaleString()} bytes`;
+  await call({ type: 'data', data: bytes, name });
+  renderHex(true);
+  if (state.ksy.original === null && $('ksy').value.trim()) runSpec();
+  else detect();
+}
+
+/// Parses with the compiled gallery parsers (format from the list, or detected).
+async function detect() {
+  if (!state.file) return;
+  const run = ++state.run;
+  setStatus(`Parsing ${state.file.name}…`);
+  const t0 = performance.now();
+  const r = await call({ type: 'parse', format: $('format').value, instances: $('instances').checked });
+  if (run !== state.run) return;
+  if (r.crash || r.error) {
+    state.format = null;
+    showTree(null);
+    showFailure(r);
+    setStatus(`${state.file.name}: ${r.crash ? 'parser crashed' : 'not recognized'}`);
+    return;
+  }
+  state.format = r.format;
+  setStatus(`${r.format.id}${r.format.title ? ' — ' + r.format.title : ''} · ${Math.round(performance.now() - t0)} ms`, {
+    text: r.format.path,
+    href: 'https://github.com/kaitai-io/kaitai_struct_formats/blob/master/' + r.format.path,
+  });
+  await loadSpec(r.format.path);
+  setSpecStatus('ok', `Parsed with the compiled ${r.format.id} parser. Edit the spec to parse with it instead.`);
+  showTree(r.tree, null, null);
+}
+
+async function loadSpec(path) {
+  const text = await call({ type: 'source', path });
+  state.ksy = { path: '/gallery/' + path, original: text };
+  setEditor(text);
+  $('spec-name').textContent = path;
+  setMode('gallery');
+}
+
+function setMode(mode) {
+  const chip = $('spec-mode');
+  chip.textContent = { gallery: 'gallery', live: 'live', custom: 'custom' }[mode];
+  chip.className = 'chip' + (mode === 'gallery' ? '' : ' live');
+  $('reset').hidden = mode === 'custom' || !state.format;
+}
+
+// ---------- spec editor ----------
+
+const ksy = $('ksy');
+let editTimer = 0;
+
+function setEditor(text) {
+  ksy.value = text;
+  highlight(null);
+}
+
+ksy.addEventListener('input', () => {
+  highlight(null);
+  setMode(state.ksy.original === null ? 'custom' : 'live');
+  clearTimeout(editTimer);
+  editTimer = setTimeout(runSpec, 250);
+});
+ksy.addEventListener('keydown', (e) => {
+  if (e.key === 'Tab' && !e.altKey && !e.ctrlKey && !e.metaKey) {
+    e.preventDefault();
+    document.execCommand('insertText', false, '  ');
+  }
+});
+
+$('reset').addEventListener('click', () => {
+  if (state.ksy.original === null) return;
+  setEditor(state.ksy.original);
+  setMode('gallery');
+  detect();
+});
+$('new').addEventListener('click', () => {
+  state.ksy = { path: '', original: null };
+  $('spec-name').textContent = 'new spec';
+  setEditor(TEMPLATE);
+  setMode('custom');
+  runSpec();
+});
+
+/// Parses the file with the spec in the editor (interpreter).
+async function runSpec() {
+  if (!state.file) {
+    setSpecStatus('', 'Open a file to parse it with this spec.');
+    return;
+  }
+  if (state.ksy.original !== null && ksy.value === state.ksy.original) {
+    setMode('gallery');
+    return detect();
+  }
+  const run = ++state.run;
+  const t0 = performance.now();
+  const r = await call({ type: 'interpret', ksy: ksy.value, path: state.ksy.path, instances: $('instances').checked });
+  if (run !== state.run) return;
+  const ms = Math.round(performance.now() - t0);
+  if (r.crash) {
+    setSpecStatus('err', `The interpreter crashed (${r.crash}).`);
+    return;
+  }
+  if (r.spec_error) {
+    highlight(r.line);
+    // Bring the line into view.
+    const body = $('spec-body');
+    const y = (r.line || 1) * 19;
+    if (r.line && (y < body.scrollTop + 40 || y > body.scrollTop + body.clientHeight - 40)) body.scrollTop = y - body.clientHeight / 2;
+    setSpecStatus('err', (r.line ? `Line ${r.line}: ` : '') + r.spec_error);
+    $('tree').classList.add('stale');
+    return;
+  }
+  highlight(null);
+  const warn = r.warnings.length ? ` · ${r.warnings.length} warning${r.warnings.length > 1 ? 's' : ''}: ${r.warnings[0]}` : '';
+  if (r.error) setSpecStatus('err', `Parsing stopped: ${r.error}`);
+  else setSpecStatus(warn ? 'warn' : 'ok', `Parsed with the spec in ${ms} ms${warn}`);
+  setStatus(`${state.file.name} · interpreted in ${ms} ms`);
+  showTree(r.tree, r.error, r.error_at);
+}
+
+function setSpecStatus(kind, text) {
+  const s = $('spec-status');
+  s.className = kind;
+  s.textContent = text;
+}
+
+// YAML highlighting, line by line.
+const TOKEN =
+  /(#.*$)|("(?:[^"\\]|\\.)*"|'(?:[^']|'')*')|(\b(?:0x[0-9a-fA-F_]+|0b[01_]+|\d[\d_]*(?:\.\d+)?)\b)|(\b(?:true|false|null|u[1248](?:le|be)?|s[1248](?:le|be)?|f[48](?:le|be)?|b\d+|strz?|bytes)\b)/g;
+const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+
+function highlightLine(line) {
+  let html = '';
+  let rest = line;
+  const key = /^(\s*(?:-\s+)?)([A-Za-z0-9_\-]+)(\s*:)(?=\s|$)/.exec(line);
+  if (key) {
+    html = esc(key[1]) + `<span class="tk-key">${esc(key[2])}</span>` + esc(key[3]);
+    rest = line.slice(key[0].length);
+  }
+  let last = 0;
+  for (const m of rest.matchAll(TOKEN)) {
+    html += esc(rest.slice(last, m.index));
+    const cls = m[1] ? 'tk-com' : m[2] ? 'tk-str' : m[3] ? 'tk-num' : 'tk-kw';
+    html += `<span class="${cls}">${esc(m[0])}</span>`;
+    last = m.index + m[0].length;
+  }
+  return html + esc(rest.slice(last));
+}
+
+function highlight(errLine) {
+  const lines = ksy.value.split('\n');
+  $('hl').innerHTML = lines
+    .map((l, i) => {
+      const h = highlightLine(l) || ' ';
+      return i + 1 === errLine ? `<span class="ln-err">${h}</span>` : h;
+    })
+    .join('\n') + '\n';
+  $('gutter').innerHTML = lines.map((_, i) => (i + 1 === errLine ? `<span class="err">${i + 1}</span>` : i + 1)).join('\n');
+}
+
+// ---------- tree ----------
 
 function children(node) {
   if (node.k === 'struct') return node.f.map((f) => ({ name: f.name, kind: f.kind, node: f.node }));
@@ -118,10 +281,6 @@ function listLen(node) {
   return last && last.k === 'more' ? node.v.length - 1 + last.v : node.v.length;
 }
 
-function hexOf(s) {
-  return s.match(/../g)?.join(' ') ?? '';
-}
-
 function summary(node) {
   const out = [];
   const add = (cls, text) => out.push(el('span', cls, text));
@@ -129,101 +288,174 @@ function summary(node) {
     case 'int': {
       add('val', node.v);
       const n = BigInt(node.v);
-      if (n > 9n) add('dim', ` (0x${n.toString(16)})`);
+      if (n > 9n) add('dim', ` 0x${n.toString(16)}`);
       break;
     }
-    case 'float': add('val', node.v); break;
-    case 'bool': add('val', String(node.v)); break;
-    case 'str': add('val', JSON.stringify(node.v.length > 200 ? node.v.slice(0, 200) + '…' : node.v)); break;
-    case 'bytes': {
-      const shown = node.v.slice(0, 32);
-      add('val', hexOf(shown) + (node.len > 16 ? ' …' : ''));
-      add('dim', ` (${node.len} byte${node.len === 1 ? '' : 's'})`);
+    case 'float':
+    case 'bool':
+      add('val', String(node.v));
       break;
-    }
+    case 'str':
+      add('str', JSON.stringify(node.v.length > 160 ? node.v.slice(0, 160) + '…' : node.v));
+      break;
+    case 'bytes':
+      add('val', (node.v.slice(0, 32).match(/../g) || []).join(' ') + (node.len > 16 ? ' …' : ''));
+      add('dim', ` ${node.len} B`);
+      break;
     case 'enum':
       add(node.v ? 'val' : 'err', node.v ?? 'unknown');
-      add('dim', ` (${node.n})`);
+      add('dim', ` = ${node.n}`);
       break;
-    case 'struct': add('type', node.t); break;
+    case 'struct':
+      add('type', node.t);
+      break;
     case 'list': {
       const first = node.v[0];
-      add('type', `[${listLen(node)}${first && first.k === 'struct' ? ' × ' + first.t : ''}]`);
+      add('type', `${first && first.k === 'struct' ? first.t : ''}[${listLen(node)}]`);
       break;
     }
-    case 'null': add('dim', 'null'); break;
-    case 'error': add('err', 'error: ' + node.v); break;
-    case 'truncated': add('dim', '… (maximum depth)'); break;
-    case 'context': add('dim', 'needs values from _root/_parent: not evaluated'); break;
-    case 'more': add('dim', `… ${node.v} more`); break;
+    case 'null':
+      add('dim', 'null');
+      break;
+    case 'error':
+      add('err', '⚠ ' + node.v);
+      break;
+    case 'truncated':
+      add('dim', '… maximum depth');
+      break;
+    case 'context':
+      add('dim', 'needs _parent/_root values');
+      break;
+    case 'more':
+      add('dim', `… ${node.v} more`);
+      break;
   }
   return out;
+}
+
+function showEmpty() {
+  const t = $('tree');
+  t.textContent = '';
+  const box = el('div', 'empty');
+  box.append(el('strong', '', 'Drop a file anywhere'));
+  box.append('It is parsed in your browser with the Kaitai Struct gallery, compiled to WebAssembly by kaitai-rs. Nothing is uploaded.');
+  const actions = el('div', 'actions');
+  const open = el('button', 'primary', 'Open file…');
+  open.onclick = () => $('file').click();
+  const sample = el('button', '', 'Try a sample PNG');
+  sample.onclick = () => loadFile('sample.png', samplePng());
+  actions.append(open, sample);
+  box.append(actions);
+  t.append(box);
+}
+
+function showFailure(r) {
+  const t = $('tree');
+  t.textContent = '';
+  const box = el('div', 'empty');
+  box.append(el('strong', '', r.crash ? 'The parser crashed' : r.error));
+  if (r.crash) box.append(r.crash);
+  else box.append('Pick a format in the list, or write a spec on the left.');
+  if (r.tried && r.tried.length) {
+    const list = el('div', 'list');
+    for (const x of r.tried) {
+      const line = el('div');
+      line.append(el('span', 'name', x.id), el('span', 'dim', ': ' + x.error));
+      list.append(line);
+    }
+    box.append(el('br'), list);
+  }
+  t.append(box);
+}
+
+function showTree(tree, error, errorAt) {
+  state.tree = tree;
+  state.errorAt = errorAt ?? null;
+  state.selected = null;
+  state.rows = new Map();
+  state.parents = new Map();
+  const t = $('tree');
+  t.classList.remove('stale');
+  t.textContent = '';
+  const chip = $('tree-chip');
+  chip.hidden = !error;
+  if (error) {
+    chip.className = 'chip err';
+    chip.textContent = 'partial';
+    const b = el('div', 'banner', `Parsing stopped${errorAt != null ? ` at 0x${errorAt.toString(16)}` : ''}: ${error}`);
+    if (errorAt != null) b.onclick = () => revealByte(errorAt);
+    t.append(b);
+  }
+  $('tree-name').textContent = tree && tree.k === 'struct' ? tree.t : '';
+  if (tree) {
+    const root = makeRow({ name: '', kind: 'root', node: tree }, 0);
+    t.append(root);
+    expand(root);
+    for (const c of root._kids?.children || []) if (c._node.k === 'struct') expand(c);
+  }
+  renderHex(false);
+  details();
 }
 
 function makeRow(entry, depth) {
   const { node } = entry;
   const row = el('div');
   const line = el('div', 'row');
-  line.style.paddingLeft = `${8 + depth * 16}px`;
+  line.style.paddingLeft = `${6 + depth * 15}px`;
   const kids = children(node);
-  const toggle = el('span', 'toggle', kids.length ? '▸' : '');
-  line.appendChild(toggle);
+  const twist = el('span', 'twist', kids.length ? '▸' : '');
+  line.append(twist);
   if (entry.name) {
-    line.appendChild(el('span', 'name', entry.name));
-    if (entry.kind === 'instance' || entry.kind === 'param' || entry.kind === 'processed') {
-      line.appendChild(el('span', 'kind', ` ${entry.kind}`));
-    }
-    line.appendChild(el('span', 'dim', ': '));
+    line.append(el('span', 'name', entry.name));
+    if (['instance', 'param', 'processed'].includes(entry.kind)) line.append(el('span', 'kind', entry.kind));
+    line.append(el('span', 'dim', ': '));
   }
   line.append(...summary(node));
-  row.appendChild(line);
-  row._node = node;
-  row._entry = entry;
-  row._depth = depth;
-  row._line = line;
-  row._toggle = toggle;
-  row._children = null;
+  row.append(line);
+  Object.assign(row, { _node: node, _entry: entry, _depth: depth, _line: line, _twist: twist, _kids: null });
   state.rows.set(node, row);
-  toggle.addEventListener('click', (e) => {
+  twist.onclick = (e) => {
     e.stopPropagation();
-    row._children && !row._children.hidden ? collapse(row) : expand(row);
-  });
-  line.addEventListener('click', () => select(node, false));
-  line.addEventListener('dblclick', () => (row._children && !row._children.hidden ? collapse(row) : expand(row)));
-  line.addEventListener('mouseenter', () => setHover(node.s));
-  line.addEventListener('mouseleave', () => setHover(null));
+    toggle(row);
+  };
+  line.onclick = () => select(node, false);
+  line.ondblclick = () => toggle(row);
+  line.onmouseenter = () => setHover(node.s);
+  line.onmouseleave = () => setHover(null);
   return row;
+}
+
+function toggle(row) {
+  row._kids && !row._kids.hidden ? collapse(row) : expand(row);
 }
 
 function expand(row) {
   const kids = children(row._node);
   if (!kids.length) return;
-  if (!row._children) {
-    row._children = el('div');
+  if (!row._kids) {
+    row._kids = el('div');
     for (const k of kids) {
       state.parents.set(k.node, row._node);
-      row._children.appendChild(makeRow(k, row._depth + 1));
+      row._kids.append(makeRow(k, row._depth + 1));
     }
-    row.appendChild(row._children);
+    row.append(row._kids);
   }
-  row._children.hidden = false;
-  row._toggle.textContent = '▾';
+  row._kids.hidden = false;
+  row._twist.classList.add('open');
 }
 
 function collapse(row) {
-  if (row._children) row._children.hidden = true;
-  row._toggle.textContent = '▸';
+  if (row._kids) row._kids.hidden = true;
+  row._twist.classList.remove('open');
 }
 
 function pathOf(node) {
   const parts = [];
-  for (let n = node; n; n = state.parents.get(n)) {
-    const row = state.rows.get(n);
-    const name = row?._entry.name;
-    if (!state.parents.get(n)) break;
+  for (let n = node; state.parents.get(n); n = state.parents.get(n)) {
+    const name = state.rows.get(n)._entry.name;
     parts.unshift(name.startsWith('[') ? name : '.' + name);
   }
-  return parts.join('').replace(/^\./, '') || '(root)';
+  return parts.join('').replace(/^\./, '') || (state.tree?.t ?? '(root)');
 }
 
 function select(node, scrollTree) {
@@ -241,22 +473,20 @@ function details() {
   const d = $('details');
   const n = state.selected;
   if (!n) {
-    d.textContent = 'Select a field to see where it is in the file; click a byte to find its field.';
+    d.textContent = 'Select a field to see its bytes; click a byte to find its field.';
     return;
   }
   d.textContent = '';
   d.append(el('b', '', pathOf(n)));
   if (n.s) {
     const [a, b] = n.s;
-    d.append(`  ·  0x${a.toString(16)}–0x${b.toString(16)}  (${(b - a).toLocaleString()} byte${b - a === 1 ? '' : 's'}, offset ${a.toLocaleString()})`);
+    d.append(`  ·  0x${a.toString(16)}–0x${b.toString(16)}  ·  ${(b - a).toLocaleString()} byte${b - a === 1 ? '' : 's'}`);
   } else {
-    d.append('  ·  no position in the file (computed value, parameter or processed data)');
+    d.append('  ·  no position in the file (computed, parameter or processed data)');
   }
-  if (n.k === 'str' && n.v.length > 200) d.append(`  ·  ${n.v.length.toLocaleString()} characters`);
 }
 
-// Path to the node with the smallest span containing `off` (deepest on
-// ties). The whole tree is searched: instances can point anywhere.
+/// Path to the node with the smallest span containing `off`.
 function findPath(root, off) {
   let best = [root];
   let bestLen = Infinity;
@@ -279,25 +509,25 @@ function findPath(root, off) {
 function revealByte(off) {
   if (!state.tree) return;
   const path = findPath(state.tree, off);
-  for (let i = 0; i < path.length - 1; i++) {
-    const row = state.rows.get(path[i]);
+  for (const n of path.slice(0, -1)) {
+    const row = state.rows.get(n);
     if (row) expand(row);
   }
   select(path[path.length - 1], true);
+  scrollHexTo(off);
 }
 
-// ---------- hex view ----------
+// ---------- hex ----------
 
 const ROW_H = 20;
 const PER_ROW = 16;
 const hex = $('hex');
-const spacer = hex.querySelector('.spacer');
-const HEXCH = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'));
+const spacer = $('spacer');
+const HEX = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'));
 
 function scrollHexTo(off) {
-  const row = Math.floor(off / PER_ROW);
-  const top = row * ROW_H;
-  if (top < hex.scrollTop || top > hex.scrollTop + hex.clientHeight - 2 * ROW_H) {
+  const top = Math.floor(off / PER_ROW) * ROW_H;
+  if (top < hex.scrollTop || top > hex.scrollTop + hex.clientHeight - 3 * ROW_H) {
     hex.scrollTop = Math.max(0, top - hex.clientHeight / 3);
   }
 }
@@ -307,25 +537,48 @@ function setHover(span) {
   renderHex(false);
 }
 
-function inSpan(span, i) {
-  return span && span[0] <= i && i < span[1];
+/// Colored bands: the fields of the selected struct.
+function bands() {
+  const n = state.selected;
+  if (!n || (n.k !== 'struct' && n.k !== 'list')) return [];
+  return children(n)
+    .map((c) => c.node.s)
+    .filter((s) => s && s[1] > s[0]);
 }
 
 function renderHex(reset) {
   const bytes = state.file?.bytes;
-  if (!bytes) return;
+  if (!bytes) {
+    spacer.innerHTML = '<div class="empty">No file yet.</div>';
+    spacer.style.height = '';
+    $('hexhead').hidden = true;
+    return;
+  }
+  $('hexhead').hidden = false;
+  const offW = Math.max(6, bytes.length.toString(16).length);
+  let head = ' '.repeat(offW) + '  ';
+  for (let j = 0; j < PER_ROW; j++) head += (j === 8 ? '  ' : '') + ' ' + j.toString(16).padStart(2, '0') + ' ';
+  $('hexhead').textContent = head.replace(/ $/, '');
   const nrows = Math.ceil(bytes.length / PER_ROW);
-  spacer.style.height = `${nrows * ROW_H + 16}px`;
+  spacer.style.height = `${nrows * ROW_H + 24}px`;
   if (reset) hex.scrollTop = 0;
   const first = Math.max(0, Math.floor(hex.scrollTop / ROW_H) - 4);
   const last = Math.min(nrows, Math.ceil((hex.scrollTop + hex.clientHeight) / ROW_H) + 4);
   const sel = state.selected?.s;
   const hov = state.hover;
-  const offW = Math.max(8, bytes.length.toString(16).length);
+  const bs = bands();
+  const cls = (i) => {
+    if (i === state.errorAt) return ' bad';
+    if (sel && sel[0] <= i && i < sel[1] && !bs.length) return ' sel';
+    if (hov && hov[0] <= i && i < hov[1]) return ' hov';
+    for (let k = 0; k < bs.length; k++) if (bs[k][0] <= i && i < bs[k][1]) return ` bd${(k % 6) + 1}`;
+    if (sel && sel[0] <= i && i < sel[1]) return ' sel';
+    return '';
+  };
   const html = [];
   for (let r = first; r < last; r++) {
     const base = r * PER_ROW;
-    let h = `<div class="hrow" style="top:${r * ROW_H + 8}px"><span class="off">${base.toString(16).padStart(offW, '0')}</span>`;
+    let h = `<div class="hrow" style="top:${r * ROW_H + 4}px"><span class="off">${base.toString(16).padStart(offW, '0')}</span>`;
     let a = '';
     for (let j = 0; j < PER_ROW; j++) {
       const i = base + j;
@@ -334,11 +587,11 @@ function renderHex(reset) {
         h += '<span class="b">  </span>';
         continue;
       }
-      const cls = inSpan(sel, i) ? ' sel' : inSpan(hov, i) ? ' hov' : '';
+      const c = cls(i);
       const b = bytes[i];
-      h += `<span class="b${cls}" data-o="${i}">${HEXCH[b]}</span>`;
-      const c = b >= 0x20 && b < 0x7f ? String.fromCharCode(b) : '.';
-      a += `<span class="c${cls}" data-o="${i}">${c === '<' ? '&lt;' : c === '&' ? '&amp;' : c}</span>`;
+      h += `<span class="b${c}" data-o="${i}">${HEX[b]}</span>`;
+      const ch = b >= 0x20 && b < 0x7f ? String.fromCharCode(b) : '·';
+      a += `<span class="c${c}" data-o="${i}">${ch === '<' ? '&lt;' : ch === '&' ? '&amp;' : ch}</span>`;
     }
     html.push(h + `<span class="asc">${a}</span></div>`);
   }
@@ -352,12 +605,46 @@ hex.addEventListener('click', (e) => {
   if (o !== undefined) revealByte(Number(o));
 });
 
+// ---------- splitters ----------
+
+for (const s of document.querySelectorAll('.split')) {
+  s.addEventListener('pointerdown', (e) => {
+    const main = document.querySelector('main');
+    const panels = [...main.querySelectorAll('.panel')];
+    const widths = panels.map((p) => p.getBoundingClientRect().width);
+    const i = Number(s.dataset.split) - 1;
+    const x0 = e.clientX;
+    s.setPointerCapture(e.pointerId);
+    s.classList.add('dragging');
+    const move = (ev) => {
+      const d = ev.clientX - x0;
+      const w = widths.slice();
+      w[i] = Math.max(180, widths[i] + d);
+      w[i + 1] = Math.max(180, widths[i + 1] - (w[i] - widths[i]));
+      main.style.setProperty('--c1', w[0] + 'px');
+      main.style.setProperty('--c2', w[1] + 'px');
+      main.style.setProperty('--c3', w[2] + 'px');
+      renderHex(false);
+    };
+    const up = () => {
+      s.classList.remove('dragging');
+      s.removeEventListener('pointermove', move);
+      s.removeEventListener('pointerup', up);
+    };
+    s.addEventListener('pointermove', move);
+    s.addEventListener('pointerup', up);
+  });
+}
+
 // ---------- inputs ----------
 
 $('open').addEventListener('click', () => $('file').click());
-$('file').addEventListener('change', (e) => e.target.files[0] && loadFile(e.target.files[0]));
-$('format').addEventListener('change', parse);
-$('instances').addEventListener('change', parse);
+$('file').addEventListener('change', async (e) => {
+  const f = e.target.files[0];
+  if (f) loadFile(f.name, new Uint8Array(await f.arrayBuffer()));
+});
+$('format').addEventListener('change', detect);
+$('instances').addEventListener('change', () => (state.ksy.original !== null && ksy.value === state.ksy.original ? detect() : runSpec()));
 document.addEventListener('dragover', (e) => {
   e.preventDefault();
   document.body.classList.add('dragging');
@@ -365,18 +652,67 @@ document.addEventListener('dragover', (e) => {
 document.addEventListener('dragleave', (e) => {
   if (!e.relatedTarget) document.body.classList.remove('dragging');
 });
-document.addEventListener('drop', (e) => {
+document.addEventListener('drop', async (e) => {
   e.preventDefault();
   document.body.classList.remove('dragging');
   const f = e.dataTransfer.files[0];
-  if (f) loadFile(f);
+  if (f) loadFile(f.name, new Uint8Array(await f.arrayBuffer()));
 });
 
-// `?url=<file>` opens a file at startup (e.g. a sample next to the page).
-const startUrl = new URLSearchParams(location.search).get('url');
+// ---------- sample ----------
+
+/// A small valid PNG (16x16 gradient, with a text chunk), built here.
+function samplePng() {
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = (bytes) => {
+    let c = 0xffffffff;
+    for (const b of bytes) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const u32 = (v) => [(v >>> 24) & 255, (v >>> 16) & 255, (v >>> 8) & 255, v & 255];
+  const chunk = (type, body) => {
+    const t = [...type].map((c) => c.charCodeAt(0));
+    return [...u32(body.length), ...t, ...body, ...u32(crc([...t, ...body]))];
+  };
+  const w = 16;
+  const raw = [];
+  for (let y = 0; y < w; y++) {
+    raw.push(0);
+    for (let x = 0; x < w; x++) raw.push(x * 16, y * 16, 200, 255);
+  }
+  // zlib, one stored block, Adler-32.
+  let a = 1;
+  let b = 0;
+  for (const v of raw) {
+    a = (a + v) % 65521;
+    b = (b + a) % 65521;
+  }
+  const n = raw.length;
+  const z = [0x78, 0x01, 1, n & 255, n >> 8, ~n & 255, (~n >> 8) & 255, ...raw, ...u32(((b << 16) | a) >>> 0)];
+  const text = [...'Software\0kaitai-rs'].map((c) => c.charCodeAt(0));
+  return new Uint8Array([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    ...chunk('IHDR', [...u32(w), ...u32(w), 8, 6, 0, 0, 0]),
+    ...chunk('tEXt', text),
+    ...chunk('IDAT', z),
+    ...chunk('IEND', []),
+  ]);
+}
+
+// `?url=<file>` opens a file at startup; `?sample` opens the sample.
+const params = new URLSearchParams(location.search);
+if (params.has('sample')) loadFile('sample.png', samplePng());
+const startUrl = params.get('url');
 if (startUrl) {
   fetch(startUrl)
-    .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(`${r.status} ${r.statusText}`))))
-    .then((b) => loadFile(new File([b], startUrl.split('/').pop())))
-    .catch((e) => ($('status').textContent = `Cannot open ${startUrl}: ${e.message}`));
+    .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`${r.status} ${r.statusText}`))))
+    .then((buf) => loadFile(startUrl.split('/').pop(), new Uint8Array(buf)))
+    .catch((e) => setStatus(`Cannot open ${startUrl}: ${e.message}`));
 }
+highlight(null);
+setMode('custom');
+renderHex(false);
