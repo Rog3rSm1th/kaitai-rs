@@ -45,6 +45,10 @@ pub mod lazyctx {
     kaitai_rt::include_ksy!("lazyctx");
 }
 
+pub mod realfile_bugs {
+    kaitai_rt::include_ksy!("realfile_bugs");
+}
+
 pub mod exprs {
     kaitai_rt::include_ksy!("exprs");
 }

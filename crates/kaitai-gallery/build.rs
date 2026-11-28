@@ -37,7 +37,8 @@ fn compile_all(
     ksy_files(dir, &mut files);
     files.sort();
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
-    let opts = kaitai_codegen::Options { import_paths };
+    // `_walk` methods let examples/real_files.rs read every instance.
+    let opts = kaitai_codegen::Options { import_paths, walk: true };
     let mut count = 0;
     for f in &files {
         let stem = f.file_stem().expect("file name").to_string_lossy().into_owned();

@@ -411,6 +411,7 @@ impl Compiler<'_> {
                 Err(e) if matches!(&inst.kind, InstKind::Value { expr: Expr::Ternary { .. }, .. })
                     && e.0.contains("ternary branches have different types") =>
                 {
+                    self.no_method.borrow_mut().insert((tid, inst.ks_id.clone()));
                     self.late_warning(format!(
                         "{}: instance `{}` mixes different types: no method is generated ({e})",
                         self.label(tid),
@@ -496,6 +497,20 @@ impl Compiler<'_> {
             param_names.push(ident("_is_le"));
         }
 
+        let walk = if self.walk { self.emit_walk(tid)? } else { quote!() };
+        // The stream the struct was read from (`x._io` in Kaitai), e.g. to
+        // pass to an instance method expecting `_root.x._io`.
+        let io_accessor = if ti.has_io() {
+            quote! {
+                /// The stream this struct was read from.
+                pub fn _io(&self) -> &::kaitai_rt::Reader<'a> {
+                    &self._io
+                }
+            }
+        } else {
+            quote!()
+        };
+
         let (parse_sig, io_ty) = if ti.needs_lt {
             (quote!(data: &'a [u8]), quote!(::kaitai_rt::Reader<'a>))
         } else {
@@ -533,6 +548,100 @@ impl Compiler<'_> {
                 }
 
                 #(#methods)*
+
+                #io_accessor
+
+                #walk
+            }
+        })
+    }
+
+    /// Walks a value (a field or an instance result) of element type `elem`.
+    fn walk_value(&self, v: TokenStream, elem: &ElemTy, repeat: &Repeat, cond: bool) -> TokenStream {
+        let one = |x: TokenStream| -> TokenStream {
+            match elem {
+                ElemTy::User { .. } => quote!(#x._walk(budget)?;),
+                ElemTy::Switch(sid) => {
+                    let sw = &self.switches[*sid];
+                    let n = ident(&sw.rust_name);
+                    let arms = sw.variants.iter().filter(|(_, e)| matches!(e, ElemTy::User { .. })).map(|(vn, _)| {
+                        let vn = ident(vn);
+                        quote!(#n::#vn(y) => y._walk(budget)?,)
+                    });
+                    quote!(match #x { #(#arms)* _ => {} })
+                }
+                _ => quote!(),
+            }
+        };
+        if !matches!(elem, ElemTy::User { .. } | ElemTy::Switch(_)) {
+            return quote!();
+        }
+        let body = if matches!(repeat, Repeat::None) {
+            one(quote!(x))
+        } else {
+            let inner = one(quote!(y));
+            quote!(for y in x.iter() { #inner })
+        };
+        if cond {
+            quote!(if let ::core::option::Option::Some(x) = (#v).as_ref() { #body })
+        } else {
+            quote!({ let x = &(#v); #body })
+        }
+    }
+
+    /// `_walk`: reads every field and every instance that needs no context
+    /// argument, recursively, within a budget of objects.
+    fn emit_walk(&self, tid: usize) -> Result<TokenStream> {
+        let ti = &self.types[tid];
+        let mut steps = Vec::new();
+        for f in ti.fields.iter().filter(|f| !f.param) {
+            let fid = names::field(&f.ks_id);
+            if f.process.is_some() && matches!(f.elem, ElemTy::User { .. } | ElemTy::Switch(_)) {
+                // Parse the processed bytes too.
+                let m = names::method(&f.ks_id);
+                if self.lazy_args_of(tid, &f.ks_id).is_empty() {
+                    let rep = if f.cond.is_some() || !matches!(f.repeat, Repeat::None) { &f.repeat } else { &Repeat::None };
+                    let w = self.walk_value(quote!(v), &f.elem, rep, f.cond.is_some() && matches!(f.repeat, Repeat::None));
+                    steps.push(quote!({ let v = self.#m()?; #w }));
+                }
+                continue;
+            }
+            if f.process.is_some() {
+                continue;
+            }
+            steps.push(self.walk_value(quote!(self.#fid), &f.elem, &f.repeat, f.cond.is_some()));
+        }
+        for inst in &ti.instances {
+            if !self.lazy_args_of(tid, &inst.ks_id).is_empty()
+                || self.no_method.borrow().contains(&(tid, inst.ks_id.clone()))
+            {
+                continue;
+            }
+            // Instances without a method (mixed types) are skipped.
+            let m = names::method(&inst.ks_id);
+            match &inst.kind {
+                InstKind::Value { .. } => steps.push(quote!(let _ = self.#m()?;)),
+                InstKind::Parse { field, .. } => {
+                    let w = self.walk_value(quote!(v), &field.elem, &field.repeat, field.cond.is_some());
+                    steps.push(quote!({ let v = self.#m()?; let _ = &v; #w }));
+                }
+            }
+        }
+        Ok(quote! {
+            #[doc(hidden)]
+            pub fn _walk(&self, budget: &mut (u64, u32)) -> ::kaitai_rt::Result<()> {
+                // A budget of objects, and a maximum depth (recursive chains).
+                if budget.0 == 0 || budget.1 == 0 {
+                    return Ok(());
+                }
+                budget.0 -= 1;
+                budget.1 -= 1;
+                let r = (|| -> ::kaitai_rt::Result<()> {
+                    #(#steps)*
+                    Ok(())
+                })();
+                budget.1 += 1;
+                r
             }
         })
     }
@@ -652,9 +761,15 @@ impl Compiler<'_> {
             ElemTy::User { id, args, .. } => {
                 let n = ident(&self.types[*id].rust_name);
                 let args = self.emit_args(*id, args, cx)?;
+                let (pre, r) = if self.types[*id].parent.is_none() && self.types[*id].ns != self.types[cx.tid].ns {
+                    (quote!(let _rio = ::core::clone::Clone::clone(&_sub);), quote!(&_rio))
+                } else {
+                    (quote!(), quote!(_root_io))
+                };
                 quote!({
                     let mut _sub = ::kaitai_rt::Reader::new(#bytes);
-                    #n::_read(&mut _sub, _root_io #(, #args)*)?
+                    #pre
+                    #n::_read(&mut _sub, #r #(, #args)*)?
                 })
             }
             ElemTy::Switch(_) => {
@@ -857,7 +972,12 @@ impl Compiler<'_> {
             Repeat::Eos => quote!({
                 let mut _v: ::std::vec::Vec<#elem_ty> = ::std::vec::Vec::new();
                 while !io.is_eof() {
+                    // An element that consumes nothing would loop forever.
+                    let _mark = io.mark();
                     _v.push(#elem);
+                    if io.mark() == _mark {
+                        return Err(::kaitai_rt::Error::NoProgress { pos: _mark.0 });
+                    }
                 }
                 _v
             }),
@@ -930,24 +1050,49 @@ impl Compiler<'_> {
             ElemTy::User { id, size, args, boxed } => {
                 let n = ident(&self.types[*id].rust_name);
                 let args = self.emit_args(*id, args, cx)?;
+                // The root type of another file is the root of its own parse:
+                // its `_root._io` is the stream it is read from.
+                let own_root = self.types[*id].parent.is_none() && self.types[*id].ns != self.types[cx.tid].ns;
+                let rio = |s: TokenStream| {
+                    if own_root {
+                        (quote!(let _rio = ::core::clone::Clone::clone(#s);), quote!(&_rio))
+                    } else {
+                        (quote!(), quote!(_root_io))
+                    }
+                };
                 let read = match size {
+                    None if own_root => {
+                        let (pre, r) = rio(quote!(&*io));
+                        quote!({
+                            #pre
+                            #n::_read(io, #r #(, #args)*)?
+                        })
+                    }
                     None => quote!(#n::_read(io, _root_io #(, #args)*)?),
                     Some(UserSize::Size(s)) => {
                         let s = self.int_expr(s, cx)?;
+                        let (pre, r) = rio(quote!(&_sub));
                         quote!({
                             let mut _sub = io.substream(::kaitai_rt::to_usize(#s)?)?;
-                            #n::_read(&mut _sub, _root_io #(, #args)*)?
+                            #pre
+                            #n::_read(&mut _sub, #r #(, #args)*)?
                         })
                     }
-                    Some(UserSize::Eos) => quote!({
-                        let mut _sub = io.substream_full();
-                        #n::_read(&mut _sub, _root_io #(, #args)*)?
-                    }),
+                    Some(UserSize::Eos) => {
+                        let (pre, r) = rio(quote!(&_sub));
+                        quote!({
+                            let mut _sub = io.substream_full();
+                            #pre
+                            #n::_read(&mut _sub, #r #(, #args)*)?
+                        })
+                    }
                     Some(UserSize::Bytes(b)) => {
                         let bytes = self.emit_bytes(b, cx)?;
+                        let (pre, r) = rio(quote!(&_sub));
                         quote!({
                             let mut _sub = ::kaitai_rt::Reader::new(#bytes);
-                            #n::_read(&mut _sub, _root_io #(, #args)*)?
+                            #pre
+                            #n::_read(&mut _sub, #r #(, #args)*)?
                         })
                     }
                 };

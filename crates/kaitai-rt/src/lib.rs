@@ -43,6 +43,8 @@ pub enum Error {
     UnknownEncoding(&'static str),
     /// A `valid:` constraint does not hold.
     ValidationFailed { field: &'static str },
+    /// A `repeat: eos` element consumed nothing: the loop would never end.
+    NoProgress { pos: usize },
     /// The type contains itself unconditionally (a bug in the format): it
     /// can never be parsed.
     InfiniteRecursion { type_name: &'static str },
@@ -77,6 +79,9 @@ impl fmt::Display for Error {
             Error::Decompression => write!(f, "zlib decompression failed"),
             Error::UnknownEncoding(e) => write!(f, "unknown encoding `{e}`"),
             Error::ValidationFailed { field } => write!(f, "validation failed for `{field}`"),
+            Error::NoProgress { pos } => {
+                write!(f, "`repeat: eos` element at position {pos} consumed nothing (endless loop)")
+            }
             Error::InfiniteRecursion { type_name } => {
                 write!(f, "type `{type_name}` contains itself unconditionally and cannot be parsed")
             }
@@ -144,6 +149,13 @@ impl<'a> Reader<'a> {
     #[inline]
     pub fn is_eof(&self) -> bool {
         self.bits_left == 0 && self.pos >= self.data.len()
+    }
+
+    /// Position including the bits already read, to detect a loop that
+    /// makes no progress.
+    #[inline]
+    pub fn mark(&self) -> (usize, u32) {
+        (self.pos, self.bits_left)
     }
 
     /// Moves to absolute position `pos` (`pos == size` is allowed).

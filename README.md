@@ -23,6 +23,7 @@ fn main() {
     // with absolute imports (`/common/...`):
     // kaitai_codegen::build::compile_with("formats/zip.ksy", &kaitai_codegen::Options {
     //     import_paths: vec!["path/to/kaitai_struct_formats".into()],
+    //     ..Default::default()
     // });
 }
 ```
@@ -114,6 +115,9 @@ Supported:
   The receiver of a method call knows its `_parent` (the struct it was read
   from); `parent:` overrides it. `_parent` must be unambiguous.
 - `io:` on instances (`_root._io`, `_io`, `field._io`), instances without `pos`
+- `repeat: eos` stops with `Error::NoProgress` when an element consumes
+  nothing, instead of looping forever
+- every struct that keeps its stream exposes it as `_io()`
 - recursive types (fields closing a containment cycle are boxed); a type that
   contains itself unconditionally (a format bug) fails with
   `Error::InfiniteRecursion` instead of overflowing the stack
@@ -152,6 +156,21 @@ while parsing keeps that value), custom processors, opaque types
 (`ks-opaque-types`: `<name>.ksy` files found like imports), f-strings,
 `io`/`struct`/array parameters, and the exact semantics of terminators,
 padding, integer division and validation errors.
+
+### Real files
+
+`cargo run --release -p kaitai-gallery --example real_files` parses files found
+on the machine with 17 gallery formats (png, gif, jpeg, bmp, ico, wav, ogg,
+ttf, icc_4, gettext_mo, gzip, zip, java_class, sqlite3, elf, id3v2, webp) and
+then reads **every instance** of each object, recursively (the gallery is
+compiled with `Options::walk`). On a typical Linux desktop, png, jpeg, bmp,
+ico, ogg, gzip, java_class, elf, id3v2 and webp read all their files
+completely. Every remaining failure was checked against the file and the
+format: they come from the formats themselves, not from kaitai-rs
+(`zip.ksy` does not support data descriptors, `ttf.ksy` lacks cmap format 12
+and reads name strings in both encodings, `icc_4.ksy` only accepts version 4
+profiles, `sqlite3.ksy` has a commented-out `if`, truncated or non-conforming
+test files...).
 
 ### Official gallery coverage
 

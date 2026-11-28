@@ -34,7 +34,7 @@ fn expectation(src: &str) -> Expect {
 fn invalid_formats_are_rejected() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/kaitai_struct_tests");
     let dir = root.join("formats_err");
-    let opts = kaitai_codegen::Options { import_paths: vec![dir.clone(), root.join("formats")] };
+    let opts = kaitai_codegen::Options { import_paths: vec![dir.clone(), root.join("formats")], ..Default::default() };
     let mut files: Vec<_> = std::fs::read_dir(&dir)
         .expect("formats_err (git submodule update --init)")
         .filter_map(|e| e.ok().map(|e| e.path()))

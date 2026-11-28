@@ -41,6 +41,9 @@ pub struct Options {
     /// like the `-I` option of the official compiler. Relative imports are
     /// looked up next to the importing file, then in these directories.
     pub import_paths: Vec<PathBuf>,
+    /// Also generate a hidden `_walk` method that reads every instance
+    /// recursively (for testing parsers on real files).
+    pub walk: bool,
 }
 
 /// Compilation error.
@@ -72,7 +75,9 @@ pub fn compile_str(src: &str) -> Result<Output> {
 pub fn compile_str_with(src: &str, opts: &Options) -> Result<Output> {
     let spec = kaitai_ksy::parse(src).map_err(|e| Error(format!("invalid YAML: {e}")))?;
     let loaded = load_imports(spec, None, opts)?;
-    Compiler::new(&loaded)?.run()
+    let mut c = Compiler::new(&loaded)?;
+    c.walk = opts.walk;
+    c.run()
 }
 
 /// Like [`compile_str_with`], for the contents of the file at `path`:
@@ -80,7 +85,9 @@ pub fn compile_str_with(src: &str, opts: &Options) -> Result<Output> {
 pub fn compile_str_at(src: &str, path: &Path, opts: &Options) -> Result<Output> {
     let spec = kaitai_ksy::parse(src).map_err(|e| Error(format!("{}: invalid YAML: {e}", path.display())))?;
     let loaded = load_imports(spec, Some(path), opts)?;
-    Compiler::new(&loaded)?.run()
+    let mut c = Compiler::new(&loaded)?;
+    c.walk = opts.walk;
+    c.run()
 }
 
 /// Compiles a `.ksy` file.
@@ -93,7 +100,9 @@ pub fn compile_file_with(path: impl AsRef<Path>, opts: &Options) -> Result<Outpu
     let path = path.as_ref();
     let spec = read_spec(path)?;
     let loaded = load_imports(spec, Some(path), opts)?;
-    Compiler::new(&loaded)?.run()
+    let mut c = Compiler::new(&loaded)?;
+    c.walk = opts.walk;
+    c.run()
 }
 
 fn read_spec(path: &Path) -> Result<TypeSpec> {
@@ -585,6 +594,12 @@ struct Compiler<'s> {
     owners: RefCell<HashMap<(usize, String), (proc_macro2::TokenStream, usize)>>,
     /// `struct` parameters to resolve from their callers: (type, param id).
     any_struct_params: Vec<(usize, String)>,
+    /// Set when an expression calls an instance method (see `ctx_value`).
+    instance_called: Cell<bool>,
+    /// Generate `_walk` methods (see `Options::walk`).
+    walk: bool,
+    /// Instances without a method (their value has no single Rust type).
+    no_method: RefCell<HashSet<(usize, String)>>,
     /// Fields that would recurse forever (see `infinite_fields`).
     infinite: HashSet<(usize, usize)>,
     /// Types that store each type inline (for `_parent`).
@@ -888,6 +903,9 @@ impl<'s> Compiler<'s> {
             owners: RefCell::new(HashMap::new()),
             parents: Vec::new(),
             infinite: HashSet::new(),
+            walk: false,
+            instance_called: Cell::new(false),
+            no_method: RefCell::new(HashSet::new()),
             any_struct_params: Vec::new(),
             temp_struct: Cell::new(false),
             temp_bytes: Cell::new(false),

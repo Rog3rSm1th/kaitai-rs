@@ -326,6 +326,9 @@ impl Compiler<'_> {
             bail!("{what}: recursive instances (`{}`)", inst.ks_id);
         }
         let name = names::method(&inst.ks_id);
+        if recv.is_some() {
+            self.instance_called.set(true);
+        }
         let margs = match &recv {
             Some(r) => self.method_args(uid, &inst.ks_id, r, cx)?,
             None => Vec::new(),
@@ -523,7 +526,13 @@ impl Compiler<'_> {
             None => {
                 let label = format!("{what} (via `{}`)", chain.join("."));
                 let tcx = Cx::for_self(target, &self.types[target].fields, &label, cx.depth + 1);
-                let (value, ety) = self.expr(&rest_expr, &tcx)?;
+                let called_before = self.instance_called.replace(false);
+                let evaluated = self.expr(&rest_expr, &tcx);
+                let through_instance = self.instance_called.replace(called_before);
+                let (value, ety) = evaluated?;
+                // Only streams read through an instance are deferred: they are
+                // what lets a type reach back into a table being built.
+                let through_instance = through_instance && matches!(ety, ETy::Io);
                 // A constant (e.g. a lookup table instance): use it directly.
                 if is_constant(&value) {
                     return Ok((value, ety));
@@ -586,8 +595,11 @@ impl Compiler<'_> {
                 // The root type nested in itself: its `_root` is not known
                 // when it is parsed on its own, so instances receive it.
                 let nested_root = root && target == cx.tid;
+                // A value computed by instances of the target is only
+                // evaluated when the instance needing it is read (as in
+                // Kaitai): computing it eagerly may recurse forever.
                 let kind = match (field.is_scalar(), cx.self_mode) {
-                    (_, true) if nested_root => CtxKind::MethodArg,
+                    (_, true) if nested_root || through_instance => CtxKind::MethodArg,
                     (true, _) => CtxKind::Stored,
                     (false, false) => CtxKind::Ref,
                     (false, true) => CtxKind::MethodArg,

@@ -122,7 +122,10 @@ fn main() {
     // The official test setup imports from `formats/ks_path`; some formats
     // also use the gallery (`/common/...`).
     let gallery = manifest.join("../../vendor/kaitai_struct_formats");
-    let opts = kaitai_codegen::Options { import_paths: vec![formats.join("ks_path"), formats.clone(), gallery] };
+    let opts = kaitai_codegen::Options {
+        import_paths: vec![formats.join("ks_path"), formats.clone(), gallery],
+        ..Default::default()
+    };
 
     let mut specs: Vec<PathBuf> = std::fs::read_dir(&specs_dir)
         .expect("spec directory")
