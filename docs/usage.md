@@ -234,6 +234,22 @@ mod fmt {
 
 Arguments: integers are `i64`, booleans `bool`, byte arrays `&[u8]`.
 
+### Large files
+
+Parsers take a `&[u8]` and copy nothing, so a memory-mapped file works as
+is: only the pages actually read are loaded. With the `memmap2` crate:
+
+```rust
+let file = std::fs::File::open("disk.img")?;
+// Safety: the file must not be modified while it is mapped.
+let map = unsafe { memmap2::Mmap::map(&file)? };
+let image = vdi::Vdi::parse(&map)?; // borrows the mapping
+```
+
+`seq` fields are read eagerly when a type is parsed; `pos:` instances are
+read only when called, which is how formats with large bodies (archives,
+disk images) usually point at them.
+
 ### Streams
 
 A struct that keeps its stream exposes it as `_io()` (a `kaitai_rt::Reader`:
