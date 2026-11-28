@@ -126,6 +126,9 @@ pub(crate) enum ETy {
     Root,
     /// Reference to a `switch-on` enum (opaque in expressions).
     Opaque(usize),
+    /// A value of an enum (an `i64` in the generated expression): only
+    /// comparable with the same enum, `.to_i` gives the integer.
+    Enum(usize),
     /// A literal array (`[T; N]` value) of integers, floats, byte arrays or
     /// literal arrays.
     LitArray(Box<ETy>, usize),
@@ -145,6 +148,7 @@ impl ETy {
             ETy::Root => "_root",
             ETy::Opaque(_) => "switch-on value",
             ETy::LitArray(..) => "literal array",
+            ETy::Enum(_) => "enum value",
         }
     }
     fn is_num(&self) -> bool {
@@ -239,6 +243,10 @@ impl Compiler<'_> {
                 }
             }
             ETy::LitArray(..) => lit_array_ty(ety),
+            ETy::Enum(eid) => {
+                let e = ident(&self.enums[*eid].rust_name);
+                quote!(#e)
+            }
             // A copy of the stream (cheap).
             ETy::Io => quote!(::kaitai_rt::Reader<'a>),
             ETy::Root => bail!("{what}: an instance cannot return a {}", ety.name()),
@@ -281,7 +289,7 @@ impl Compiler<'_> {
         let mut out = Vec::new();
         for p in self.lazy_args_of(uid, inst) {
             let owner = if p.root || own { None } else { self.owner_of(cx, recv) };
-            let (t, _) = if let Some((ot, otid)) = owner {
+            let (t, aty) = if let Some((ot, otid)) = owner {
                 // The receiver is a field of `ot`: that is its `_parent`.
                 let mut v = (ot, ETy::User(otid));
                 for name in chain_names(&p.rest) {
@@ -300,6 +308,13 @@ impl Compiler<'_> {
                 self.expr(&arg, cx)?
             };
             // Structs and arrays already are references; scalars are not.
+            let t = match (&p.field.elem, &aty) {
+                (ElemTy::Enum { id, .. }, ETy::Int | ETy::Enum(_)) => {
+                    let e = ident(&self.enums[*id].rust_name);
+                    quote!(#e::from_i64(#t))
+                }
+                _ => t,
+            };
             out.push(if p.field.is_scalar() { quote!(&(#t)) } else { t });
         }
         Ok(out)
@@ -316,9 +331,13 @@ impl Compiler<'_> {
             None => Vec::new(),
         };
         match (&inst.kind, recv) {
-            (InstKind::Value { expr, cond, .. }, None) => {
+            (InstKind::Value { expr, cond, enum_id }, None) => {
                 let icx = Cx { underscore: None, in_repeat: false, depth: cx.depth + 1, ..*cx };
                 let (t, ety) = self.expr(expr, &icx)?;
+                let ety = match enum_id {
+                    Some(eid) => ETy::Enum(*eid),
+                    None => ety,
+                };
                 match cond {
                     Some(c) => {
                         let c = self.bool_expr(c, &icx)?;
@@ -379,8 +398,12 @@ impl Compiler<'_> {
                     Some(_) => quote!((#r).#name(#(#margs),*)?.ok_or(::kaitai_rt::Error::MissingField(#id))?),
                     None => quote!((#r).#name(#(#margs),*)?),
                 };
-                if enum_id.is_some() {
-                    return Ok((quote!(#call.to_i64()), ETy::Int));
+                if let Some(eid) = enum_id {
+                    return Ok((quote!(#call.to_i64()), ETy::Enum(*eid)));
+                }
+                // The method returns the Rust enum.
+                if let ETy::Enum(eid) = ety {
+                    return Ok((quote!(#call.to_i64()), ETy::Enum(eid)));
                 }
                 // An owned result is a temporary here: borrow it.
                 Ok(match owned {
@@ -424,8 +447,17 @@ impl Compiler<'_> {
         let target = if root {
             self.root_of(cx.tid)
         } else {
-            match self.parents[cx.tid].as_slice() {
+            // As with the official compiler, `_parent` is resolved within the
+            // file defining the type.
+            let ns = &self.types[cx.tid].ns;
+            let same_file: Vec<usize> =
+                self.parents[cx.tid].iter().copied().filter(|&p| self.types[p].ns == *ns).collect();
+            match same_file.as_slice() {
                 [p] => *p,
+                [] if !self.parents[cx.tid].is_empty() => bail!(
+                    "{what}: `_parent` of `{}` is unknown in its own file (it is only used from other files)",
+                    self.label(cx.tid)
+                ),
                 [] => bail!("{what}: `{}` has no parent type", self.label(cx.tid)),
                 many => {
                     let names: Vec<String> = many.iter().map(|&p| self.label(p)).collect();
@@ -510,6 +542,18 @@ impl Compiler<'_> {
                     ETy::Str => (ElemTy::Str(unsized_bytes(), Enc::Utf8), Repeat::None),
                     ETy::Bytes => (ElemTy::Bytes(unsized_bytes()), Repeat::None),
                     ETy::Io => (ElemTy::Stream, Repeat::None),
+                    ETy::Enum(id) => (
+                        ElemTy::Enum {
+                            src: Box::new(ElemTy::Prim(Prim {
+                                rust: "i64",
+                                method: String::new(),
+                                float: false,
+                                dyn_methods: None,
+                            })),
+                            id,
+                        },
+                        Repeat::None,
+                    ),
                     ETy::User(id) => (ElemTy::User { id, size: None, args: Vec::new(), boxed: false }, Repeat::None),
                     ETy::Array(el) => (*el, Repeat::Eos),
                     ETy::Opaque(sid) => (ElemTy::Switch(sid), Repeat::None),
@@ -634,7 +678,7 @@ impl Compiler<'_> {
             ElemTy::Str(_, Enc::Utf8) => (quote!((*#r)), ETy::Str),
             ElemTy::Str(_, Enc::Decoded(_) | Enc::Label(_)) => (quote!((&**#r)), ETy::Str),
             ElemTy::User { id, .. } => (r, ETy::User(*id)),
-            ElemTy::Enum { .. } => (quote!((#r).to_i64()), ETy::Int),
+            ElemTy::Enum { id, .. } => (quote!((#r).to_i64()), ETy::Enum(*id)),
             ElemTy::Switch(id) => (r, ETy::Opaque(*id)),
             ElemTy::Stream => (r, ETy::Io),
         }
@@ -694,6 +738,11 @@ impl Compiler<'_> {
         Ok(match owned {
             // `&Vec<T>` or `&[T]`: return a slice either way.
             Owned::No if matches!(ety, ETy::Array(_)) => (self.ety_rust_ty(ety, what)?, quote!(&(#val)[..])),
+            Owned::No if matches!(ety, ETy::Enum(_)) => {
+                let ETy::Enum(eid) = ety else { unreachable!() };
+                let e = ident(&self.enums[*eid].rust_name);
+                (quote!(#e), quote!(#e::from_i64(#val)))
+            }
             Owned::No if matches!(ety, ETy::Io) => (self.ety_rust_ty(ety, what)?, quote!(::core::clone::Clone::clone(#val))),
             Owned::No => (self.ety_rust_ty(ety, what)?, val),
             Owned::Bytes => (quote!(::std::vec::Vec<u8>), quote!((#val).to_vec())),
@@ -929,7 +978,7 @@ impl Compiler<'_> {
                 let eid = self.resolve_enum(cx.tid, &segs, what)?;
                 let info = &self.enums[eid];
                 match info.variants.iter().find(|(_, _, _, id)| id == value) {
-                    Some((v, _, _, _)) => (int_lit(*v), ETy::Int),
+                    Some((v, _, _, _)) => (int_lit(*v), ETy::Enum(eid)),
                     None => bail!("{what}: value `{value}` is not in enum `{}`", info.doc_path),
                 }
             }
@@ -974,6 +1023,7 @@ impl Compiler<'_> {
                     | (ETy::Bool, ETy::Bool)
                     | (ETy::Str, ETy::Str)
                     | (ETy::Bytes, ETy::Bytes) => (quote!((if #c { #t } else { #f })), tt),
+                    (ETy::Enum(a), ETy::Enum(b)) if a == b => (quote!((if #c { #t } else { #f })), tt),
                     // A branch borrowing a temporary struct: clone both.
                     (ETy::User(a), ETy::User(b)) if a == b && temp_s => (
                         quote!((&(if #c {
@@ -1316,7 +1366,7 @@ impl Compiler<'_> {
             _ => None,
         };
         Ok(match (&ety, int_rust) {
-            (ETy::Int | ETy::Float, Some(r)) => {
+            (ETy::Int | ETy::Float | ETy::Enum(_), Some(r)) => {
                 let r = ident(r);
                 (quote!(((#t) as #r as i64)), ETy::Int)
             }
@@ -1514,8 +1564,8 @@ impl Compiler<'_> {
                 self.temp_bytes.set(true);
                 (quote!((&*::std::string::ToString::to_string(&#b))), ETy::Str)
             }
-            // Integers (enum values included) are already `i64`.
-            (ETy::Int, "to_i") => (b, ETy::Int),
+            // Integers and enum values already are `i64`.
+            (ETy::Int | ETy::Enum(_), "to_i") => (b, ETy::Int),
             (ETy::Bool | ETy::Float, "to_i") => (quote!(((#b) as i64)), ETy::Int),
             _ => bail!("{what}: property `.{name}` is not supported on {}", bty.name()),
         })
@@ -1577,6 +1627,10 @@ impl Compiler<'_> {
                         (quote!((#lt #o #rt)), ETy::Bool)
                     }
                     (ETy::Bool, ETy::Bool) if matches!(op, BinOp::Eq | BinOp::Ne) => {
+                        (quote!((#lt #o #rt)), ETy::Bool)
+                    }
+                    // Enums: only equality, and only with the same enum.
+                    (ETy::Enum(a), ETy::Enum(b)) if a == b && matches!(op, BinOp::Eq | BinOp::Ne) => {
                         (quote!((#lt #o #rt)), ETy::Bool)
                     }
                     (a, b) if a.is_num() && b.is_num() => {

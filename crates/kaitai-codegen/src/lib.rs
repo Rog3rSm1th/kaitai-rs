@@ -346,6 +346,39 @@ enum Valid {
     InEnum,
 }
 
+/// Types `name` is cast to in `e` (`name.as<T>`).
+fn casts_of(e: &Expr, name: &str, out: &mut Vec<String>) {
+    let mut sub = |x: &Expr| casts_of(x, name, out);
+    match e {
+        Expr::Cast { e: inner, ty } => {
+            if matches!(&**inner, Expr::Name(n) if n == name) {
+                out.push(ty.clone());
+            }
+            casts_of(inner, name, out);
+        }
+        Expr::Unary { e, .. } | Expr::Attr { e, .. } => sub(e),
+        Expr::Binary { l, r, .. } => {
+            sub(l);
+            sub(r);
+        }
+        Expr::Ternary { cond, then, else_ } => {
+            sub(cond);
+            sub(then);
+            sub(else_);
+        }
+        Expr::Call { e, args, .. } => {
+            sub(e);
+            args.iter().for_each(&mut sub);
+        }
+        Expr::Index { e, idx } => {
+            sub(e);
+            sub(idx);
+        }
+        Expr::Array(items) => items.iter().for_each(&mut sub),
+        _ => {}
+    }
+}
+
 /// Replaces every `Name(from)` with `Name(to)` (`to` is `_` for a field
 /// referring to itself in its own `valid:`).
 fn rename(e: &Expr, from: &str, to: &str) -> Expr {
@@ -459,7 +492,12 @@ impl Field {
         matches!(self.repeat, Repeat::None)
             && matches!(
                 self.elem,
-                ElemTy::Prim(_) | ElemTy::Bits(..) | ElemTy::Str(..) | ElemTy::Bytes(_) | ElemTy::Stream
+                ElemTy::Prim(_)
+                    | ElemTy::Bits(..)
+                    | ElemTy::Str(..)
+                    | ElemTy::Bytes(_)
+                    | ElemTy::Stream
+                    | ElemTy::Enum { .. }
             )
     }
 }
@@ -655,7 +693,90 @@ impl Compiler<'_> {
     }
 }
 
+/// Kaitai Struct version this compiler implements (for `meta/ks-version`).
+const KS_VERSION: (u64, u64, u64) = (0, 11, 0);
+
+/// `meta` keys and `meta/ks-version`.
+fn check_meta(m: &kaitai_ksy::Meta, what: &str) -> Result<()> {
+    const ALLOWED: &[&str] = &[
+        "application",
+        "file-extension",
+        "xref",
+        "license",
+        "ks-version",
+        "ks-debug",
+        "ks-opaque-types",
+        "tags",
+    ];
+    for k in m.extra.keys() {
+        if !(k.starts_with('-') || ALLOWED.contains(&k.as_str())) {
+            bail!(
+                "{what}: unknown key `{k}` in meta, expected: application, bit-endian, encoding, endian, \
+                 file-extension, id, imports, ks-debug, ks-opaque-types, ks-version, license, tags, title, xref"
+            );
+        }
+    }
+    let Some(v) = m.extra.get("ks-version") else { return Ok(()) };
+    let text = match v {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        other => bail!("{what}: invalid `ks-version` {other:?}"),
+    };
+    let parts: Vec<&str> = text.split('.').collect();
+    let valid = (2..=3).contains(&parts.len())
+        && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && (p.len() == 1 || !p.starts_with('0')));
+    if !valid {
+        bail!("{what}: invalid compiler version `{text}`, expected `X.Y` or `X.Y.Z`");
+    }
+    let n: Vec<u64> = parts.iter().map(|p| p.parse().unwrap_or(u64::MAX)).collect();
+    let version = (n[0], n[1], n.get(2).copied().unwrap_or(0));
+    if version < (0, 6, 0) {
+        bail!("{what}: minimum allowed `ks-version` is 0.6, but got {text} (for 0.10, write it as a string: '0.10')");
+    }
+    if version > KS_VERSION {
+        bail!(
+            "{what}: this ksy requires compiler version at least {text}, but kaitai-rs implements {}.{}.{}",
+            KS_VERSION.0,
+            KS_VERSION.1,
+            KS_VERSION.2
+        );
+    }
+    Ok(())
+}
+
+/// Canonical encoding names (as in the Kaitai Struct style guide).
+const CANONICAL_ENCODINGS: &[&str] = &[
+    "ASCII", "UTF-8", "UTF-16BE", "UTF-16LE", "UTF-32BE", "UTF-32LE", "ISO-8859-1", "ISO-8859-2", "ISO-8859-3",
+    "ISO-8859-4", "ISO-8859-5", "ISO-8859-6", "ISO-8859-7", "ISO-8859-8", "ISO-8859-9", "ISO-8859-10", "ISO-8859-11",
+    "ISO-8859-13", "ISO-8859-14", "ISO-8859-15", "ISO-8859-16", "windows-1250", "windows-1251", "windows-1252",
+    "windows-1253", "windows-1254", "windows-1255", "windows-1256", "windows-1257", "windows-1258", "IBM437",
+    "IBM866", "Shift_JIS", "Big5", "EUC-KR", "EUC-JP", "GB2312", "GBK", "GB18030", "KOI8-R", "KOI8-U",
+];
+
+/// Warning when an encoding is spelled differently from its canonical name.
+fn encoding_style(enc: &str, what: &str) -> Option<String> {
+    let up = enc.to_ascii_uppercase();
+    let alias = match up.as_str() {
+        "US-ASCII" => Some("ASCII"),
+        "UTF8" => Some("UTF-8"),
+        "LATIN1" | "LATIN-1" | "ISO8859-1" => Some("ISO-8859-1"),
+        "CP437" => Some("IBM437"),
+        "SJIS" | "SHIFT-JIS" => Some("Shift_JIS"),
+        _ => None,
+    };
+    let canonical = alias.or_else(|| CANONICAL_ENCODINGS.iter().copied().find(|c| c.to_ascii_uppercase() == up))?;
+    (canonical != enc).then(|| format!("{what}: use canonical encoding name `{canonical}` instead of `{enc}`"))
+}
+
 fn check_encoding(enc: &str, what: &str) -> Result<Enc> {
+    if let Some(w) = encoding_style(enc, what) {
+        LATE_WARNINGS.with(|l| {
+            let mut l = l.borrow_mut();
+            if !l.contains(&w) {
+                l.push(w);
+            }
+        });
+    }
     Ok(match enc.to_ascii_uppercase().replace('_', "-").as_str() {
         "UTF-8" | "UTF8" | "ASCII" | "US-ASCII" => Enc::Utf8,
         "ISO-8859-1" | "ISO8859-1" | "LATIN1" | "LATIN-1" => Enc::Decoded("Latin1"),
@@ -669,7 +790,7 @@ fn check_encoding(enc: &str, what: &str) -> Result<Enc> {
         _ => {
             if encoding_rs::Encoding::for_label(enc.as_bytes()).is_none() {
                 LATE_WARNINGS.with(|w| {
-                    w.borrow_mut().push(format!("{what}: unknown encoding `{enc}`: decoding it always fails"))
+                    w.borrow_mut().push(format!("{what}: unrecognized encoding name `{enc}`: decoding it always fails"))
                 });
             }
             let _ = what;
@@ -826,6 +947,9 @@ impl<'s> Compiler<'s> {
         }
 
         let meta = spec.meta.as_ref();
+        if let Some(m) = meta {
+            check_meta(m, &label)?;
+        }
         let endian = match meta.and_then(|m| m.endian.as_ref()) {
             Some(v) => parse_endian(v, &label)?,
             None => match parent.map(|p| &self.types[p].endian) {
@@ -834,6 +958,9 @@ impl<'s> Compiler<'s> {
                 Some(TypeEndian::None) | None => TypeEndian::None,
             },
         };
+        if let Some(enc) = meta.and_then(|m| m.encoding.as_ref()) {
+            check_encoding(enc, &format!("{label}: meta/encoding"))?;
+        }
         let encoding = meta
             .and_then(|m| m.encoding.clone())
             .or_else(|| parent.and_then(|p| self.types[p].encoding.clone()));
@@ -931,8 +1058,7 @@ impl<'s> Compiler<'s> {
                 bail!("{what}: invalid identifier `{vid}`");
             }
             if variants.iter().any(|(_, _, _, id): &(i64, String, Option<String>, String)| *id == vid) {
-                // The same identifier for two values: the first one wins.
-                continue;
+                bail!("{what}: duplicate enum member ID `{vid}`");
             }
             // `gsm610` and `gsm_610` both give `Gsm610`.
             let base = variant_name(&vid);
@@ -1043,6 +1169,7 @@ impl<'s> Compiler<'s> {
             self.types[tid].fields = fields;
             self.types[tid].stores_io = !instances.is_empty() || processed_user;
             self.types[tid].instances = instances;
+            self.style_warnings(tid);
         }
         Ok(())
     }
@@ -1109,8 +1236,27 @@ impl<'s> Compiler<'s> {
             bail!("{what}: invalid identifier");
         }
         let kind = if let Some(v) = &attr.value {
-            if attr.pos.is_some() || attr.io.is_some() || attr.ty.is_some() || attr.repeat.is_some() {
-                bail!("{what}: a `value` instance only accepts `enum`, `if` and `doc`");
+            let others = attr.pos.is_some()
+                || attr.io.is_some()
+                || attr.ty.is_some()
+                || attr.repeat.is_some()
+                || attr.repeat_expr.is_some()
+                || attr.repeat_until.is_some()
+                || attr.size.is_some()
+                || attr.size_eos
+                || attr.contents.is_some()
+                || attr.encoding.is_some()
+                || attr.terminator.is_some()
+                || attr.consume.is_some()
+                || attr.include.is_some()
+                || attr.eos_error.is_some()
+                || attr.pad_right.is_some()
+                || attr.process.is_some()
+                || attr.valid.is_some()
+                || attr.parent.is_some()
+                || attr.extra.keys().any(|k| !(k.starts_with('-') || k == "doc-ref"));
+            if others {
+                bail!("{what}: invalid key in a value instance, allowed: doc, doc-ref, enum, if, value");
             }
             let enum_id = match &attr.enum_ {
                 Some(en) => {
@@ -1148,15 +1294,22 @@ impl<'s> Compiler<'s> {
                 }
                 Repeat::None
             }
-            Some("expr") => match &attr.repeat_expr {
-                Some(e) => Repeat::Expr(parse_expr(e, &what)?),
-                None => bail!("{what}: `repeat: expr` without `repeat-expr`"),
+            Some("expr") => match (&attr.repeat_expr, &attr.repeat_until) {
+                (_, Some(_)) => bail!("{what}: `repeat-until` is incompatible with `repeat: expr`"),
+                (Some(e), None) => Repeat::Expr(parse_expr(e, &what)?),
+                (None, None) => bail!("{what}: `repeat: expr` without `repeat-expr`"),
             },
-            Some("until") => match &attr.repeat_until {
-                Some(e) => Repeat::Until(parse_expr(e, &what)?),
-                None => bail!("{what}: `repeat: until` without `repeat-until`"),
+            Some("until") => match (&attr.repeat_until, &attr.repeat_expr) {
+                (_, Some(_)) => bail!("{what}: `repeat-expr` is incompatible with `repeat: until`"),
+                (Some(e), None) => Repeat::Until(parse_expr(e, &what)?),
+                (None, None) => bail!("{what}: `repeat: until` without `repeat-until`"),
             },
-            Some("eos") => Repeat::Eos,
+            Some("eos") => {
+                if attr.repeat_expr.is_some() || attr.repeat_until.is_some() {
+                    bail!("{what}: `repeat-expr`/`repeat-until` are incompatible with `repeat: eos`");
+                }
+                Repeat::Eos
+            }
             Some(o) => bail!("{what}: unknown `repeat: {o}`"),
         };
         let cond = attr.if_.as_ref().map(|e| parse_expr(e, &what)).transpose()?;
@@ -1469,6 +1622,63 @@ impl<'s> Compiler<'s> {
     // Phase 2b: a type stored inline in itself (directly or through other
     // types / switch enums) would have an infinite size. Every inline edge
     // that closes such a cycle is boxed.
+    /// Style guide: `size_of_foo` only used as the size of `foo` should be
+    /// `len_foo`; only used as the repeat count of `foos`, `num_foos`.
+    fn style_warnings(&mut self, tid: usize) {
+        let spec = self.types[tid].spec;
+        let label = self.label(tid);
+        let attrs: Vec<(String, &Attr)> = spec
+            .seq
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (a.id.clone().unwrap_or_else(|| format!("unnamed{i}")), a))
+            .chain(spec.instances.iter().map(|(n, a)| (n.clone(), a)))
+            .collect();
+        // Every expression text of the type, with where it is used.
+        let mut uses: Vec<(String, &str, String)> = Vec::new();
+        for (id, a) in &attrs {
+            let mut add = |e: &Option<kaitai_ksy::Expr>, kind: &'static str| {
+                if let Some(e) = e {
+                    uses.push((id.clone(), kind, e.0.clone()));
+                }
+            };
+            add(&a.size, "size");
+            add(&a.repeat_expr, "repeat");
+            add(&a.repeat_until, "other");
+            add(&a.if_, "other");
+            add(&a.pos, "other");
+            add(&a.value, "other");
+        }
+        let word = |text: &str, w: &str| {
+            text.match_indices(w).any(|(i, _)| {
+                let before = text[..i].chars().last();
+                let after = text[i + w.len()..].chars().next();
+                let ident = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+                !ident(before) && !ident(after)
+            })
+        };
+        for (id, _) in &attrs {
+            if !id.starts_with("size_of_") {
+                continue;
+            }
+            let found: Vec<&(String, &str, String)> = uses.iter().filter(|(_, _, t)| word(t, id)).collect();
+            let [(user, kind, text)] = found.as_slice() else { continue };
+            if text.trim() != id.as_str() {
+                continue;
+            }
+            let at = if spec.instances.contains_key(id) { format!("instance `{id}`") } else { format!("`{id}`") };
+            match *kind {
+                "size" => self.warnings.push(format!(
+                    "{label}: {at}: use `len_{user}` instead of `{id}`, given that it's only used as a byte size of `{user}`"
+                )),
+                "repeat" => self.warnings.push(format!(
+                    "{label}: {at}: use `num_{user}` instead of `{id}`, given that it's only used as repeat count of `{user}`"
+                )),
+                _ => {}
+            }
+        }
+    }
+
     /// A `struct` parameter takes the type its callers pass: it must be the
     /// same struct type everywhere.
     fn resolve_struct_params(&mut self) -> Result<()> {
@@ -1510,6 +1720,27 @@ impl<'s> Compiler<'s> {
                             }
                             None => unknown = true,
                         }
+                    }
+                }
+                // No caller (e.g. a root type): the casts applied to the
+                // parameter tell its type.
+                if !unknown && found.is_empty() {
+                    let mut exprs: Vec<&Expr> = Vec::new();
+                    for i in &self.types[*callee].instances {
+                        if let InstKind::Value { expr, .. } = &i.kind {
+                            exprs.push(expr);
+                        }
+                    }
+                    for f in &self.types[*callee].fields {
+                        exprs.extend(f.cond.iter());
+                    }
+                    let mut casts = Vec::new();
+                    for e in exprs {
+                        casts_of(e, pname, &mut casts);
+                    }
+                    for ty in casts {
+                        let id = self.resolve_type(*callee, &ty, &self.label(*callee))?;
+                        found.insert(id);
                     }
                 }
                 if !unknown && found.len() == 1 {

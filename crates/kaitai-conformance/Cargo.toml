@@ -8,6 +8,9 @@ publish = false
 [dependencies]
 kaitai-rt.workspace = true
 
+[dev-dependencies]
+kaitai-codegen.workspace = true
+
 [build-dependencies]
 kaitai-codegen.workspace = true
 serde_yaml.workspace = true

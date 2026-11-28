@@ -285,12 +285,12 @@ impl Compiler<'_> {
             }
         };
         Ok(match (key, on) {
-            (Expr::Int(v), ETy::Int) => int(*v)?,
-            (Expr::Unary { op: UnOp::Neg, e }, ETy::Int) => match &**e {
+            (Expr::Int(v), ETy::Int | ETy::Enum(_)) => int(*v)?,
+            (Expr::Unary { op: UnOp::Neg, e }, ETy::Int | ETy::Enum(_)) => match &**e {
                 Expr::Int(v) => int(-*v)?,
                 _ => bail!("{what}: case key is not a constant"),
             },
-            (Expr::EnumRef { .. }, ETy::Int) => self.expr(key, cx)?.0,
+            (Expr::EnumRef { .. }, ETy::Int | ETy::Enum(_)) => self.expr(key, cx)?.0,
             (Expr::Str(s), ETy::Str) => quote!(#s),
             (Expr::Array(items), ETy::Bytes) => {
                 let mut bytes = Vec::new();
@@ -331,6 +331,16 @@ impl Compiler<'_> {
         };
 
         let fields = &ti.fields;
+        // `to-string` must be a string (only checked: Rust has `Debug`).
+        if let Some(v) = ti.spec.extra.get("to-string") {
+            let what = format!("{}: to-string", self.label(tid));
+            let e = crate::value_expr(v, &what).and_then(|e| crate::parse_expr(&e, &what))?;
+            let cx = Cx::for_self(tid, fields, &what, 0);
+            match self.expr(&e, &cx)? {
+                (_, ETy::Str) => {}
+                (_, ty) => bail!("{what}: invalid type: expected a string, found {}", ty.name()),
+            }
+        }
         let mut decls = Vec::new();
         let mut reads = Vec::new();
         let mut inits = Vec::new();
@@ -577,7 +587,10 @@ impl Compiler<'_> {
             InstKind::Value { expr, enum_id, cond } => {
                 let (ret, val) = match enum_id {
                     Some(eid) => {
-                        let val = self.int_expr(expr, &cx)?;
+                        let val = match self.expr(expr, &cx)? {
+                            (t, ETy::Int | ETy::Enum(_)) => t,
+                            (_, ty) => bail!("{what}: `enum` on a {}", ty.name()),
+                        };
                         let e = ident(&self.enums[*eid].rust_name);
                         (quote!(#e), quote!(#e::from_i64(#val)))
                     }
@@ -1142,6 +1155,10 @@ impl Compiler<'_> {
                     quote!(::core::clone::Clone::clone(#t))
                 }
                 (ElemTy::Enum { id, .. }, ETy::Int) => {
+                    let e = ident(&self.enums[*id].rust_name);
+                    quote!(#e::from_i64(#t))
+                }
+                (ElemTy::Enum { id, .. }, ETy::Enum(got)) if got == id => {
                     let e = ident(&self.enums[*id].rust_name);
                     quote!(#e::from_i64(#t))
                 }
