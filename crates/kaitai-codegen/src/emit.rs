@@ -1618,19 +1618,22 @@ fn emit_enum(e: &EnumInfo) -> TokenStream {
                 }
             }
 
-            pub fn to_i64(self) -> i64 {
+            /// Value and Kaitai name (empty for an unknown value).
+            fn member(self) -> (i64, &'static str) {
                 match self {
-                    #(Self::#vars => #vals,)*
-                    Self::Unknown(v) => v,
+                    #(Self::#vars => (#vals, #ks_ids),)*
+                    Self::Unknown(v) => (v, ""),
                 }
+            }
+
+            #[inline]
+            pub fn to_i64(self) -> i64 {
+                self.member().0
             }
 
             /// The Kaitai name of the member (`None` for an unknown value).
             pub fn ks_name(self) -> ::core::option::Option<&'static str> {
-                match self {
-                    #(Self::#vars => ::core::option::Option::Some(#ks_ids),)*
-                    Self::Unknown(_) => ::core::option::Option::None,
-                }
+                ::core::option::Option::Some(self.member().1).filter(|n| !n.is_empty())
             }
         }
 

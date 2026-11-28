@@ -120,7 +120,8 @@ The official format gallery and test suite are git submodules: clone with
 from scratch). `cargo test --workspace` also compiles the whole gallery, the
 CLI and the WebAssembly module. `scripts/coverage.sh` measures the line coverage of `cargo
 test`, build scripts included (about 92%; needs `rustup component add
-llvm-tools`).
+llvm-tools`). `cargo run --release -p kaitai-tests --example bench` prints
+parsing throughputs.
 
 ## Status
 
