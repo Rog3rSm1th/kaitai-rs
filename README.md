@@ -127,9 +127,3 @@ cargo clippy --workspace --all-targets
 | `ksc-rs`, `kaitai-cli` | the `ksc-rs` and `kaitai` binaries |
 | `kaitai-formats`, `kaitai-wasm` | the compiled gallery and its registry; the Web IDE's WebAssembly module |
 | `kaitai-tests`, `kaitai-conformance` | end-to-end tests; the official test suite |
-
-## Roadmap
-
-1. Benchmarks against the official Rust runtime
-2. Optional caching for lazily parsed `pos:` instances read after parsing
-   (without `RefCell` in the default API)
