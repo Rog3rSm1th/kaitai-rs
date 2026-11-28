@@ -351,6 +351,13 @@ cargo run -p ksc-rs -- spec.ksy [-o out.rs] [-I import_dir]... [--tree]
 
 Prints (or writes) the generated Rust; errors and warnings go to stderr.
 
+`--mermaid` and `--dot` print a diagram of the spec instead: each type with
+its fields (`u4be`, `bytes[len]`, `entry × num_entries`, `u4 if version >= 2`…)
+and instances, composition arrows to the types it contains (with `0..1` and
+`0..*` multiplicities), dashed arrows to switch-on cases and to types read by
+instances. Mermaid renders in GitHub/GitLab Markdown; DOT with
+`dot -Tsvg`. From Rust: `kaitai_codegen::diagram(src, path, &options, DiagramFormat::Mermaid)`.
+
 ## `kaitai`, the viewer
 
 ```sh

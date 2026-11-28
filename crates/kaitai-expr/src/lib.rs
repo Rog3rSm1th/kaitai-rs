@@ -108,6 +108,98 @@ pub struct ParseError {
     pub msg: String,
 }
 
+impl BinOp {
+    fn symbol(self) -> &'static str {
+        match self {
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            BinOp::Mul => "*",
+            BinOp::Div => "/",
+            BinOp::Mod => "%",
+            BinOp::Shl => "<<",
+            BinOp::Shr => ">>",
+            BinOp::BitAnd => "&",
+            BinOp::BitOr => "|",
+            BinOp::BitXor => "^",
+            BinOp::Eq => "==",
+            BinOp::Ne => "!=",
+            BinOp::Lt => "<",
+            BinOp::Le => "<=",
+            BinOp::Gt => ">",
+            BinOp::Ge => ">=",
+            BinOp::And => "and",
+            BinOp::Or => "or",
+        }
+    }
+}
+
+/// Kaitai syntax (sub-expressions other than atoms are parenthesized).
+impl fmt::Display for Expr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // An operand: parenthesized unless it is an atom.
+        struct Op<'a>(&'a Expr);
+        impl fmt::Display for Op<'_> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                match self.0 {
+                    Expr::Unary { .. } | Expr::Binary { .. } | Expr::Ternary { .. } => write!(f, "({})", self.0),
+                    e => e.fmt(f),
+                }
+            }
+        }
+        let list = |f: &mut fmt::Formatter<'_>, items: &[Expr]| -> fmt::Result {
+            for (i, it) in items.iter().enumerate() {
+                if i > 0 {
+                    f.write_str(", ")?;
+                }
+                it.fmt(f)?;
+            }
+            Ok(())
+        };
+        match self {
+            Expr::Int(v) => write!(f, "{v}"),
+            Expr::Float(v) => write!(f, "{v:?}"),
+            Expr::Bool(b) => write!(f, "{b}"),
+            Expr::Str(s) => write!(f, "{s:?}"),
+            Expr::Name(n) => f.write_str(n),
+            Expr::EnumRef { path, value } => write!(f, "{}::{value}", path.join("::")),
+            Expr::Unary { op, e } => {
+                let op = match op {
+                    UnOp::Neg => "-",
+                    UnOp::BitNot => "~",
+                    UnOp::Not => "not ",
+                };
+                write!(f, "{op}{}", Op(e))
+            }
+            Expr::Binary { op, l, r } => write!(f, "{} {} {}", Op(l), op.symbol(), Op(r)),
+            Expr::Ternary { cond, then, else_ } => write!(f, "{} ? {} : {}", Op(cond), Op(then), Op(else_)),
+            Expr::Attr { e, name } => write!(f, "{}.{name}", Op(e)),
+            Expr::Call { e, name, args } => {
+                write!(f, "{}.{name}(", Op(e))?;
+                list(f, args)?;
+                f.write_str(")")
+            }
+            Expr::Index { e, idx } => write!(f, "{}[{idx}]", Op(e)),
+            Expr::Array(items) => {
+                f.write_str("[")?;
+                list(f, items)?;
+                f.write_str("]")
+            }
+            Expr::Cast { e, ty } => write!(f, "{}.as<{ty}>", Op(e)),
+            Expr::SizeOf { ty, bits } => write!(f, "{}<{ty}>", if *bits { "bitsizeof" } else { "sizeof" }),
+            Expr::FString(parts) => {
+                f.write_str("f\"")?;
+                for p in parts {
+                    match p {
+                        FPart::Lit(s) => f.write_str(&s.replace('{', "{{").replace('}', "}}"))?,
+                        FPart::Expr(e) => write!(f, "{{{e}}}")?,
+                    }
+                }
+                f.write_str("\"")
+            }
+        }
+    }
+}
+
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} (column {})", self.msg, self.pos + 1)
@@ -573,6 +665,33 @@ pub fn parse(src: &str) -> Result<Expr> {
 
 #[cfg(test)]
 mod tests {
+    /// Printing an expression gives back the same expression.
+    #[test]
+    fn display_round_trip() {
+        for src in [
+            "a + b * 2 - 1",
+            "(a - 10) % 3",
+            "x > 100 ? 1 : 2",
+            "not (a == 0) and idx.last == 2",
+            "-(-2)",
+            "~a",
+            "hdr.counts[1] + hdr.counts.size",
+            "kind::number",
+            "a::b::c",
+            "[1, 2, 3]",
+            "\"x\" + a.to_s + 'y'",
+            "f\"a={a} b\"",
+            "s.substring(1, 3).to_i(16)",
+            "x.as<u4>",
+            "sizeof<hdr>",
+            "1.5 / 2",
+        ] {
+            let e = parse(src).unwrap_or_else(|e| panic!("{src}: {e}"));
+            let printed = e.to_string();
+            assert_eq!(parse(&printed).unwrap(), e, "{src} -> {printed}");
+        }
+    }
+
     use super::*;
 
     fn n(s: &str) -> Box<Expr> {

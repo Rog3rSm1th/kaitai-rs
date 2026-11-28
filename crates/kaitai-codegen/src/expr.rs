@@ -1210,7 +1210,7 @@ impl Compiler<'_> {
             Expr::Name(n) => self.member(cx.tid, n),
             Expr::Attr { e: base, name } => match self.static_type(base, cx.tid) {
                 Some(uid) => self.member(uid, name),
-                None => bail!("{what}: cannot take `._sizeof` through `{base:?}`"),
+                None => bail!("{what}: cannot take `._sizeof` through `{base}`"),
             },
             _ => None,
         };

@@ -100,7 +100,8 @@ as you type, hover, completion) for Neovim, Helix, VS Code…
 ([setup](crates/kaitai-lsp/README.md)).
 
 **`ksc-rs`** prints the Rust generated for a spec
-(`cargo run -p ksc-rs -- spec.ksy -I import_dir`), and
+(`cargo run -p ksc-rs -- spec.ksy -I import_dir`), or a diagram of it
+(`--mermaid`, `--dot`), and
 **`kaitai_codegen::interpret`** parses with a spec known only at run time.
 
 ## Status

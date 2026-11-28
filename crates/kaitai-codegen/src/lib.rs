@@ -8,11 +8,13 @@
 //! The generated code depends on the `kaitai-rt` crate.
 
 pub mod build;
+mod diagram;
 mod emit;
 mod expr;
 mod interp;
 mod write;
 
+pub use diagram::{diagram, DiagramFormat};
 pub use interp::{interpret, Interpretation};
 mod names;
 

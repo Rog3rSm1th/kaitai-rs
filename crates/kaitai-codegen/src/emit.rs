@@ -370,13 +370,13 @@ impl Compiler<'_> {
                 for it in items {
                     match it {
                         Expr::Int(v) if (0..=255).contains(v) => bytes.push(*v as u8),
-                        _ => bail!("{what}: case key {key:?} is not a byte array"),
+                        _ => bail!("{what}: case key `{key}` is not a byte array"),
                     }
                 }
                 quote!(&[#(#bytes),*])
             }
             (Expr::Bool(b), ETy::Bool) => quote!(#b),
-            _ => bail!("{what}: case key {key:?} does not match the `switch-on` type ({})", on.name()),
+            _ => bail!("{what}: case key `{key}` does not match the `switch-on` type ({})", on.name()),
         })
     }
 

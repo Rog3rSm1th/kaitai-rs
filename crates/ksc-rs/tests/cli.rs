@@ -28,6 +28,9 @@ fn compiles() {
     assert_eq!(ksc(&[ksy, "-o", rs.to_str().unwrap(), "-I", "."]).0, 0);
     assert!(std::fs::read_to_string(&rs).unwrap().contains("pub struct T"));
     assert_eq!(ksc(&[ksy, "-o", dir.join("missing/t.rs").to_str().unwrap()]).0, 1);
+    let (code, out, _) = ksc(&[ksy, "--mermaid"]);
+    assert!(code == 0 && out.starts_with("classDiagram") && out.contains("a : u1"), "{out}");
+    assert!(ksc(&[ksy, "--dot"]).1.starts_with("digraph ksy {"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

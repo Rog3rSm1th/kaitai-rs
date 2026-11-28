@@ -105,6 +105,7 @@ resolved within the file defining the type and must be unambiguous.
 | `process` (+ custom) | `resolve_field` | `emit_processed`, `emit_processed_method`, `parse_processed` | `read_one`, `read_raw`, `process` |
 | `valid` | `parse_valid` | `emit_valid` | `read_one` |
 | instances (`value`, `pos`, `io`) | `resolve_instance` | `emit_instance_method`, `emit_positioned`, `instance_value` | `instance`, `eval_instance` |
+| diagrams (`--mermaid`, `--dot`) | — | `diagram.rs` (on the resolved model); expressions print with `Display` (`kaitai-expr`) | — |
 | `Options::write` (serialization) | — | `write.rs` (`emit_write`, `write_elem`, `write_bytes`), `kaitai_rt::Writer`; KST round trips (`kst_write_*`), `KAITAI_WRITE=1` for the gallery and `real_files` | — |
 | `Options::cache` | — | `caches`, `kaitai_rt::InstanceCache` (`KAITAI_CACHE=1` runs KST and the gallery with it) | — |
 | `_parent`, `_root` | `compute_parents` | `ctx_value`, `method_args`, `emit_args` | `member`, `read_obj` (root) |

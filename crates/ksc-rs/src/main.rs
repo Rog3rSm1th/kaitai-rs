@@ -3,10 +3,11 @@
 use std::process::ExitCode;
 
 const USAGE: &str =
-    "usage: ksc-rs <file.ksy> [-o <output.rs>] [-I <import dir>]... [--tree] [--cache] [--write] [--serde]";
+    "usage: ksc-rs <file.ksy> [-o <output.rs>] [-I <import dir>]... [--tree] [--cache] [--write] [--serde] [--mermaid | --dot]";
 
 fn main() -> ExitCode {
     let (mut input, mut output, mut opts) = (None, None, kaitai_codegen::Options::default());
+    let mut diagram = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -16,6 +17,8 @@ fn main() -> ExitCode {
             "--cache" => opts.cache = true,
             "--write" => opts.write = true,
             "--serde" => opts.serde = true,
+            "--mermaid" => diagram = Some(kaitai_codegen::DiagramFormat::Mermaid),
+            "--dot" => diagram = Some(kaitai_codegen::DiagramFormat::Dot),
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return ExitCode::SUCCESS;
@@ -31,6 +34,29 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
+    // A diagram of the spec instead of code.
+    if let Some(format) = diagram {
+        let src = match std::fs::read_to_string(&input) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: cannot read {input}: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        return match kaitai_codegen::diagram(&src, Some(input.as_ref()), &opts, format) {
+            Ok(d) => match output {
+                Some(path) => std::fs::write(&path, d).map_or(ExitCode::FAILURE, |()| ExitCode::SUCCESS),
+                None => {
+                    print!("{d}");
+                    ExitCode::SUCCESS
+                }
+            },
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let out = match kaitai_codegen::compile_file_with(&input, &opts) {
         Ok(out) => out,
         Err(e) => {
