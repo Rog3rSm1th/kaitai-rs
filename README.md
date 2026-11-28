@@ -87,6 +87,12 @@ $ rustup target add wasm32-unknown-unknown
 $ web/build.sh && python3 -m http.server -d web 8000   # http://localhost:8000/?sample
 ```
 
+**Python**: `pip install ./crates/kaitai-py`, then
+`kaitai_rs.parse(open("x.png", "rb").read()).ihdr.width`: the compiled
+gallery from Python (an ELF binary with its instances in about 1 ms), and
+`kaitai_rs.interpret(spec, data)` for any spec
+([details](crates/kaitai-py/README.md)).
+
 **`ksc-rs`** prints the Rust generated for a spec
 (`cargo run -p ksc-rs -- spec.ksy -I import_dir`), and
 **`kaitai_codegen::interpret`** parses with a spec known only at run time.
@@ -131,6 +137,7 @@ cargo clippy --workspace --all-targets
 | `kaitai-ksy`, `kaitai-expr` | `.ksy` model, expression parser |
 | `ksc-rs`, `kaitai-cli` | the `ksc-rs` and `kaitai` binaries |
 | `kaitai-formats`, `kaitai-wasm` | the compiled gallery and its registry; the Web IDE's WebAssembly module |
+| `kaitai-py` | Python bindings (`import kaitai_rs`) |
 | `kaitai-tests`, `kaitai-conformance` | end-to-end tests; the official test suite |
 
 ## License

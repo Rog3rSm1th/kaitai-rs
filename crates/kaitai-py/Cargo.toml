@@ -1,0 +1,17 @@
+[package]
+name = "kaitai-py"
+description = "Python bindings: parse files with the Kaitai Struct gallery or any .ksy spec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "kaitai_rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+kaitai-rt.workspace = true
+kaitai-codegen.workspace = true
+kaitai-formats = { path = "../kaitai-formats" }
+pyo3 = { version = "0.23", features = ["extension-module", "abi3-py38"] }
