@@ -47,6 +47,7 @@ fn main() {
         cache: std::env::var_os("KAITAI_CACHE").is_some(),
         // `KAITAI_WRITE=1`: serialization too (`Format::write`).
         write: std::env::var_os("KAITAI_WRITE").is_some(),
+        serde: std::env::var_os("CARGO_FEATURE_SERDE").is_some(),
         ..Default::default()
     };
     println!("cargo:rerun-if-env-changed=KAITAI_CACHE");

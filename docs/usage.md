@@ -95,7 +95,8 @@ rustdoc). Imports (`meta/imports`) are compiled into the same file.
   system;
 - `tree`: also generate `_tree()` methods (see [Generic trees](#generic-trees));
 - `cache`: cache stream instances (see [Instances](#instances));
-- `write`: generate serialization (see [Writing](#writing)).
+- `write`: generate serialization (see [Writing](#writing));
+- `serde`: derive `serde::Serialize` (see [Exporting](#exporting-with-serde)).
 
 ### Runtime features
 
@@ -238,6 +239,24 @@ Arguments: integers are `i64`, booleans `bool`, byte arrays `&[u8]`.
 A struct that keeps its stream exposes it as `_io()` (a `kaitai_rt::Reader`:
 `pos()`, `size()`, `is_eof()`…). `read()` parses from a stream at its
 current position; `parse()` is `read()` on a new stream over `data`.
+
+## Exporting with serde
+
+With `Options { serde: true, .. }` (`ksc-rs --serde`, `ksy!(…, serde = true)`)
+generated types implement `serde::Serialize` (add `serde` with its `derive`
+feature to your dependencies):
+
+```rust
+let img = png::Png::parse(&data)?;
+println!("{}", serde_json::to_string_pretty(&img)?);
+// {"magic":[137,80,…],"ihdr":{"width":640,"height":480,"color_type":"truecolor_alpha",…},…}
+```
+
+Fields are serialized by name, enums as their Kaitai name (their number
+when unknown), switch-ons as their value, byte arrays as arrays of numbers.
+Internal fields (`_io`, byte ranges, caches, context values) are skipped;
+instances, being methods, are not included. `kaitai-formats` has a `serde`
+feature for the gallery types.
 
 ## Writing
 

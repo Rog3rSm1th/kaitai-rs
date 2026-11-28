@@ -7,6 +7,7 @@ format once in a `.ksy` file, get a fast Rust parser for it.
 - **Zero-copy**: fields borrow the input (`&'a [u8]`, `&'a str`); no `Rc`,
   no `RefCell`, no `unsafe` in generated code.
 - **Read and write**: optional serialization; parse, edit, write back.
+- **serde**: optional `Serialize` on generated types (JSON, YAML…).
 - **`no_std`-ready**: generated parsers only need `alloc`.
 - **Strict**: anything unsupported is a compile error, never a silently
   wrong parser.

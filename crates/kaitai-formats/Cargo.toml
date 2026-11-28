@@ -10,9 +10,12 @@ publish = false
 # Also the gallery formats under copyleft (GPL, LGPL, GFDL) or unknown
 # licenses: binaries built with it are bound by those licenses.
 all-formats = []
+# Gallery types implement serde::Serialize.
+serde = ["dep:serde"]
 
 [dependencies]
 kaitai-rt.workspace = true
+serde = { workspace = true, optional = true }
 
 [dev-dependencies]
 kaitai-codegen.workspace = true

@@ -78,6 +78,11 @@ pub struct Options {
     /// `_to_bytes()` (serialization). Types that cannot be written get a
     /// `_write` that fails, and a warning.
     pub write: bool,
+    /// Also derive `serde::Serialize` on generated types (the crate using
+    /// them depends on `serde` with its `derive` feature): fields by name,
+    /// enums as their Kaitai name (or number when unknown), switch-ons as
+    /// their value; internal fields are skipped.
+    pub serde: bool,
     /// Generate what the conformance suite (kaitai-conformance) compares
     /// values with.
     #[doc(hidden)]
@@ -122,6 +127,7 @@ fn compile_spec(spec: TypeSpec, path: Option<&Path>, opts: &Options) -> Result<O
     c.kst = opts.kst;
     c.cache = opts.cache;
     c.write = opts.write;
+    c.serde = opts.serde;
     c.run()
 }
 
@@ -684,6 +690,8 @@ struct Compiler<'s> {
     cache: bool,
     /// Generate `write` (see `Options::write`).
     write: bool,
+    /// Derive `serde::Serialize` (see `Options::serde`).
+    serde: bool,
     /// Instances without a method (their value has no single Rust type).
     no_method: RefCell<HashSet<(usize, String)>>,
     /// Fields that would recurse forever (see `infinite_fields`).
@@ -1023,6 +1031,7 @@ impl<'s> Compiler<'s> {
             kst: false,
             cache: false,
             write: false,
+            serde: false,
             instance_called: Cell::new(false),
             no_method: RefCell::new(HashSet::new()),
             any_struct_params: Vec::new(),

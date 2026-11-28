@@ -193,7 +193,7 @@ impl Compiler<'_> {
             items.push(self.emit_switch_enum(sid));
         }
         for e in &self.enums {
-            items.push(emit_enum(e));
+            items.push(emit_enum(e, self.serde));
         }
         Ok(quote!(#(#items)*))
     }
@@ -310,6 +310,9 @@ impl Compiler<'_> {
             SwitchFallback::Raw => quote!(#name::Raw(b) => ::kaitai_rt::kst::ToKv::to_kv(b),),
             SwitchFallback::Unmatched => quote!(#name::Unmatched => ::kaitai_rt::kst::Kv::Null,),
         };
+        // `Options::serde`: a switch-on is serialized as its value.
+        let (serde_derive, serde_untagged) =
+            if self.serde { (quote!(, ::serde::Serialize), quote!(#[serde(untagged)])) } else { (quote!(), quote!()) };
         let kst = quote! {
             #[doc(hidden)]
             impl #lt ::kaitai_rt::kst::ToKv for #name #lt {
@@ -331,7 +334,8 @@ impl Compiler<'_> {
         let kst = if self.kst { kst } else { quote!() };
         quote! {
             #[doc = #doc]
-            #[derive(Debug, Clone, PartialEq)]
+            #[derive(Debug, Clone, PartialEq #serde_derive)]
+            #serde_untagged
             #[allow(clippy::all)]
             pub enum #name #lt {
                 #(#vars)*
@@ -401,6 +405,9 @@ impl Compiler<'_> {
         };
 
         let fields = &ti.fields;
+        // `Options::serde`: internal fields are not serialized.
+        let skip = if self.serde { quote!(#[serde(skip)]) } else { quote!() };
+        let serde_derive = if self.serde { quote!(, ::serde::Serialize) } else { quote!() };
         // `to-string` must be a string (only checked: Rust has `Debug`).
         if let Some(v) = ti.spec.extra.get("to-string") {
             let what = format!("{}: to-string", self.label(tid));
@@ -457,7 +464,7 @@ impl Compiler<'_> {
             let slot = ident(&format!("c_{}", inst.ks_id));
             let fid = ident(&format!("_c_{}", inst.ks_id));
             cache_slots.push(quote!(let mut #slot: ::core::option::Option<#ty> = ::core::option::Option::None;));
-            decls.push(quote!(#fid: ::core::option::Option<#ty>,));
+            decls.push(quote!(#skip #fid: ::core::option::Option<#ty>,));
             inits.push(quote!(#fid: #slot));
         }
         // Instances cached on first use (`Options::cache`).
@@ -465,11 +472,11 @@ impl Compiler<'_> {
             let InstKind::Parse { field, .. } = &inst.kind else { continue };
             let ty = self.field_rust_ty(field);
             let fid = ident(&format!("_k_{}", inst.ks_id));
-            decls.push(quote!(#fid: ::kaitai_rt::InstanceCache<#ty>,));
+            decls.push(quote!(#skip #fid: ::kaitai_rt::InstanceCache<#ty>,));
             inits.push(quote!(#fid: ::core::default::Default::default()));
         }
         if ti.has_io() {
-            decls.push(quote!(_io: ::kaitai_rt::Reader<'a>, _root_io: ::kaitai_rt::Reader<'a>,));
+            decls.push(quote!(#skip _io: ::kaitai_rt::Reader<'a>, #skip _root_io: ::kaitai_rt::Reader<'a>,));
             inits.push(quote!(_io: io.clone()));
             inits.push(quote!(_root_io: _root_io.clone()));
         }
@@ -527,7 +534,7 @@ impl Compiler<'_> {
             TypeEndian::None | TypeEndian::Fixed(_) | TypeEndian::Inherited => {}
         }
         if ti.endian.is_dynamic() {
-            decls.push(quote!(_is_le: bool,));
+            decls.push(quote!(#skip _is_le: bool,));
             inits.push(quote!(_is_le));
         }
         // Implicit `_parent`/`_root` parameters, discovered while emitting the
@@ -545,7 +552,7 @@ impl Compiler<'_> {
             let ty = self.field_rust_ty(&p.field);
             params.push(quote!(#local: #ty));
             param_names.push(local.clone());
-            decls.push(quote!(#[doc(hidden)] pub #fid: #ty,));
+            decls.push(quote!(#[doc(hidden)] #skip pub #fid: #ty,));
             inits.push(quote!(#fid: #local));
         }
         // An inherited computed endianness comes last (see `emit_args`).
@@ -557,7 +564,7 @@ impl Compiler<'_> {
         let (span_start, span_end) = if self.tree {
             let n = fields.len();
             decls.push(
-                quote!(#[doc(hidden)] pub _spans: [(usize, usize); #n], #[doc(hidden)] pub _span: (usize, usize),),
+                quote!(#[doc(hidden)] #skip pub _spans: [(usize, usize); #n], #[doc(hidden)] #skip pub _span: (usize, usize),),
             );
             inits.push(quote!(_spans));
             inits.push(quote!(_span: (_start, io.addr())));
@@ -588,7 +595,7 @@ impl Compiler<'_> {
 
         Ok(quote! {
             #doc
-            #[derive(Debug, Clone, PartialEq)]
+            #[derive(Debug, Clone, PartialEq #serde_derive)]
             #[allow(clippy::all)]
             pub struct #name #lt {
                 #(#decls)*
@@ -1627,13 +1634,28 @@ impl Compiler<'_> {
     }
 }
 
-fn emit_enum(e: &EnumInfo) -> TokenStream {
+fn emit_enum(e: &EnumInfo, serde: bool) -> TokenStream {
     let name = ident(&e.rust_name);
     let doc = format!(" Enum `{}`.", e.doc_path);
     let vars: Vec<_> = e.variants.iter().map(|(_, v, _, _)| ident(v)).collect();
     let vals: Vec<_> = e.variants.iter().map(|(v, _, _, _)| int_lit(*v)).collect();
     let docs: Vec<_> = e.variants.iter().map(|(_, _, d, _)| doc_attr(d.as_deref())).collect();
     let ks_ids: Vec<_> = e.variants.iter().map(|(_, _, _, id)| id.clone()).collect();
+    // `Options::serde`: the member's Kaitai name, or the number when unknown.
+    let serde_impl = if serde {
+        quote! {
+            impl ::serde::Serialize for #name {
+                fn serialize<S: ::serde::Serializer>(&self, s: S) -> ::core::result::Result<S::Ok, S::Error> {
+                    match self.ks_name() {
+                        ::core::option::Option::Some(n) => s.serialize_str(n),
+                        ::core::option::Option::None => s.serialize_i64(self.to_i64()),
+                    }
+                }
+            }
+        }
+    } else {
+        quote!()
+    };
     quote! {
         #[doc = #doc]
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1677,6 +1699,8 @@ fn emit_enum(e: &EnumInfo) -> TokenStream {
                 v.to_i64()
             }
         }
+
+        #serde_impl
 
         impl ::kaitai_rt::KaitaiEnum for #name {
             fn to_i64(self) -> i64 {
