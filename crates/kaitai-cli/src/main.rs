@@ -29,6 +29,7 @@ options:
       --check         only detect and validate the file
       --color <when>  auto (default), always or never
   -l, --list          list the supported formats
+      --licenses      show the licenses of the built-in gallery formats
   -h, --help          show this help";
 
 struct Args {
@@ -42,6 +43,7 @@ struct Args {
     json: bool,
     check: bool,
     list: bool,
+    licenses: bool,
     color: Option<bool>,
 }
 
@@ -57,6 +59,7 @@ fn parse_args() -> Result<Args, String> {
         json: false,
         check: false,
         list: false,
+        licenses: false,
         color: None,
     };
     let mut it = std::env::args().skip(1);
@@ -77,6 +80,7 @@ fn parse_args() -> Result<Args, String> {
             "--json" => a.json = true,
             "--check" => a.check = true,
             "-l" | "--list" => a.list = true,
+            "--licenses" => a.licenses = true,
             "--color" => {
                 a.color = match value(&arg)?.as_str() {
                     "always" => Some(true),
@@ -114,6 +118,15 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if args.licenses {
+        println!("kaitai is licensed under MIT or Apache-2.0. It includes these formats of");
+        println!("https://github.com/kaitai-io/kaitai_struct_formats, each under its own license");
+        println!("(see the `meta/license` key and the comments of each .ksy):\n");
+        for (path, license) in kaitai_formats::NOTICES {
+            println!("{path:<50} {license}");
+        }
+        return ExitCode::SUCCESS;
+    }
     if args.list {
         list();
         return ExitCode::SUCCESS;

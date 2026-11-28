@@ -17,7 +17,7 @@ def png(width=3, height=2):
 
 def test_formats_and_detect():
     ids = {f["id"] for f in kaitai_rs.formats()}
-    assert {"png", "gif", "zip", "elf"} <= ids and len(ids) == 189
+    assert {"png", "gif", "zip", "elf"} <= ids and len(ids) == 182
     assert kaitai_rs.detect(png())[0] == "png"
     assert kaitai_rs.detect(b"GIF89a", "x.gif")[0] == "gif"
 

@@ -3,7 +3,9 @@ use kaitai_rt::tree::{Ctx, Value};
 
 #[test]
 fn registry() {
-    assert_eq!(FORMATS.len(), 189);
+    // Permissive licenses only (without the `all-formats` feature).
+    assert_eq!(FORMATS.len(), if cfg!(feature = "all-formats") { 189 } else { 182 });
+    assert!(kaitai_formats::NOTICES.iter().all(|(_, l)| *l != "GPL-3.0-or-later") || cfg!(feature = "all-formats"));
     let mut ids: Vec<_> = FORMATS.iter().map(|f| f.id).collect();
     ids.sort_unstable();
     ids.dedup();

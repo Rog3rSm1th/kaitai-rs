@@ -6,6 +6,11 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# Also the gallery formats under copyleft (GPL, LGPL, GFDL) or unknown
+# licenses: binaries built with it are bound by those licenses.
+all-formats = []
+
 [dependencies]
 kaitai-rt.workspace = true
 

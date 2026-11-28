@@ -3,7 +3,7 @@
 > A Rust rewrite of Kaitai Struct: compiles `.ksy` binary format specs into zero-copy Rust parsers from `build.rs` (no Java), with a `.ksy` interpreter, a CLI that detects and displays any file of the official format gallery, and a WebAssembly Web IDE with live spec editing. It reads binary data (no serialization).
 
 - Library: `kaitai-codegen` (build dependency, `kaitai_codegen::build::compile("x.ksy")`) + `kaitai-rt` (runtime, `kaitai_rt::include_ksy!("x")`); then `X::parse(&data)?`.
-- All 192 formats of the official gallery compile; 314/320 official test specs pass with compiled parsers, 316/320 with the interpreter.
+- All 192 formats of the official gallery compile (the 185 under permissive licenses are built into the tools); 314/320 official test specs pass with compiled parsers, 316/320 with the interpreter.
 - Not published on crates.io: depend on it by path or git.
 
 ## Docs

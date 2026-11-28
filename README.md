@@ -62,7 +62,7 @@ mapping, errors, options and the supported features.
 
 ## Tools
 
-**`kaitai`** detects the format of a file among the 189 standalone gallery
+**`kaitai`** detects the format of a file among the 182 standalone gallery
 formats and prints its tree; `--ksy` parses with your own spec instead.
 
 ```console
@@ -106,7 +106,7 @@ as you type, hover, completion) for Neovim, Helix, VS Code…
 
 | | |
 |---|---|
-| [Official format gallery](https://github.com/kaitai-io/kaitai_struct_formats) | **192/192** formats compile, without rustc or clippy warnings |
+| [Official format gallery](https://github.com/kaitai-io/kaitai_struct_formats) | **192/192** formats compile, without rustc or clippy warnings; the 185 under permissive licenses are built into the CLI, Web IDE and Python package |
 | [Official test suite](https://github.com/kaitai-io/kaitai_struct_tests), compiled | **314/320** specs pass, none fail; the 6 others need back-pointers or dynamic typing (excluded by design) |
 | Official test suite, interpreter | **316/320**; the 4 others use custom processors (user code) |
 | Real files (17 gallery formats, hundreds of files) | parsed with every instance evaluated; the interpreter gives the same trees; remaining failures come from the formats themselves |
@@ -150,3 +150,12 @@ cargo clippy --workspace --all-targets
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
 [MIT license](LICENSE-MIT), at your option.
+
+kaitai-rs is an independent project, not affiliated with the
+[Kaitai Struct](https://kaitai.io/) project; it implements the `.ksy`
+language and contains no code of the official compiler. The format gallery
+and the test suite are git submodules, under their own licenses: each
+gallery format has its own (`meta/license`). The CLI, the Web IDE and the
+Python package only build in the formats under permissive licenses
+(`kaitai --licenses` lists them); the `all-formats` feature of
+`kaitai-formats` adds the copyleft ones, whose licenses then apply.

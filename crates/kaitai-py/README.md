@@ -19,7 +19,7 @@ spec = open("my_format.ksy").read()
 obj = kaitai_rs.interpret(spec, data)        # any spec, interpreted
 ```
 
-- `parse(data, format=None, filename=None, instances=False)`: one of the 189
+- `parse(data, format=None, filename=None, instances=False)`: one of the 182
   gallery formats (`formats()`), detected from the file name and the data
   (`detect(data, filename)`) or given by id. Parsed objects are
   `types.SimpleNamespace` trees; integers, floats, `str`, `bytes`, lists;

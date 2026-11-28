@@ -56,8 +56,10 @@ fn views_a_file() {
 fn usage() {
     let (code, out, _) = kaitai(&["--list"]);
     assert_eq!(code, 0);
-    assert!(out.contains("png ") && out.ends_with("189 formats\n"), "{out}");
+    assert!(out.contains("png ") && out.ends_with("182 formats\n"), "{out}");
     assert!(kaitai(&["--help"]).1.starts_with("usage"));
+    let licenses = kaitai(&["--licenses"]).1;
+    assert!(licenses.contains("image/png.ksy") && licenses.contains("CC0-1.0") && !licenses.contains("GPL"));
     for bad in [
         &[][..],
         &["--nope"],

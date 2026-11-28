@@ -1,5 +1,11 @@
 //! Compiles the official gallery (`vendor/kaitai_struct_formats`) with
 //! `_tree` methods and generates the `FORMATS` registry.
+//!
+//! Each gallery format has its own license (`meta/license`). By default only
+//! formats under a permissive license, importing only such formats, are
+//! included, so that binaries built on this crate stay MIT/Apache-2.0; the
+//! `all-formats` feature includes the others (copyleft or unknown license),
+//! and binaries are then bound by their licenses.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -14,6 +20,17 @@ fn ksy_files(dir: &Path, out: &mut Vec<PathBuf>) {
             out.push(p);
         }
     }
+}
+
+/// Licenses that only ask for the notice (kept in the embedded sources).
+const PERMISSIVE: &[&str] =
+    &["CC0-1.0", "MIT", "Unlicense", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "BSD-3-Clause-Attribution", "WTFPL"];
+
+/// `meta/license` of a `.ksy` file.
+fn license(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let line = text.lines().find(|l| l.trim_start().starts_with("license:"))?;
+    Some(line.trim_start().trim_start_matches("license:").trim().trim_matches(['"', '\'']).to_string())
 }
 
 fn main() {
@@ -34,6 +51,12 @@ fn main() {
     };
     println!("cargo:rerun-if-env-changed=KAITAI_CACHE");
     println!("cargo:rerun-if-env-changed=KAITAI_WRITE");
+    let all = std::env::var_os("CARGO_FEATURE_ALL_FORMATS").is_some();
+    let allowed = |p: &Path| all || license(p).is_some_and(|l| PERMISSIVE.contains(&l.as_str()));
+    let mut notices = String::from(
+        "/// The gallery formats built in, with their licenses (`meta/license`).\npub static NOTICES: &[(&str, &str)] = &[\n",
+    );
+    let mut embedded = std::collections::BTreeSet::new();
 
     let mut files = Vec::new();
     ksy_files(&gallery, &mut files);
@@ -46,8 +69,13 @@ fn main() {
     for f in &files {
         println!("cargo:rerun-if-changed={}", f.display());
         let rel = f.strip_prefix(&gallery).unwrap_or(f).display().to_string();
-        writeln!(sources, "    ({rel:?}, include_str!({:?})),", f.display().to_string()).unwrap();
         let out = kaitai_codegen::compile_file_with(f, &opts).unwrap_or_else(|e| panic!("{rel}: {e}"));
+        // The format, and every file its code includes, must be allowed.
+        if !allowed(f) || !out.dependencies.iter().all(|d| allowed(d)) {
+            continue;
+        }
+        embedded.insert(f.clone());
+        embedded.extend(out.dependencies.iter().filter_map(|d| d.canonicalize().ok()));
         let name = f.file_stem().expect("file name").to_string_lossy().into_owned();
         std::fs::write(out_dir.join(format!("{name}.rs")), &out.code).expect("write generated code");
         writeln!(modules, "/// `{rel}`\npub mod {name} {{\n    kaitai_rt::include_ksy!(\"{name}\");\n}}").unwrap();
@@ -72,7 +100,15 @@ fn main() {
         .unwrap();
     }
     registry.push_str("];\n");
+    for f in &embedded {
+        let rel = f.strip_prefix(&gallery).unwrap_or(f).display().to_string();
+        writeln!(sources, "    ({rel:?}, include_str!({:?})),", f.display().to_string()).unwrap();
+        let l = license(f).unwrap_or_else(|| "unknown".into());
+        writeln!(notices, "    ({rel:?}, {l:?}),").unwrap();
+    }
     sources.push_str("];\n");
+    notices.push_str("];\n");
     registry.push_str(&sources);
+    registry.push_str(&notices);
     std::fs::write(out_dir.join("formats.rs"), modules + "\n" + &registry).expect("write formats.rs");
 }

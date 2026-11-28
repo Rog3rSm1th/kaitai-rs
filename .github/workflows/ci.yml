@@ -35,6 +35,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p kaitai-formats -p kaitai-cli -p kaitai-wasm
+      # Every gallery format, copyleft ones included, must compile too.
+      - run: cargo clippy -p kaitai-formats --features all-formats
       # Options::cache on the official test suite and the gallery.
       - run: cargo test -p kaitai-conformance --test kst
         env: { KAITAI_CACHE: "1" }

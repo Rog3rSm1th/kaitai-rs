@@ -58,8 +58,10 @@ inputs change: `touch crates/<crate>/build.rs` to force it.
 
 - `cargo test` passes; `cargo clippy --workspace --all-targets` has no warning.
 - **Gallery: 192/192 formats compile** without rustc or clippy warnings
-  (`cargo build -p kaitai-formats`), 189 in the registry (the 3 others
-  cannot be parsed on their own: parameters or inherited endianness).
+  (`cargo build -p kaitai-formats --features all-formats`). By default only
+  the 185 under permissive licenses are built in (182 in the registry, the
+  3 others cannot be parsed on their own): never build copyleft formats
+  into the tools by default.
 - **Conformance, compiled: 314/320 pass, 0 fail**; the 6 others are listed
   with a reason in `UNSUPPORTED` (`crates/kaitai-conformance/build.rs`).
 - **Conformance, interpreter: 316/320**; the 4 others (custom processors)

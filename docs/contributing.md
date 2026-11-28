@@ -167,7 +167,7 @@ inlining otherwise. Measure with `examples/bench.rs` (kaitai-tests).
    same semantics.
 3. Test it: a format in `crates/kaitai-tests/formats/` with a test, error
    cases in `crates/kaitai-codegen/tests/errors.rs`.
-4. Check: `cargo test`, `cargo build -p kaitai-formats` (192/192, no
+4. Check: `cargo test`, `cargo build -p kaitai-formats --features all-formats` (192/192, no
    warning), `cargo clippy --workspace --all-targets`, both KST tests (a spec
    that starts passing must leave its exclusion list),
    `KAITAI_INTERP=1 … real_files`.
