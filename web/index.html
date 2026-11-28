@@ -55,6 +55,7 @@
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { height: 100%; margin: 0; }
 body {
   background: var(--bg);
@@ -210,6 +211,26 @@ main {
 #spec-status.ok { color: var(--ok); }
 #spec-status.err { color: var(--error); }
 #spec-status.warn { color: var(--warn); }
+#spec-status details { margin-top: 2px; }
+#spec-status summary { cursor: pointer; }
+#spec-status ul { margin: 4px 0 0; padding-left: 18px; max-height: 120px; overflow: auto; }
+button:disabled { opacity: 0.4; cursor: default; }
+#toast {
+  position: fixed;
+  left: 50%;
+  bottom: 44px;
+  transform: translateX(-50%) translateY(8px);
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: var(--text);
+  color: var(--panel);
+  font-size: 13px;
+  box-shadow: var(--shadow);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s, transform 0.15s;
+}
+#toast.show { opacity: 1; transform: translateX(-50%); }
 
 /* Tree */
 #tree { padding: 6px 0 24px; font: 12.5px/22px var(--mono); transition: opacity 0.15s; }
@@ -301,6 +322,8 @@ body.dragging main { outline: 2px dashed var(--accent); outline-offset: -6px; bo
     <h2>Spec <span class="grow" id="spec-name"></span><span class="chip" id="spec-mode">gallery</span>
       <button class="ghost" id="reset" title="Back to the gallery spec">Reset</button>
       <button class="ghost" id="new" title="Start a new spec">New</button>
+      <button class="ghost" id="save" title="Download the spec (.ksy)">Save</button>
+      <button class="ghost" id="share" title="Copy a link to this spec (the file is not shared)">Share</button>
     </h2>
     <div class="body" id="spec-body">
       <div class="editor">
@@ -316,7 +339,8 @@ body.dragging main { outline: 2px dashed var(--accent); outline-offset: -6px; bo
   </section>
   <div class="split" data-split="1"></div>
   <section class="panel">
-    <h2>Structure <span class="grow" id="tree-name"></span><span class="chip" id="tree-chip" hidden></span></h2>
+    <h2>Structure <span class="grow" id="tree-name"></span><span class="chip" id="tree-chip" hidden></span>
+      <button class="ghost" id="export" title="Download the tree as JSON" disabled>JSON</button></h2>
     <div class="body" id="tree"></div>
   </section>
   <div class="split" data-split="2"></div>
@@ -328,6 +352,7 @@ body.dragging main { outline: 2px dashed var(--accent); outline-offset: -6px; bo
     </div>
   </section>
 </main>
+<div id="toast" role="status"></div>
 <footer id="details">Select a field to see its bytes; click a byte to find its field.</footer>
 <script src="app.js"></script>
 </body>

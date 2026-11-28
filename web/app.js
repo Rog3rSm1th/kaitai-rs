@@ -221,18 +221,78 @@ async function runSpec() {
     return;
   }
   highlight(null);
-  const warn = r.warnings.length ? ` · ${r.warnings.length} warning${r.warnings.length > 1 ? 's' : ''}: ${r.warnings[0]}` : '';
-  if (r.error) setSpecStatus('err', `Parsing stopped: ${r.error}`);
-  else setSpecStatus(warn ? 'warn' : 'ok', `Parsed with the spec in ${ms} ms${warn}`);
+  if (r.error) setSpecStatus('err', `Parsing stopped: ${r.error}`, r.warnings);
+  else setSpecStatus(r.warnings.length ? 'warn' : 'ok', `Parsed with the spec in ${ms} ms`, r.warnings);
   setStatus(`${state.file.name} · interpreted in ${ms} ms`);
   showTree(r.tree, r.error, r.error_at);
 }
 
-function setSpecStatus(kind, text) {
+function setSpecStatus(kind, text, warnings = []) {
   const s = $('spec-status');
   s.className = kind;
   s.textContent = text;
+  if (warnings.length) {
+    const d = el('details');
+    d.append(el('summary', '', `${warnings.length} warning${warnings.length > 1 ? 's' : ''}`));
+    const ul = el('ul');
+    for (const w of warnings) ul.append(el('li', '', w));
+    d.append(ul);
+    s.append(d);
+  }
 }
+
+function toast(text) {
+  const t = $('toast');
+  t.textContent = text;
+  t.classList.add('show');
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => t.classList.remove('show'), 1800);
+}
+
+function download(name, text, type) {
+  const a = el('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// ---------- save, share, export ----------
+
+const specId = () => /^\s*id:\s*([A-Za-z0-9_]+)/m.exec(ksy.value)?.[1] || 'spec';
+
+$('save').addEventListener('click', () => download(`${specId()}.ksy`, ksy.value, 'text/yaml'));
+
+$('export').addEventListener('click', () => {
+  if (state.tree) download(`${state.file?.name || 'tree'}.json`, JSON.stringify(state.tree, null, 1), 'application/json');
+});
+
+/// The spec, deflated and base64url-encoded, for `#ksy=` links.
+async function packSpec(text) {
+  const stream = new Blob([text]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function unpackSpec(packed) {
+  const bin = atob(packed.replace(/-/g, '+').replace(/_/g, '/'));
+  const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+  return new Response(stream).text();
+}
+
+$('share').addEventListener('click', async () => {
+  const url = `${location.origin}${location.pathname}#ksy=${await packSpec(ksy.value)}`;
+  history.replaceState(null, '', url);
+  try {
+    await navigator.clipboard.writeText(url);
+    toast('Link copied: it contains the spec, not the file');
+  } catch {
+    toast('Link in the address bar: it contains the spec, not the file');
+  }
+});
 
 // YAML highlighting, line by line.
 const TOKEN =
@@ -370,6 +430,7 @@ function showFailure(r) {
 
 function showTree(tree, error, errorAt) {
   state.tree = tree;
+  $('export').disabled = !tree;
   state.errorAt = errorAt ?? null;
   state.selected = null;
   state.rows = new Map();
@@ -716,3 +777,15 @@ if (startUrl) {
 highlight(null);
 setMode('custom');
 renderHex(false);
+
+// `#ksy=…`: a shared spec.
+if (location.hash.startsWith('#ksy=')) {
+  unpackSpec(location.hash.slice(5))
+    .then((text) => {
+      state.ksy = { path: '', original: null };
+      setEditor(text);
+      $('spec-name').textContent = 'shared spec';
+      setSpecStatus('', 'Shared spec: open a file to parse it.');
+    })
+    .catch(() => toast('This link does not contain a valid spec'));
+}

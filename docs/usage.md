@@ -285,6 +285,10 @@ the spec (or press *New*) and the file is parsed again as you type. Select a
 field to highlight its bytes, click a byte to find its field. Everything
 runs in the browser.
 
+*Save* downloads the spec, *JSON* the tree. *Share* puts a link to the spec
+in the address bar (and the clipboard): the spec is compressed in the part
+after `#`, which browsers never send to the server; the file is not shared.
+
 ## What is supported
 
 - `seq`; nested types (Kaitai scoping rules, `a::b` paths)
