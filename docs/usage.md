@@ -70,7 +70,8 @@ rustdoc). Imports (`meta/imports`) are compiled into the same file.
   (relative imports are first looked up next to the importing file);
 - `files`: in-memory files (path → contents), looked up before the file
   system;
-- `tree`: also generate `_tree()` methods (see [Generic trees](#generic-trees)).
+- `tree`: also generate `_tree()` methods (see [Generic trees](#generic-trees));
+- `cache`: cache stream instances (see [Instances](#instances)).
 
 ### Runtime features
 
@@ -160,9 +161,14 @@ let n: i64 = header.num_entries_total()?;  // `value:` instances
 let table = file.section_table()?;         // `pos:`/`io:` instances re-read the stream
 ```
 
-- Results are not cached (no `RefCell`): call once and keep the value if it
-  is expensive. Instances evaluated while parsing (because a `seq` field
-  needs them) are computed once and stored.
+- By default results are not cached (no `RefCell`): call once and keep the
+  value if it is expensive. Instances evaluated while parsing (because a
+  `seq` field needs them) are computed once and stored.
+- With `Options { cache: true, .. }` (`ksc-rs --cache`), instances read from
+  the stream (`pos:`, `io:`) whose value does not borrow the input are read
+  on the first call and then returned as `&T` (a `OnceCell` in the struct,
+  not part of equality). Values borrowing the input are not cached: a cell
+  would make the struct invariant in `'a`.
 - Integers computed by expressions are `i64`; strings and bytes computed
   from the data borrow it, or are owned (`String`, `Vec<u8>`) when they are
   built.

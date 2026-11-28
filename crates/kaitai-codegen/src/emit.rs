@@ -455,6 +455,14 @@ impl Compiler<'_> {
             decls.push(quote!(#fid: ::core::option::Option<#ty>,));
             inits.push(quote!(#fid: #slot));
         }
+        // Instances cached on first use (`Options::cache`).
+        for inst in ti.instances.iter().filter(|i| self.caches(tid, i)) {
+            let InstKind::Parse { field, .. } = &inst.kind else { continue };
+            let ty = self.field_rust_ty(field);
+            let fid = ident(&format!("_k_{}", inst.ks_id));
+            decls.push(quote!(#fid: ::kaitai_rt::InstanceCache<#ty>,));
+            inits.push(quote!(#fid: ::core::default::Default::default()));
+        }
         if ti.has_io() {
             decls.push(quote!(_io: ::kaitai_rt::Reader<'a>, _root_io: ::kaitai_rt::Reader<'a>,));
             inits.push(quote!(_io: io.clone()));
@@ -792,7 +800,8 @@ impl Compiler<'_> {
             };
             let conv = match &inst.kind {
                 InstKind::Parse { field, .. } => {
-                    self.tree_field(quote!((&r)), &field.elem, &field.repeat, field.cond.is_some(), tid)
+                    let r = if self.caches(tid, inst) { quote!((r)) } else { quote!((&r)) };
+                    self.tree_field(r, &field.elem, &field.repeat, field.cond.is_some(), tid)
                 }
                 InstKind::Value { expr, enum_id, cond } => {
                     let what = format!("{}: instance `{}`", self.label(tid), inst.ks_id);
@@ -917,6 +926,17 @@ impl Compiler<'_> {
         ret.to_string().replace("'a", "'s").parse().expect("valid type")
     }
 
+    /// Whether instance `inst` of `tid` is cached (`Options::cache`). Only
+    /// values that do not borrow the input: a cell is invariant in its type,
+    /// and caching `'a` data would make the struct invariant in `'a`.
+    pub(crate) fn caches(&self, tid: usize, inst: &crate::Instance) -> bool {
+        let InstKind::Parse { field, .. } = &inst.kind else { return false };
+        self.cache
+            && self.lazy_args_of(tid, &inst.ks_id).is_empty()
+            && !self.cached.borrow().contains(&(tid, inst.ks_id.clone()))
+            && !self.field_rust_ty(field).to_string().contains("'a")
+    }
+
     fn emit_instance_method(&self, tid: usize, inst: &crate::Instance) -> Result<TokenStream> {
         let name = names::method(&inst.ks_id);
         let doc = crate::emit::doc_attr(inst.doc.as_deref());
@@ -946,6 +966,12 @@ impl Compiler<'_> {
                     }
                     None => (ret, val),
                 }
+            }
+            InstKind::Parse { field, pos, io } if self.caches(tid, inst) => {
+                let body = self.emit_positioned(field, pos.as_ref(), io.as_ref(), &cx)?;
+                let fid = ident(&format!("_k_{}", inst.ks_id));
+                let ty = self.field_rust_ty(field);
+                (quote!(&#ty), quote!(self.#fid.get_or_try_init(|| ::kaitai_rt::Result::Ok(#body))?))
             }
             InstKind::Parse { field, pos, io } => {
                 let body = self.emit_positioned(field, pos.as_ref(), io.as_ref(), &cx)?;

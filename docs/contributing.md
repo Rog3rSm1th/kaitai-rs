@@ -105,6 +105,7 @@ resolved within the file defining the type and must be unambiguous.
 | `process` (+ custom) | `resolve_field` | `emit_processed`, `emit_processed_method`, `parse_processed` | `read_one`, `read_raw`, `process` |
 | `valid` | `parse_valid` | `emit_valid` | `read_one` |
 | instances (`value`, `pos`, `io`) | `resolve_instance` | `emit_instance_method`, `emit_positioned`, `instance_value` | `instance`, `eval_instance` |
+| `Options::cache` | — | `caches`, `kaitai_rt::InstanceCache` (`KAITAI_CACHE=1` runs KST and the gallery with it) | — |
 | `_parent`, `_root` | `compute_parents` | `ctx_value`, `method_args`, `emit_args` | `member`, `read_obj` (root) |
 | `parent:` key | `resolve_field` | `Cx::parent_override` | `read_field` (`child_parent`) |
 | expressions | `parse_expr` (`kaitai-expr`) | `expr`, `expr_raw`, `binary`, `attr`, `cast` | `eval`, `binary`, `attr` |

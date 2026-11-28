@@ -58,6 +58,11 @@ pub mod tree {
     kaitai_rt::include_ksy!("tree");
 }
 
+/// Compiled with `Options::cache`.
+pub mod cache {
+    kaitai_rt::include_ksy!("cache");
+}
+
 /// Formats from the official gallery (submodule).
 pub mod tcp_segment {
     kaitai_rt::include_ksy!("tcp_segment");

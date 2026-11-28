@@ -35,6 +35,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p kaitai-formats -p kaitai-cli -p kaitai-wasm
+      # Options::cache on the official test suite and the gallery.
+      - run: cargo test -p kaitai-conformance --test kst
+        env: { KAITAI_CACHE: "1" }
+      - run: cargo clippy -p kaitai-formats
+        env: { KAITAI_CACHE: "1" }
 
   wasm:
     name: Web IDE module

@@ -23,7 +23,14 @@ fn main() {
         .expect("vendor/kaitai_struct_formats is missing: run `git submodule update --init`");
     println!("cargo:rerun-if-changed={}", gallery.display());
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
-    let opts = kaitai_codegen::Options { import_paths: vec![gallery.clone()], tree: true, ..Default::default() };
+    let opts = kaitai_codegen::Options {
+        import_paths: vec![gallery.clone()],
+        tree: true,
+        // `KAITAI_CACHE=1`: checks the gallery with cached instances.
+        cache: std::env::var_os("KAITAI_CACHE").is_some(),
+        ..Default::default()
+    };
+    println!("cargo:rerun-if-env-changed=KAITAI_CACHE");
 
     let mut files = Vec::new();
     ksy_files(&gallery, &mut files);

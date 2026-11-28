@@ -2,7 +2,7 @@
 
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: ksc-rs <file.ksy> [-o <output.rs>] [-I <import dir>]... [--tree]";
+const USAGE: &str = "usage: ksc-rs <file.ksy> [-o <output.rs>] [-I <import dir>]... [--tree] [--cache]";
 
 fn main() -> ExitCode {
     let (mut input, mut output, mut opts) = (None, None, kaitai_codegen::Options::default());
@@ -12,6 +12,7 @@ fn main() -> ExitCode {
             "-o" | "--output" if output.is_none() => output = args.next(),
             "-I" | "--import-path" => opts.import_paths.extend(args.next().map(Into::into)),
             "--tree" => opts.tree = true,
+            "--cache" => opts.cache = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return ExitCode::SUCCESS;

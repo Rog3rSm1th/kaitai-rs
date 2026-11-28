@@ -423,6 +423,10 @@ impl Compiler<'_> {
                     }
                 })
             }
+            (InstKind::Parse { field, .. }, Some(r)) if self.caches(uid, inst) => {
+                // Cached: a reference into the receiver.
+                self.place_value(quote!((*(#r).#name(#(#margs),*)?)), field)
+            }
             (InstKind::Parse { field, .. }, Some(r)) => {
                 self.mark_temp(field);
                 self.place_value(quote!(((#r).#name(#(#margs),*)?)), field)

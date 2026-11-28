@@ -67,6 +67,12 @@ pub struct Options {
     /// Also generate a hidden `_tree` method building a generic
     /// `kaitai_rt::tree::Value` (for viewers such as the `kaitai` CLI).
     pub tree: bool,
+    /// Cache the instances read from a stream (`pos:`/`io:`): their method
+    /// computes the value on the first call and then returns `&T` (a
+    /// `std::cell::OnceCell` in the struct). Only values that do not borrow
+    /// the input are cached (a cell would make the struct invariant in `'a`),
+    /// and not instances taking context arguments.
+    pub cache: bool,
     /// Generate what the conformance suite (kaitai-conformance) compares
     /// values with.
     #[doc(hidden)]
@@ -109,6 +115,7 @@ fn compile_spec(spec: TypeSpec, path: Option<&Path>, opts: &Options) -> Result<O
     let mut c = Compiler::new(&loaded)?;
     c.tree = opts.tree;
     c.kst = opts.kst;
+    c.cache = opts.cache;
     c.run()
 }
 
@@ -667,6 +674,8 @@ struct Compiler<'s> {
     tree: bool,
     /// Generate `kst::ToKv` impls (see `Options::kst`).
     kst: bool,
+    /// Cache stream instances (see `Options::cache`).
+    cache: bool,
     /// Instances without a method (their value has no single Rust type).
     no_method: RefCell<HashSet<(usize, String)>>,
     /// Fields that would recurse forever (see `infinite_fields`).
@@ -1004,6 +1013,7 @@ impl<'s> Compiler<'s> {
             infinite: HashSet::new(),
             tree: false,
             kst: false,
+            cache: false,
             instance_called: Cell::new(false),
             no_method: RefCell::new(HashSet::new()),
             any_struct_params: Vec::new(),
