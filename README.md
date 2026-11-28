@@ -82,7 +82,9 @@ png
 [Kaitai Web IDE](https://ide.kaitai.io/): drop a file, its format is
 detected and its spec opens in an editor; edit the spec and the file is
 parsed again as you type; the structure and the hex view are linked both
-ways. Nothing is uploaded.
+ways; a coverage map shows the bytes no field describes, next to an
+entropy graph; values can be edited in the tree or the hex view and the
+file downloaded. Nothing is uploaded.
 
 ```console
 $ rustup target add wasm32-unknown-unknown

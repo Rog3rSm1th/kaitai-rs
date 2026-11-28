@@ -605,6 +605,33 @@ impl Field {
     }
 }
 
+impl Compiler<'_> {
+    /// `tree::Field::ty`: how a scalar field is encoded, for editors
+    /// (empty for anything else).
+    fn edit_type(&self, f: &Field) -> String {
+        if f.param || f.process.is_some() || f.cond.is_some() || !matches!(f.repeat, Repeat::None) {
+            return String::new();
+        }
+        let mut e = &f.elem;
+        if let ElemTy::Enum { src, .. } = e {
+            e = src;
+        }
+        match e {
+            ElemTy::Prim(p) if p.dyn_methods.is_none() && !p.method.is_empty() => {
+                p.method.trim_start_matches("read_").to_string()
+            }
+            ElemTy::Str(_, enc) => format!(
+                "str:{}",
+                match enc {
+                    Enc::Utf8 => "UTF-8",
+                    Enc::Decoded(e) | Enc::Label(e) => e,
+                }
+            ),
+            _ => String::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Field {
     ks_id: String,

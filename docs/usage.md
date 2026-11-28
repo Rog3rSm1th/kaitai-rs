@@ -428,6 +428,24 @@ UTF-8, little- and big-endian side by side. *Find* searches bytes (`89 50
 4e 47`, spaced pairs) or text (`IHDR`); Enter goes to the next match,
 Shift+Enter to the previous one.
 
+The strip above the hex view shows the whole file: on top, which bytes the
+fields describe (colored by top-level field, red where no field reads the
+bytes, with the share described and *next gap* to jump to the next
+undescribed range); below, the entropy (0 to 8 bits per byte), high in
+compressed or encrypted data. The frame marks the part shown in the hex
+view; click anywhere to go there.
+
+The file can be edited. Select an integer, float, enum or string field: the
+footer has its type (`u4be`, `str UTF-8`…) and a box to set a new value,
+encoded in place (strings must keep their length in bytes; enums take their
+number). In the hex view, type hex digits to overwrite the byte at the
+cursor, arrows to move. The file is parsed again after each edit, edited
+bytes are underlined, *Undo* (Ctrl+Z) reverts, *Download* saves the edited
+file. A value that changes the size of something (a longer string, a
+length field) is not rewritten around: the following fields are read from
+where they are. Trees carry the type of scalar fields for this
+(`tree::Field::ty`, `"ty"` in JSON).
+
 *Save* downloads the spec, *JSON* the tree. *Share* puts a link to the spec
 in the address bar (and the clipboard): the spec is compressed in the part
 after `#`, which browsers never send to the server; the file is not shared.

@@ -1202,6 +1202,10 @@ pub mod tree {
         pub value: Value,
         /// Bytes read by a `seq` field, as offsets in the data.
         pub span: Option<(usize, usize)>,
+        /// How a scalar `seq` field is encoded in its span, for editors:
+        /// `u4be`, `s2le`, `f8le`, `u1`, `str:UTF-8` (an encoding label);
+        /// empty otherwise.
+        pub ty: &'static str,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1278,7 +1282,7 @@ pub mod tree {
         /// kind, ...}`, kinds being `int`, `float` (`v`: the number as a
         /// string), `bool`, `str`, `bytes` (`v`: hex, `len`), `enum` (`v`:
         /// name, `n`: value), `struct` (`t`: type, `f`: `[{"name", "kind",
-        /// "node"}]`), `list` (`v`: nodes), `null`, `error` (`v`),
+        /// "ty"?, "node"}]`, `ty`: see [`Field::ty`]), `list` (`v`: nodes), `null`, `error` (`v`),
         /// `truncated`, `context` and `more` (`v`: elements left out).
         pub fn to_json(&self) -> String {
             let mut out = String::new();
@@ -1370,7 +1374,12 @@ pub mod tree {
                         FieldKind::Instance => "instance",
                         FieldKind::Processed => "processed",
                     };
-                    let _ = write!(out, ",\"kind\":\"{kind}\",\"node\":");
+                    let _ = write!(out, ",\"kind\":\"{kind}\"");
+                    if !f.ty.is_empty() {
+                        out.push_str(",\"ty\":");
+                        json_str(f.ty, out);
+                    }
+                    out.push_str(",\"node\":");
                     json_node(&f.value, f.span, out);
                     out.push('}');
                 }

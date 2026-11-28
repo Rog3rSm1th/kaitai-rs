@@ -165,7 +165,7 @@ mod tests {
     use kaitai_rt::tree::Field;
 
     fn field(name: &'static str, kind: FieldKind, value: Value) -> Field {
-        Field { name, kind, value, span: Some((0, 4)) }
+        Field { name, kind, value, span: Some((0, 4)), ty: "" }
     }
 
     #[test]

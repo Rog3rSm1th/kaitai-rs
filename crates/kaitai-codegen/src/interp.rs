@@ -1084,17 +1084,18 @@ impl<'c> Interp<'c> {
                 // (both null when absent), as in compiled trees.
                 raw if parsed => {
                     let value = raw.as_ref().map_or(tree::Value::Null, |r| self.value(r, ctx));
-                    fields.push(tree::Field { name, kind, value, span: slot.span });
+                    fields.push(tree::Field { name, kind, value, span: slot.span, ty: "" });
                     let value = self.value(&slot.v, ctx);
-                    fields.push(tree::Field { name, kind: FieldKind::Processed, value, span: None });
+                    fields.push(tree::Field { name, kind: FieldKind::Processed, value, span: None, ty: "" });
                 }
                 Some(raw) => {
                     let value = self.value(raw, ctx);
-                    fields.push(tree::Field { name, kind, value, span: slot.span });
+                    fields.push(tree::Field { name, kind, value, span: slot.span, ty: "" });
                 }
                 None => {
                     let value = self.value(&slot.v, ctx);
-                    fields.push(tree::Field { name, kind, value, span: slot.span });
+                    let ty = intern(&c.edit_type(f));
+                    fields.push(tree::Field { name, kind, value, span: slot.span, ty });
                 }
             }
         }
@@ -1104,7 +1105,7 @@ impl<'c> Interp<'c> {
                     Ok(slot) => (self.value(&slot.v, ctx), slot.span),
                     Err(e) => (tree::Value::Error(e.to_string()), None),
                 };
-                fields.push(tree::Field { name: intern(&inst.ks_id), kind: FieldKind::Instance, value, span });
+                fields.push(tree::Field { name: intern(&inst.ks_id), kind: FieldKind::Instance, value, span, ty: "" });
             }
         }
         ctx.depth += 1;

@@ -36,6 +36,9 @@ const state = {
   rows: new Map(), // node -> row
   parents: new Map(), // node -> parent node
   run: 0, // latest parse request
+  undo: [], // edits: [offset, previous bytes]
+  edited: null, // Uint8Array: 1 where a byte was changed
+  nibble: null, // first hex digit typed over the cursor
 };
 
 const TEMPLATE = `meta:
@@ -75,7 +78,9 @@ $('theme').addEventListener('click', () => {
     ? document.documentElement.dataset.theme === 'dark'
     : matchMedia('(prefers-color-scheme: dark)').matches;
   setTheme(dark ? 'light' : 'dark');
+  drawOverview();
 });
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => drawOverview());
 
 // ---------- formats ----------
 
@@ -107,6 +112,11 @@ function setStatus(text, link) {
 
 async function loadFile(name, bytes) {
   state.file = { name, bytes };
+  state.undo = [];
+  state.edited = new Uint8Array(bytes.length);
+  state.nibble = null;
+  $('undo').hidden = $('save-file').hidden = true;
+  entropy = null;
   state.cursor = null;
   state.hit = null;
   inspect();
@@ -118,12 +128,12 @@ async function loadFile(name, bytes) {
 }
 
 /// Parses with the compiled gallery parsers (format from the list, or detected).
-async function detect() {
+async function detect(format) {
   if (!state.file) return;
   const run = ++state.run;
   setStatus(`Parsing ${state.file.name}…`);
   const t0 = performance.now();
-  const r = await call({ type: 'parse', format: $('format').value, instances: $('instances').checked });
+  const r = await call({ type: 'parse', format: format ?? $('format').value, instances: $('instances').checked });
   if (run !== state.run) return;
   if (r.crash || r.error) {
     state.format = null;
@@ -334,7 +344,7 @@ function highlight(errLine) {
 // ---------- tree ----------
 
 function children(node) {
-  if (node.k === 'struct') return node.f.map((f) => ({ name: f.name, kind: f.kind, node: f.node }));
+  if (node.k === 'struct') return node.f.map((f) => ({ name: f.name, kind: f.kind, ty: f.ty, node: f.node }));
   if (node.k === 'list') return node.v.map((n, i) => ({ name: n.k === 'more' ? '' : `[${i}]`, kind: 'item', node: n }));
   return [];
 }
@@ -457,6 +467,7 @@ function showTree(tree, error, errorAt) {
     expand(root);
     for (const c of root._kids?.children || []) if (c._node.k === 'struct') expand(c);
   }
+  computeCoverage();
   renderHex(false);
   details();
 }
@@ -475,6 +486,7 @@ function makeRow(entry, depth) {
     line.append(el('span', 'dim', ': '));
   }
   line.append(...summary(node));
+  if (entry.ty) line.append(el('span', 'ty', entry.ty.replace(/^str:/, 'str ')));
   row.append(line);
   Object.assign(row, { _node: node, _entry: entry, _depth: depth, _line: line, _twist: twist, _kids: null });
   state.rows.set(node, row);
@@ -523,6 +535,7 @@ function pathOf(node) {
 }
 
 function select(node, scrollTree) {
+  state.gap = null;
   if (node.s) {
     state.cursor = node.s[0];
     inspect();
@@ -551,6 +564,25 @@ function details() {
     d.append(`  ·  0x${a.toString(16)}–0x${b.toString(16)}  ·  ${(b - a).toLocaleString()} byte${b - a === 1 ? '' : 's'}`);
   } else {
     d.append('  ·  no position in the file (computed, parameter or processed data)');
+  }
+  // Scalar `seq` fields can be edited in place.
+  const entry = state.rows.get(n)?._entry;
+  if (entry?.ty && n.s && entry.kind === 'seq' && ['int', 'float', 'enum', 'str'].includes(n.k)) {
+    const form = el('form');
+    const input = el('input');
+    input.value = n.k === 'enum' ? n.n : n.v;
+    input.setAttribute('aria-label', 'New value');
+    input.title = n.k === 'enum' ? 'The numeric value of the enum' : n.k === 'str' ? 'Same length in bytes' : entry.ty;
+    form.append(input, el('button', '', 'Set'));
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      try {
+        applyEdit(n.s[0], encodeValue(entry.ty, input.value, n));
+      } catch (err) {
+        toast(err.message);
+      }
+    };
+    d.append(form);
   }
 }
 
@@ -636,10 +668,13 @@ function renderHex(reset) {
   const hov = state.hover;
   const bs = bands();
   const hit = state.hit;
+  const gap = state.gap;
   const cls = (i) => {
     if (i === state.cursor) return state.errorAt === i ? ' bad cur' : ' cur';
+    if (state.edited?.[i]) return ' edited';
     if (i === state.errorAt) return ' bad';
     if (hit && hit[0] <= i && i < hit[1]) return ' hit';
+    if (gap && gap[0] <= i && i < gap[1]) return ' gapb';
     if (sel && sel[0] <= i && i < sel[1] && !bs.length) return ' sel';
     if (hov && hov[0] <= i && i < hov[1]) return ' hov';
     for (let k = 0; k < bs.length; k++) if (bs[k][0] <= i && i < bs[k][1]) return ` bd${(k % 6) + 1}`;
@@ -660,24 +695,363 @@ function renderHex(reset) {
       }
       const c = cls(i);
       const b = bytes[i];
-      h += `<span class="b${c}" data-o="${i}">${HEX[b]}</span>`;
+      const shown = i === state.cursor && state.nibble !== null ? state.nibble.toString(16) + '_' : HEX[b];
+      h += `<span class="b${c}" data-o="${i}">${shown}</span>`;
       const ch = b >= 0x20 && b < 0x7f ? String.fromCharCode(b) : '·';
       a += `<span class="c${c}" data-o="${i}">${ch === '<' ? '&lt;' : ch === '&' ? '&amp;' : ch}</span>`;
     }
     html.push(h + `<span class="asc">${a}</span></div>`);
   }
   spacer.innerHTML = html.join('');
+  viewMarker();
 }
 
 hex.addEventListener('scroll', () => renderHex(false));
-window.addEventListener('resize', () => renderHex(false));
+window.addEventListener('resize', () => {
+  renderHex(false);
+  drawOverview();
+});
 hex.addEventListener('click', (e) => {
   const o = e.target.dataset?.o;
   if (o === undefined) return;
   state.cursor = Number(o);
+  state.nibble = null;
   revealByte(state.cursor);
   inspect();
 });
+
+// Typing hex digits overwrites the byte at the cursor; arrows move it.
+hex.addEventListener('keydown', (e) => {
+  const bytes = state.file?.bytes;
+  if (!bytes || state.cursor == null || e.ctrlKey || e.metaKey || e.altKey) return;
+  const moves = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -PER_ROW, ArrowDown: PER_ROW };
+  if (e.key in moves) {
+    e.preventDefault();
+    state.nibble = null;
+    state.cursor = Math.min(bytes.length - 1, Math.max(0, state.cursor + moves[e.key]));
+    scrollHexTo(state.cursor);
+    inspect();
+    renderHex(false);
+  } else if (/^[0-9a-fA-F]$/.test(e.key)) {
+    e.preventDefault();
+    const d = parseInt(e.key, 16);
+    if (state.nibble === null) {
+      state.nibble = d;
+      renderHex(false);
+    } else {
+      const at = state.cursor;
+      const b = state.nibble * 16 + d;
+      state.nibble = null;
+      state.cursor = Math.min(bytes.length - 1, at + 1);
+      applyEdit(at, Uint8Array.of(b));
+      inspect();
+    }
+  } else if (e.key === 'Escape') {
+    state.nibble = null;
+    renderHex(false);
+  }
+});
+
+// ---------- editing ----------
+
+/// Writes `bytes` at `off` in the file, then parses it again.
+function applyEdit(off, bytes) {
+  const file = state.file.bytes;
+  if (off + bytes.length > file.length) throw new Error('past the end of the file');
+  const old = file.slice(off, off + bytes.length);
+  if (old.every((b, i) => b === bytes[i])) return;
+  state.undo.push([off, old]);
+  file.set(bytes, off);
+  state.edited.fill(1, off, off + bytes.length);
+  edited();
+}
+
+function undo() {
+  const last = state.undo.pop();
+  if (!last) return;
+  const [off, old] = last;
+  state.file.bytes.set(old, off);
+  // Still edited if an earlier edit touched it.
+  state.edited.fill(0, off, off + old.length);
+  for (const [o, b] of state.undo) state.edited.fill(1, Math.max(o, off), Math.min(o + b.length, off + old.length));
+  edited();
+}
+
+let reparseTimer = 0;
+function edited() {
+  $('undo').hidden = !state.undo.length;
+  $('save-file').hidden = !state.edited.some((b) => b);
+  entropy = null;
+  renderHex(false);
+  clearTimeout(reparseTimer);
+  reparseTimer = setTimeout(reparse, 120);
+}
+
+/// Parses the edited file again, keeping the selected field.
+async function reparse() {
+  const names = [];
+  for (let n = state.selected; n && state.parents.get(n); n = state.parents.get(n)) names.unshift(state.rows.get(n)._entry.name);
+  const cursor = state.cursor;
+  await call({ type: 'data', data: state.file.bytes, name: state.file.name });
+  if (state.ksy.original !== null && ksy.value === state.ksy.original) await detect(state.format?.id);
+  else await runSpec();
+  state.cursor = cursor;
+  let node = state.tree;
+  for (const name of names) {
+    const kid = node && children(node).find((k) => k.name === name);
+    if (!kid) break;
+    const row = state.rows.get(node);
+    if (row) expand(row);
+    node = kid.node;
+  }
+  if (node && names.length) select(node, true);
+  inspect();
+  renderHex(false);
+}
+
+$('undo').addEventListener('click', undo);
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !/^(INPUT|TEXTAREA)$/.test(e.target.tagName) && state.undo.length) {
+    e.preventDefault();
+    undo();
+  }
+});
+$('save-file').addEventListener('click', () => download(state.file.name, state.file.bytes, 'application/octet-stream'));
+
+/// Text encoders for the `str:` types of `tree::Field::ty`.
+const ENCODERS = {
+  utf8: (s) => new TextEncoder().encode(s),
+  ascii: (s) => byteChars(s, 0x7f),
+  latin1: (s) => byteChars(s, 0xff),
+  iso88591: (s) => byteChars(s, 0xff),
+  utf16le: (s) => utf16(s, true),
+  utf16be: (s) => utf16(s, false),
+};
+function byteChars(s, max) {
+  return Uint8Array.from(s, (c) => {
+    if (c.charCodeAt(0) > max || c.length > 1) throw new Error(`${JSON.stringify(c)} cannot be encoded`);
+    return c.charCodeAt(0);
+  });
+}
+function utf16(s, le) {
+  const dv = new DataView(new ArrayBuffer(s.length * 2));
+  for (let i = 0; i < s.length; i++) dv.setUint16(i * 2, s.charCodeAt(i), le);
+  return new Uint8Array(dv.buffer);
+}
+
+/// The bytes of `text` as a value of type `ty` (`u4be`, `f8le`, `str:UTF-8`…),
+/// replacing `node` in place: same size.
+function encodeValue(ty, text, node) {
+  const size = node.s[1] - node.s[0];
+  let m = /^([us])([1248])(le|be)?$/.exec(ty);
+  if (m) {
+    const n = Number(m[2]);
+    if (n !== size) throw new Error(`the field spans ${size} bytes, not ${n}`);
+    let v;
+    try {
+      v = BigInt(text.trim());
+    } catch {
+      throw new Error(`not an integer: ${text}`);
+    }
+    const bits = BigInt(8 * n);
+    const [min, max] = m[1] === 's' ? [-(1n << (bits - 1n)), (1n << (bits - 1n)) - 1n] : [0n, (1n << bits) - 1n];
+    if (v < min || v > max) throw new Error(`${ty} holds ${min} to ${max}`);
+    const u = BigInt.asUintN(8 * n, v);
+    const out = new Uint8Array(n);
+    for (let i = 0; i < n; i++) out[m[3] === 'be' ? n - 1 - i : i] = Number((u >> BigInt(8 * i)) & 0xffn);
+    return out;
+  }
+  m = /^f([48])(le|be)$/.exec(ty);
+  if (m) {
+    const n = Number(m[1]);
+    const t = text.trim();
+    const v = Number(t);
+    if (!t || (Number.isNaN(v) && t !== 'NaN')) throw new Error(`not a number: ${text}`);
+    if (n !== size) throw new Error(`the field spans ${size} bytes, not ${n}`);
+    const dv = new DataView(new ArrayBuffer(n));
+    n === 4 ? dv.setFloat32(0, v, m[2] === 'le') : dv.setFloat64(0, v, m[2] === 'le');
+    return new Uint8Array(dv.buffer);
+  }
+  m = /^str:(.+)$/.exec(ty);
+  if (m) {
+    const encode = ENCODERS[m[1].toLowerCase().replace(/[^a-z0-9]/g, '')];
+    if (!encode) throw new Error(`cannot encode ${m[1]} text here: edit its bytes in the hex view`);
+    const [now, before] = [encode(text), encode(node.v)];
+    if (now.length !== before.length) throw new Error(`the new text must take ${before.length} bytes, as before (${now.length})`);
+    return now;
+  }
+  throw new Error(`cannot edit ${ty}`);
+}
+
+// ---------- overview: coverage and entropy ----------
+
+const ov = $('ov');
+let coverage = null; // per byte: 0 undescribed, else the band of its top-level field
+let gaps = []; // undescribed ranges
+let entropy = null; // per pixel of the canvas, in bits per byte
+
+/// Which bytes the fields describe: the spans of the leaves of the tree.
+function computeCoverage() {
+  const bytes = state.file?.bytes;
+  coverage = null;
+  gaps = [];
+  if (bytes && state.tree) {
+    const cov = new Uint8Array(bytes.length);
+    const walk = (node, band) => {
+      const kids = children(node);
+      if (kids.some((k) => k.node.s && k.node.s[1] > k.node.s[0])) kids.forEach((k) => walk(k.node, band));
+      else if (node.s) cov.fill(band, Math.max(0, node.s[0]), Math.min(bytes.length, node.s[1]));
+    };
+    const top = children(state.tree);
+    if (top.some((k) => k.node.s)) top.forEach((k, i) => walk(k.node, (i % 6) + 1));
+    else walk(state.tree, 1);
+    for (let i = 0; i < cov.length; ) {
+      if (cov[i]) {
+        i++;
+        continue;
+      }
+      const a = i;
+      while (i < cov.length && !cov[i]) i++;
+      gaps.push([a, i]);
+    }
+    coverage = cov;
+  }
+  drawOverview();
+}
+
+function computeEntropy(bytes, w) {
+  const out = new Float32Array(w);
+  const hist = new Uint32Array(256);
+  for (let x = 0; x < w; x++) {
+    let a = Math.floor((x * bytes.length) / w);
+    let b = Math.max(a + 1, Math.floor(((x + 1) * bytes.length) / w));
+    // At least 256 bytes per window: entropy of fewer bytes means little.
+    if (b - a < 256) {
+      const mid = (a + b) >> 1;
+      a = Math.max(0, mid - 128);
+      b = Math.min(bytes.length, a + 256);
+    }
+    hist.fill(0);
+    for (let i = a; i < b; i++) hist[bytes[i]]++;
+    let h = 0;
+    for (let k = 0; k < 256; k++) {
+      if (hist[k]) {
+        const p = hist[k] / (b - a);
+        h -= p * Math.log2(p);
+      }
+    }
+    out[x] = h;
+  }
+  return out;
+}
+
+function drawOverview() {
+  const bytes = state.file?.bytes;
+  $('overview').hidden = !bytes || !bytes.length;
+  if ($('overview').hidden) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.max(1, Math.round(ov.clientWidth * dpr));
+  const h = Math.round(34 * dpr);
+  if (ov.width !== w || ov.height !== h) {
+    ov.width = w;
+    ov.height = h;
+    entropy = null;
+  }
+  if (!entropy || entropy.length !== w) entropy = computeEntropy(bytes, w);
+  const css = getComputedStyle(document.documentElement);
+  const color = (v) => css.getPropertyValue(v).trim();
+  const bands = [1, 2, 3, 4, 5, 6].map((k) => color(`--band-${k}`));
+  const g = ov.getContext('2d');
+  g.clearRect(0, 0, w, h);
+  const covH = Math.round(11 * dpr);
+  const n = bytes.length;
+  // Coverage lane: the band of the field, red where any byte is undescribed.
+  g.fillStyle = color('--border');
+  g.fillRect(0, 0, w, covH);
+  if (coverage) {
+    for (let x = 0; x < w; x++) {
+      const a = Math.floor((x * n) / w);
+      const b = Math.max(a + 1, Math.floor(((x + 1) * n) / w));
+      let gap = false;
+      let band = 0;
+      for (let i = a; i < b && i < n; i++) {
+        if (!coverage[i]) gap = true;
+        else band ||= coverage[i];
+      }
+      g.fillStyle = gap ? color('--error') : bands[band - 1];
+      g.fillRect(x, 0, 1, covH);
+    }
+  }
+  // Entropy lane: 0 to 8 bits per byte.
+  const top = covH + Math.round(3 * dpr);
+  const laneH = h - top;
+  g.fillStyle = color('--panel');
+  g.fillRect(0, top, w, laneH);
+  g.fillStyle = color('--accent');
+  for (let x = 0; x < w; x++) {
+    const bh = Math.max(1, Math.round((entropy[x] / 8) * laneH));
+    g.fillRect(x, h - bh, 1, bh);
+  }
+  // Stats.
+  const undescribed = gaps.reduce((s, [a, b]) => s + b - a, 0);
+  $('ov-cov').textContent = coverage
+    ? undescribed
+      ? `${(100 - (undescribed * 100) / n).toFixed(1)}% described · ${gaps.length.toLocaleString()} undescribed range${gaps.length > 1 ? 's' : ''} (${undescribed.toLocaleString()} B)`
+      : 'every byte is described'
+    : 'no structure';
+  $('ov-next').hidden = !gaps.length;
+  viewMarker();
+}
+
+/// The part of the file shown in the hex view.
+function viewMarker() {
+  const bytes = state.file?.bytes;
+  const m = $('ov-view');
+  if (!bytes || !bytes.length || $('overview').hidden) return;
+  const first = Math.floor(hex.scrollTop / ROW_H) * PER_ROW;
+  const last = Math.min(bytes.length, Math.ceil((hex.scrollTop + hex.clientHeight) / ROW_H) * PER_ROW);
+  const w = ov.clientWidth;
+  m.style.left = `${(first / bytes.length) * w}px`;
+  m.style.width = `${Math.max(2, ((last - first) / bytes.length) * w)}px`;
+}
+
+const ovOffset = (e) => {
+  const r = ov.getBoundingClientRect();
+  const x = Math.min(Math.max(0, e.clientX - r.left), r.width - 1);
+  return [Math.floor((x / r.width) * state.file.bytes.length), x / r.width];
+};
+ov.addEventListener('mousemove', (e) => {
+  if (!state.file) return;
+  const [off, f] = ovOffset(e);
+  const ent = entropy ? entropy[Math.floor(f * entropy.length)] : 0;
+  const what = coverage ? (coverage[off] ? 'described' : 'undescribed') : '';
+  ov.title = `0x${off.toString(16)} · ${what} · entropy ${ent.toFixed(2)} bits/byte`;
+});
+ov.addEventListener('click', (e) => {
+  if (!state.file) return;
+  const [off] = ovOffset(e);
+  state.cursor = off;
+  revealByte(off);
+  scrollHexTo(off);
+  inspect();
+  renderHex(false);
+});
+$('ov-next').addEventListener('click', () => {
+  const at = state.cursor ?? -1;
+  const next = gaps.find(([a]) => a > at) || gaps[0];
+  if (!next) return;
+  state.cursor = next[0];
+  state.gap = next;
+  scrollHexTo(next[0]);
+  inspect();
+  renderHex(false);
+  setDetailsGap(next);
+});
+function setDetailsGap([a, b]) {
+  const d = $('details');
+  d.textContent = '';
+  d.append(el('b', '', 'undescribed'), `  ·  0x${a.toString(16)}–0x${b.toString(16)}  ·  ${(b - a).toLocaleString()} bytes no field reads`);
+}
 
 // ---------- data inspector ----------
 
@@ -806,7 +1180,7 @@ $('file').addEventListener('change', async (e) => {
   const f = e.target.files[0];
   if (f) loadFile(f.name, new Uint8Array(await f.arrayBuffer()));
 });
-$('format').addEventListener('change', detect);
+$('format').addEventListener('change', () => detect());
 $('instances').addEventListener('change', () => (state.ksy.original !== null && ksy.value === state.ksy.original ? detect() : runSpec()));
 document.addEventListener('dragover', (e) => {
   e.preventDefault();

@@ -305,6 +305,25 @@ button:disabled { opacity: 0.4; cursor: default; }
 #inspector .head th { color: var(--faint); font-weight: 500; }
 #inspector .none { color: var(--faint); }
 
+/* Overview: coverage and entropy */
+#overview { border-bottom: 1px solid var(--border); padding: 6px 14px 4px; background: var(--panel-2); }
+.ov-lanes { position: relative; height: 34px; }
+#ov { width: 100%; height: 34px; display: block; cursor: crosshair; border-radius: 3px; }
+#ov-view { position: absolute; top: 0; bottom: 0; min-width: 2px; border: 1.5px solid var(--text); border-radius: 2px; opacity: .55; pointer-events: none; }
+.ov-info { display: flex; gap: 8px; align-items: center; font: 11px/18px system-ui, sans-serif; color: var(--muted); }
+.ov-key i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin: 0 3px 0 8px; vertical-align: -1px; }
+.k-cov { background: var(--band-1); box-shadow: inset 0 0 0 1px var(--border-strong); }
+.k-gap { background: var(--error); }
+.k-ent { background: var(--accent); }
+button.link { border: 0; background: none; color: var(--accent); font: inherit; padding: 0; cursor: pointer; }
+#hex:focus { outline: none; }
+.edited { box-shadow: inset 0 -2px var(--ok); }
+.gapb { background: var(--error-soft); }
+footer form { display: inline-flex; gap: 6px; margin-left: 10px; align-items: center; }
+footer input { font: 12px var(--mono); padding: 2px 6px; width: 220px; border: 1px solid var(--border-strong); border-radius: 5px; background: var(--panel); color: var(--text); }
+footer button { font: 11.5px system-ui, sans-serif; padding: 2px 9px; border: 1px solid var(--border-strong); border-radius: 5px; background: var(--panel); color: var(--text); cursor: pointer; }
+.row .ty { color: var(--faint); margin-left: 6px; font-size: 11px; }
+
 /* Footer */
 footer {
   padding: 6px 18px 8px;
@@ -374,8 +393,18 @@ body.dragging main { outline: 2px dashed var(--accent); outline-offset: -6px; bo
   <section class="panel">
     <h2>Hex <span class="grow" id="hex-name"></span>
       <input id="search" type="search" placeholder="Find: 89 50 4e or text" aria-label="Find bytes or text" spellcheck="false">
+      <button class="ghost" id="undo" title="Undo the last edit (Ctrl+Z)" hidden>Undo</button>
+      <button class="ghost" id="save-file" title="Download the edited file" hidden>Download</button>
     </h2>
-    <div class="body" id="hex">
+    <div id="overview" hidden>
+      <div class="ov-lanes">
+        <canvas id="ov" aria-label="Coverage and entropy of the file"></canvas>
+        <div id="ov-view"></div>
+      </div>
+      <div class="ov-info"><span id="ov-cov"></span><button class="link" id="ov-next" hidden>next gap ›</button>
+        <span class="grow"></span><span class="ov-key"><i class="k-cov"></i>fields <i class="k-gap"></i>undescribed <i class="k-ent"></i>entropy</span></div>
+    </div>
+    <div class="body" id="hex" tabindex="0" title="Click a byte; type hex digits to overwrite it, arrows to move">
       <div class="hexhead" id="hexhead"></div>
       <div class="spacer" id="spacer"></div>
     </div>

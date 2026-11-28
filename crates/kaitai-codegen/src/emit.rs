@@ -770,7 +770,9 @@ impl Compiler<'_> {
             quote!(::kaitai_rt::tree::FieldKind::#k)
         };
         let mut pushes = Vec::new();
-        let field_at = |name: &str, k: TokenStream, value: TokenStream, span: TokenStream| quote!(_f.push(::kaitai_rt::tree::Field { name: #name, kind: #k, value: #value, span: #span }););
+        let field_ty = |name: &str, k: TokenStream, value: TokenStream, span: TokenStream, ty: &str| quote!(_f.push(::kaitai_rt::tree::Field { name: #name, kind: #k, value: #value, span: #span, ty: #ty }););
+        let field_at =
+            |name: &str, k: TokenStream, value: TokenStream, span: TokenStream| field_ty(name, k, value, span, "");
         let field = |name: &str, k: TokenStream, value: TokenStream| {
             field_at(name, k, value, quote!(::core::option::Option::None))
         };
@@ -804,7 +806,7 @@ impl Compiler<'_> {
                 self.tree_field(quote!((&self.#fid)), &elem, &f.repeat, f.cond.is_some(), tid)
             };
             let span = if f.param { quote!(::core::option::Option::None) } else { quote!(o.span(self._spans[#i])) };
-            pushes.push(field_at(&f.ks_id, k, value, span));
+            pushes.push(field_ty(&f.ks_id, k, value, span, &self.edit_type(f)));
             // ... and their parsed form.
             if f.process.is_some()
                 && matches!(f.elem, ElemTy::User { .. } | ElemTy::Switch(_))
