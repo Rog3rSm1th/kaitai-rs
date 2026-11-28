@@ -1502,6 +1502,7 @@ impl Compiler<'_> {
             (ETy::Io, "size") => (quote!(((#b).size() as i64)), ETy::Int),
             (ETy::Io, "pos") => (quote!(((#b).pos() as i64)), ETy::Int),
             (ETy::Io, "eof") => (quote!((#b).is_eof()), ETy::Bool),
+            (ETy::Root, "_io") if cx.writing => bail!("{what}: `_root._io` is not available when writing"),
             // `_root_io` is a parameter of `_read` and a local of instance methods.
             (ETy::Root, "_io") => (quote!(_root_io), ETy::Io),
             (ETy::Root, _) => bail!("{what}: `_root.{name}` is not supported yet (only `_root._io`)"),

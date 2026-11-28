@@ -302,18 +302,24 @@ std::fs::write("out.png", img._to_bytes()?)?;
   bytes after a terminator inside a fixed size (written as padding), the
   end of a sized substream its type does not read (zeros, or nothing for
   `size-eos`). Parsing the written bytes always gives the same object.
-- Instances read at `pos:` from the type's own stream are written back
-  there, as they were read (the writer moves like the reader). A size
-  computed from the stream (`_io.size - _io.pos`) is given by the value.
+- Instances read at `pos:` are written back there, as they were read: in the
+  type's own stream (the writer moves like the reader), or in another one
+  (`io: _root._io`, `_parent._io`, `field._io`): their bytes are placed once
+  that stream is written. Filler (the end of a substream its type does not
+  read, gaps) never overwrites bytes that come from values. Instances that
+  read nothing (types decoding their parameters) have nothing to write.
+- A size computed from the stream (`_io.size - _io.pos`) is given by the value.
 - Not supported (the type's `_write` returns `Error::WriteUnsupported`, and
-  the compiler warns): instances reading another stream (`io:`), custom
-  processors, sizes depending on context values only known while parsing.
+  the compiler warns): positions or sizes depending on the stream position
+  at parse time (`value: _io.pos` used as a `pos:`), custom processors,
+  values from `_parent`/`_root` only known while parsing.
 
-On the official test suite, 262 of the 280 parsable specs can be written:
-217 give back identical bytes, all give back the same object. On real
-files, PNG, GIF, JPEG, ZIP, gzip, OGG, Java class and WebP files are
-rewritten byte for byte; BMP, ICO and ICC profiles give back the same
-object (bytes the format does not describe are not kept).
+On the official test suite, 265 of the 280 parsable specs can be written:
+218 give back identical bytes, all give back the same object. On real
+files, PNG, GIF, JPEG, ZIP, gzip, OGG, Java class, WebP and ID3v2 files are
+rewritten byte for byte; BMP, ICO, TrueType fonts, ICC profiles and gettext
+catalogs give back the same object (bytes the format does not describe are
+not kept). WAV (RIFF) and ELF are not writable yet.
 
 ## Errors
 

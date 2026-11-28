@@ -10,6 +10,8 @@
 use proc_macro2::TokenStream;
 use quote::quote;
 
+use kaitai_expr::Expr;
+
 use crate::emit::Cx;
 use crate::names::{self, ident};
 use crate::{
@@ -26,7 +28,13 @@ impl Compiler<'_> {
             pub fn _to_bytes(&self) -> #rt::Result<#rt::__alloc::vec::Vec<u8>> {
                 let mut w = #rt::Writer::new();
                 self._write(&mut w)?;
-                Ok(w.finish())
+                w.finish_checked()
+            }
+
+            /// Identity of the object, to find its stream when writing.
+            #[doc(hidden)]
+            pub fn _addr(&self) -> usize {
+                self as *const Self as *const u8 as usize
             }
         };
         match self.write_body(tid) {
@@ -66,10 +74,38 @@ impl Compiler<'_> {
         for inst in &ti.instances {
             let InstKind::Parse { field, pos, io } = &inst.kind else { continue };
             let id = &inst.ks_id;
-            if io.is_some() {
-                bail!("instance `{id}` reads another stream (`io`)");
+            let Some(pos) = pos else {
+                // A type that reads nothing (it decodes its parameters): there
+                // is nothing to write.
+                if self.reads_nothing(&field.elem) {
+                    continue;
+                }
+                bail!("instance `{id}` has no `pos`")
+            };
+            // The stream it is read from: its own, or another one (`io:`),
+            // whose bytes are patched in once that stream is written.
+            let target = match io {
+                None => None,
+                Some(Expr::Name(n)) if n == "_io" => None,
+                Some(Expr::Attr { e, name }) if name == "_io" => Some(match &**e {
+                    Expr::Name(n) if n == "_root" => quote!(::kaitai_rt::Target::Root),
+                    Expr::Name(n) if n == "_parent" => quote!(::kaitai_rt::Target::Parent),
+                    obj => match self.expr(obj, &cx)? {
+                        (t, crate::expr::ETy::User(_)) => quote!(::kaitai_rt::Target::Stream((#t)._addr())),
+                        _ => bail!("instance `{id}`: `io` must be the stream of a struct"),
+                    },
+                }),
+                Some(_) => bail!("instance `{id}`: unsupported `io`"),
+            };
+            if target.is_some() {
+                if let ElemTy::User { id: vid, size: None, .. } = &field.elem {
+                    let nested =
+                        self.types[*vid].instances.iter().any(|i| matches!(i.kind, InstKind::Parse { io: None, .. }));
+                    if nested {
+                        bail!("instance `{id}`: its type reads its own stream at `pos`, in another stream");
+                    }
+                }
             }
-            let Some(pos) = pos else { bail!("instance `{id}` has no `pos`") };
             if !self.lazy_args_of(tid, id).is_empty() {
                 bail!("instance `{id}` needs context values");
             }
@@ -79,18 +115,48 @@ impl Compiler<'_> {
             let value = if self.caches(tid, inst) { quote!(self.#m()?) } else { quote!(&self.#m()?) };
             let write = self.write_value(field, quote!(_inst), &cx)?;
             let key = format!("{}.{id}", self.label(tid));
-            out.push(quote!({
-                let _at = ::kaitai_rt::to_usize(#p)?;
-                if io.claim_instance(_at, #key) {
-                    let _inst = #value;
+            let place = match target {
+                None => quote! {
                     let _back = io.pos();
                     io.seek(_at);
                     #write
                     io.seek(_back);
+                },
+                Some(target) => quote! {
+                    let mut _vw = ::kaitai_rt::Writer::for_child(::core::option::Option::None);
+                    {
+                        let io = &mut _vw;
+                        #write
+                    }
+                    io.patch_child(#target, _at, _vw);
+                },
+            };
+            out.push(quote!({
+                let _at = ::kaitai_rt::to_usize(#p)?;
+                if io.claim_instance(_at, #key) {
+                    let _inst = #value;
+                    #place
                 }
             }));
         }
         Ok(quote!(#(#out)*))
+    }
+
+    /// Whether an element reads no byte: types that only decode their
+    /// parameters (and switch-ons between them).
+    fn reads_nothing(&self, e: &ElemTy) -> bool {
+        match e {
+            ElemTy::User { id, size: None, .. } => {
+                let t = &self.types[*id];
+                t.fields.iter().all(|f| f.param)
+                    && !t.instances.iter().any(|i| matches!(i.kind, InstKind::Parse { .. }))
+            }
+            ElemTy::Switch(sid) => {
+                let sw = &self.switches[*sid];
+                sw.size.is_none() && sw.variants.iter().all(|(_, v)| self.reads_nothing(v))
+            }
+            _ => false,
+        }
     }
 
     /// Writes field `f` from a reference `base` to its value (condition,
@@ -195,25 +261,33 @@ impl Compiler<'_> {
                 quote!({ let _e = #v; #inner })
             }
             ElemTy::User { size, .. } => match size {
-                None => quote!((#x)._write(io)?;),
-                Some(UserSize::Size(e)) if uses_io(e) => quote!((#x)._write(io)?;),
+                // The same stream as this object's.
+                None => quote!({ io.note_stream_here((#x)._addr()); (#x)._write(io)?; }),
+                Some(UserSize::Size(e)) if uses_io(e) => {
+                    quote!({ io.note_stream_here((#x)._addr()); (#x)._write(io)?; })
+                }
                 Some(UserSize::Size(e)) => {
                     // The substream's size bounds what the type writes.
                     let n = self.int_expr(e, cx)?;
                     quote!({
                         let _n = #rt::to_usize(#n)?;
-                        let mut _w = #rt::Writer::bounded(_n);
+                        let mut _w = #rt::Writer::for_child(::core::option::Option::Some(_n));
                         (#x)._write(&mut _w)?;
-                        io.write_bytes_sized(&_w.finish(), _n, ::core::option::Option::None, ::core::option::Option::Some(0), #name)?;
+                        io.note_stream((#x)._addr());
+                        let _at = io.write_child(&mut _w, ::core::option::Option::Some(_n), #name)?;
+                        io.adopt(_w, _at);
                     })
                 }
                 Some(size) => {
                     let sized = self.write_sized(quote!(_b), size, name, cx)?;
                     quote!({
-                        let mut _w = #rt::Writer::new();
+                        let mut _w = #rt::Writer::for_child(::core::option::Option::None);
                         (#x)._write(&mut _w)?;
-                        let _b = _w.finish();
+                        let _at = io.len();
+                        io.note_stream((#x)._addr());
+                        let _b = _w.take_bytes();
                         #sized
+                        io.adopt(_w, _at);
                     })
                 }
             },
@@ -234,15 +308,32 @@ impl Compiler<'_> {
                 let body = quote!(match #x { #(#arms)* });
                 match &sw.size {
                     None => body,
+                    // A fixed size: what the case does not write is filler.
+                    Some(UserSize::Size(e)) if !uses_io(e) => {
+                        let n = self.int_expr(e, cx)?;
+                        quote!({
+                            let _n = #rt::to_usize(#n)?;
+                            let mut _w = #rt::Writer::for_child(::core::option::Option::Some(_n));
+                            {
+                                let io = &mut _w;
+                                #body
+                            }
+                            let _at = io.write_child(&mut _w, ::core::option::Option::Some(_n), #name)?;
+                            io.adopt(_w, _at);
+                        })
+                    }
                     Some(size) => {
                         let sized = self.write_sized(quote!(_b), size, name, cx)?;
                         quote!({
-                            let _b = {
-                                let io = &mut #rt::Writer::new();
+                            let mut _w = #rt::Writer::for_child(::core::option::Option::None);
+                            {
+                                let io = &mut _w;
                                 #body
-                                ::core::mem::take(io).finish()
-                            };
+                            }
+                            let _at = io.len();
+                            let _b = _w.take_bytes();
                             #sized
+                            io.adopt(_w, _at);
                         })
                     }
                 }

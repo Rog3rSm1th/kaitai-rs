@@ -435,6 +435,9 @@ macro_rules! write_prim {
 #[derive(Debug, Default, Clone)]
 pub struct Writer {
     buf: Vec<u8>,
+    /// Which bytes come from values (`false`: filler, such as the end of a
+    /// substream its type did not read): filler never overwrites values.
+    known: Vec<bool>,
     /// Where the next bytes go (`seek` moves it, as instances do when read).
     pos: usize,
     /// Bits not written yet (bit fields) and their count (< 8).
@@ -448,6 +451,28 @@ pub struct Writer {
     /// Instances already written, by position (an instance may read its own
     /// type again: writing it once is enough, and ends the recursion).
     instances: alloc::collections::BTreeSet<(usize, &'static str)>,
+    /// Written for a child object (a sized substream, an instance value):
+    /// its parent's stream is the writer it is adopted by.
+    child: bool,
+    /// Streams of the objects written here: (object address, offset).
+    streams: Vec<(usize, usize)>,
+    /// Bytes for other streams (with their `known` mask), placed when
+    /// those streams are reached.
+    patches: Vec<(Target, usize, Vec<u8>, Vec<bool>)>,
+}
+
+/// The stream an instance with `io:` writes to (see [`Writer::patch`]).
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    /// `_root._io`.
+    Root,
+    /// `_parent._io`.
+    Parent,
+    /// `x._io`: the stream of the object at this address.
+    Stream(usize),
+    /// This writer's own stream (a child's `Parent`, once adopted).
+    Here,
 }
 
 impl Writer {
@@ -470,6 +495,124 @@ impl Writer {
         self.pos
     }
 
+    /// A writer for a child object: a substream of `size` bytes, or an
+    /// instance's value.
+    #[doc(hidden)]
+    pub fn for_child(size: Option<usize>) -> Self {
+        Writer { limit: size, child: true, ..Writer::default() }
+    }
+
+    /// The bytes of a child writer (its patches for its own streams placed),
+    /// keeping its streams and other patches for [`Writer::adopt`].
+    #[doc(hidden)]
+    pub fn take_bytes(&mut self) -> Vec<u8> {
+        self.take_parts().0
+    }
+
+    fn take_parts(&mut self) -> (Vec<u8>, Vec<bool>) {
+        self.align_to_byte();
+        self.flush();
+        self.place_patches();
+        (core::mem::take(&mut self.buf), core::mem::take(&mut self.known))
+    }
+
+    /// Writes a child's substream of `size` bytes (see [`Writer::for_child`]):
+    /// what its type did not write is filler.
+    #[doc(hidden)]
+    pub fn write_child(&mut self, child: &mut Writer, size: Option<usize>, field: &'static str) -> Result<usize> {
+        let (bytes, known) = child.take_parts();
+        if let Some(n) = size.filter(|&n| bytes.len() > n) {
+            return Err(Error::WriteMismatch { field, expected: n, actual: bytes.len() });
+        }
+        self.align_to_byte();
+        self.flush();
+        let at = self.pos;
+        self.raw_masked(&bytes, Some(&known));
+        if let Some(n) = size {
+            self.fill(n - bytes.len());
+        }
+        Ok(at)
+    }
+
+    /// Records that the object at `addr` has its stream at the current
+    /// position (a sized substream about to be written here).
+    #[doc(hidden)]
+    pub fn note_stream(&mut self, addr: usize) {
+        let at = self.len();
+        self.streams.push((addr, at));
+    }
+
+    /// Records that the object at `addr` shares this writer's stream (a
+    /// user type without size).
+    #[doc(hidden)]
+    pub fn note_stream_here(&mut self, addr: usize) {
+        self.streams.push((addr, 0));
+    }
+
+    /// Takes over the streams and patches of a child whose bytes were
+    /// written at `at`.
+    #[doc(hidden)]
+    pub fn adopt(&mut self, mut child: Writer, at: usize) {
+        self.streams.extend(child.streams.iter().map(|&(a, o)| (a, at + o)));
+        for (target, pos, bytes, known) in core::mem::take(&mut child.patches) {
+            // The child's parent writes here: its stream is this one.
+            let target = if target == Target::Parent { Target::Here } else { target };
+            self.patches.push((target, pos, bytes, known));
+        }
+    }
+
+    /// Writes `bytes` at `pos` of another stream, once this writer is done
+    /// (or the writer that has that stream is).
+    #[doc(hidden)]
+    pub fn patch(&mut self, target: Target, pos: usize, bytes: Vec<u8>) {
+        let known = alloc::vec![true; bytes.len()];
+        self.patches.push((target, pos, bytes, known));
+    }
+
+    /// An instance's value, written in `value`, for `pos` of `target`.
+    #[doc(hidden)]
+    pub fn patch_child(&mut self, target: Target, pos: usize, mut value: Writer) {
+        let (bytes, known) = value.take_parts();
+        // The value's parent is the object owning the instance, whose stream
+        // is this writer. (Streams inside the value are not located.)
+        for (t, p, b, k) in core::mem::take(&mut value.patches) {
+            self.patches.push((if t == Target::Parent { Target::Here } else { t }, p, b, k));
+        }
+        self.patches.push((target, pos, bytes, known));
+    }
+
+    /// Places the patches whose stream is here; keeps the others.
+    fn place_patches(&mut self) {
+        let back = self.pos;
+        for (target, pos, bytes, known) in core::mem::take(&mut self.patches) {
+            let base = match target {
+                Target::Here => Some(0),
+                Target::Root | Target::Parent if !self.child => Some(0),
+                Target::Stream(a) => self.streams.iter().rev().find(|s| s.0 == a).map(|s| s.1),
+                _ => None,
+            };
+            match base {
+                Some(b) => {
+                    self.pos = b + pos;
+                    self.raw_masked(&bytes, Some(&known));
+                }
+                None => self.patches.push((target, pos, bytes, known)),
+            }
+        }
+        self.pos = back;
+    }
+
+    /// The bytes written, failing if a patch could not be placed (its
+    /// stream was never written).
+    #[doc(hidden)]
+    pub fn finish_checked(mut self) -> Result<Vec<u8>> {
+        let bytes = self.take_bytes();
+        if !self.patches.is_empty() {
+            return Err(Error::WriteUnsupported("an instance writes to a stream that was not written"));
+        }
+        Ok(bytes)
+    }
+
     /// Whether instance `key` (type and name) still has to be written at
     /// `pos`; records it.
     pub fn claim_instance(&mut self, pos: usize, key: &'static str) -> bool {
@@ -490,9 +633,7 @@ impl Writer {
 
     /// The bytes written; pending bits are padded with zeros.
     pub fn finish(mut self) -> Vec<u8> {
-        self.align_to_byte();
-        self.flush();
-        self.buf
+        self.take_bytes()
     }
 
     fn flush(&mut self) {
@@ -502,14 +643,37 @@ impl Writer {
 
     /// Writes at the current position (overwriting, or extending).
     fn raw(&mut self, b: &[u8]) {
+        self.raw_masked(b, None);
+    }
+
+    /// Like `raw`; bytes whose `mask` entry is false are filler, written
+    /// only where there is no value yet.
+    fn raw_masked(&mut self, b: &[u8], mask: Option<&[bool]>) {
         if self.pos > self.buf.len() {
             self.buf.resize(self.pos, 0);
+            self.known.resize(self.pos, false);
         }
-        let end = self.pos + b.len();
-        let overlap = end.min(self.buf.len()) - self.pos;
-        self.buf[self.pos..self.pos + overlap].copy_from_slice(&b[..overlap]);
-        self.buf.extend_from_slice(&b[overlap..]);
-        self.pos = end;
+        for (i, &byte) in b.iter().enumerate() {
+            let at = self.pos + i;
+            let value = mask.map_or(true, |m| m[i]);
+            if at < self.buf.len() {
+                if value || !self.known[at] {
+                    self.buf[at] = byte;
+                    self.known[at] = value;
+                }
+            } else {
+                self.buf.push(byte);
+                self.known.push(value);
+            }
+        }
+        self.pos += b.len();
+    }
+
+    /// `n` bytes of filler (zeros, unless values are already there).
+    fn fill(&mut self, n: usize) {
+        let zeros = alloc::vec![0; n];
+        let mask = alloc::vec![false; n];
+        self.raw_masked(&zeros, Some(&mask));
     }
 
     /// Appends whole bytes, after any pending bits or terminator.
@@ -1512,6 +1676,32 @@ mod tests {
         w.seek(8);
         w.write_u1(b'!');
         assert_eq!(w.finish(), b"aBcd\0\0xy!");
+        // Patches: placed in the stream they target, once it is written.
+        let mut root = Writer::new();
+        root.write_bytes(b"....");
+        let mut child = Writer::for_child(Some(4));
+        child.write_bytes(b"cc");
+        child.patch(Target::Root, 0, b"R".to_vec());
+        child.patch(Target::Parent, 1, b"P".to_vec());
+        root.note_stream(0x1000);
+        let at = root.write_child(&mut child, Some(4), "c").unwrap();
+        root.adopt(child, at);
+        root.patch(Target::Stream(0x1000), 2, b"S".to_vec());
+        assert_eq!(root.finish_checked().unwrap(), b"RP..ccS\0");
+        let mut lost = Writer::new();
+        lost.patch(Target::Stream(1), 0, b"x".to_vec());
+        assert!(lost.finish_checked().is_err());
+        // Filler never overwrites values; values replace filler.
+        let mut w = Writer::new();
+        w.write_bytes(b"abcd");
+        let mut empty = Writer::for_child(Some(2));
+        w.seek(1);
+        w.write_child(&mut empty, Some(2), "e").unwrap();
+        w.seek(4);
+        let mut slot = Writer::for_child(Some(3));
+        let at = w.write_child(&mut slot, Some(3), "s").unwrap();
+        w.patch(Target::Here, at + 1, b"Z".to_vec());
+        assert_eq!(w.finish(), b"abcd\0Z\0");
         assert_eq!(process_zlib(&unprocess_zlib(b"hello hello hello").unwrap()).unwrap(), b"hello hello hello");
     }
 
