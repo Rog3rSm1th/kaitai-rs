@@ -561,7 +561,6 @@ impl Compiler<'_> {
         } else {
             (quote!(), quote!())
         };
-        let walk = if self.walk { self.emit_walk(tid)? } else { quote!() };
         let tree = if self.tree { self.emit_tree(tid)? } else { quote!() };
         // The stream the struct was read from (`x._io` in Kaitai), e.g. to
         // pass to an instance method expecting `_root.x._io`.
@@ -617,8 +616,6 @@ impl Compiler<'_> {
                 #(#methods)*
 
                 #io_accessor
-
-                #walk
 
                 #tree
             }
@@ -872,10 +869,11 @@ impl Compiler<'_> {
                 root: ::core::option::Option<&#root_ty>,
             ) -> ::kaitai_rt::tree::Value {
                 #root_binding
-                if o.depth == 0 {
+                if o.depth == 0 || o.max_nodes == 0 {
                     return #v::Truncated;
                 }
                 o.depth -= 1;
+                o.max_nodes -= 1;
                 let mut _f = ::std::vec::Vec::new();
                 #(#pushes)*
                 if o.instances {
@@ -883,96 +881,6 @@ impl Compiler<'_> {
                 }
                 o.depth += 1;
                 #v::Struct(::kaitai_rt::tree::Struct { type_name: #type_name, fields: _f, span: o.span(self._span) })
-            }
-        })
-    }
-
-    /// Walks a value (a field or an instance result) of element type `elem`.
-    fn walk_value(&self, v: TokenStream, elem: &ElemTy, repeat: &Repeat, cond: bool) -> TokenStream {
-        let one = |x: TokenStream| -> TokenStream {
-            match elem {
-                ElemTy::User { .. } => quote!(#x._walk(budget)?;),
-                ElemTy::Switch(sid) => {
-                    let sw = &self.switches[*sid];
-                    let n = ident(&sw.rust_name);
-                    let arms = sw.variants.iter().filter(|(_, e)| matches!(e, ElemTy::User { .. })).map(|(vn, _)| {
-                        let vn = ident(vn);
-                        quote!(#n::#vn(y) => y._walk(budget)?,)
-                    });
-                    quote!(match #x { #(#arms)* _ => {} })
-                }
-                _ => quote!(),
-            }
-        };
-        if !matches!(elem, ElemTy::User { .. } | ElemTy::Switch(_)) {
-            return quote!();
-        }
-        let body = if matches!(repeat, Repeat::None) {
-            one(quote!(x))
-        } else {
-            let inner = one(quote!(y));
-            quote!(for y in x.iter() { #inner })
-        };
-        if cond {
-            quote!(if let ::core::option::Option::Some(x) = (#v).as_ref() { #body })
-        } else {
-            quote!({ let x = &(#v); #body })
-        }
-    }
-
-    /// `_walk`: reads every field and every instance that needs no context
-    /// argument, recursively, within a budget of objects.
-    fn emit_walk(&self, tid: usize) -> Result<TokenStream> {
-        let ti = &self.types[tid];
-        let mut steps = Vec::new();
-        for f in ti.fields.iter().filter(|f| !f.param) {
-            let fid = names::field(&f.ks_id);
-            if f.process.is_some() && matches!(f.elem, ElemTy::User { .. } | ElemTy::Switch(_)) {
-                // Parse the processed bytes too.
-                let m = names::method(&f.ks_id);
-                if self.lazy_args_of(tid, &f.ks_id).is_empty() {
-                    let rep = if f.cond.is_some() || !matches!(f.repeat, Repeat::None) { &f.repeat } else { &Repeat::None };
-                    let w = self.walk_value(quote!(v), &f.elem, rep, f.cond.is_some() && matches!(f.repeat, Repeat::None));
-                    steps.push(quote!({ let v = self.#m()?; #w }));
-                }
-                continue;
-            }
-            if f.process.is_some() {
-                continue;
-            }
-            steps.push(self.walk_value(quote!(self.#fid), &f.elem, &f.repeat, f.cond.is_some()));
-        }
-        for inst in &ti.instances {
-            if !self.lazy_args_of(tid, &inst.ks_id).is_empty()
-                || self.no_method.borrow().contains(&(tid, inst.ks_id.clone()))
-            {
-                continue;
-            }
-            // Instances without a method (mixed types) are skipped.
-            let m = names::method(&inst.ks_id);
-            match &inst.kind {
-                InstKind::Value { .. } => steps.push(quote!(let _ = self.#m()?;)),
-                InstKind::Parse { field, .. } => {
-                    let w = self.walk_value(quote!(v), &field.elem, &field.repeat, field.cond.is_some());
-                    steps.push(quote!({ let v = self.#m()?; let _ = &v; #w }));
-                }
-            }
-        }
-        Ok(quote! {
-            #[doc(hidden)]
-            pub fn _walk(&self, budget: &mut (u64, u32)) -> ::kaitai_rt::Result<()> {
-                // A budget of objects, and a maximum depth (recursive chains).
-                if budget.0 == 0 || budget.1 == 0 {
-                    return Ok(());
-                }
-                budget.0 -= 1;
-                budget.1 -= 1;
-                let r = (|| -> ::kaitai_rt::Result<()> {
-                    #(#steps)*
-                    Ok(())
-                })();
-                budget.1 += 1;
-                r
             }
         })
     }

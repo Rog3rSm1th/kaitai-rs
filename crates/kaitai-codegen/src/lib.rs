@@ -58,9 +58,6 @@ pub struct Options {
     /// like the `-I` option of the official compiler. Relative imports are
     /// looked up next to the importing file, then in these directories.
     pub import_paths: Vec<PathBuf>,
-    /// Also generate a hidden `_walk` method that reads every instance
-    /// recursively (for testing parsers on real files).
-    pub walk: bool,
     /// Also generate a hidden `_tree` method building a generic
     /// `kaitai_rt::tree::Value` (for viewers such as the `kaitai` CLI).
     pub tree: bool,
@@ -94,9 +91,12 @@ pub fn compile_str(src: &str) -> Result<Output> {
 /// Like [`compile_str`], with options.
 pub fn compile_str_with(src: &str, opts: &Options) -> Result<Output> {
     let spec = kaitai_ksy::parse(src).map_err(|e| Error(format!("invalid YAML: {e}")))?;
-    let loaded = load_imports(spec, None, opts)?;
+    compile_spec(spec, None, opts)
+}
+
+fn compile_spec(spec: TypeSpec, path: Option<&Path>, opts: &Options) -> Result<Output> {
+    let loaded = load_imports(spec, path, opts)?;
     let mut c = Compiler::new(&loaded)?;
-    c.walk = opts.walk;
     c.tree = opts.tree;
     c.run()
 }
@@ -105,11 +105,7 @@ pub fn compile_str_with(src: &str, opts: &Options) -> Result<Output> {
 /// relative imports are resolved next to it, and it is never imported twice.
 pub fn compile_str_at(src: &str, path: &Path, opts: &Options) -> Result<Output> {
     let spec = kaitai_ksy::parse(src).map_err(|e| Error(format!("{}: invalid YAML: {e}", path.display())))?;
-    let loaded = load_imports(spec, Some(path), opts)?;
-    let mut c = Compiler::new(&loaded)?;
-    c.walk = opts.walk;
-    c.tree = opts.tree;
-    c.run()
+    compile_spec(spec, Some(path), opts)
 }
 
 /// Compiles a `.ksy` file.
@@ -120,12 +116,7 @@ pub fn compile_file(path: impl AsRef<Path>) -> Result<Output> {
 /// Like [`compile_file`], with options.
 pub fn compile_file_with(path: impl AsRef<Path>, opts: &Options) -> Result<Output> {
     let path = path.as_ref();
-    let spec = read_spec(path)?;
-    let loaded = load_imports(spec, Some(path), opts)?;
-    let mut c = Compiler::new(&loaded)?;
-    c.walk = opts.walk;
-    c.tree = opts.tree;
-    c.run()
+    compile_spec(read_spec(path)?, Some(path), opts)
 }
 
 fn read_spec(path: &Path) -> Result<TypeSpec> {
@@ -621,8 +612,6 @@ struct Compiler<'s> {
     any_struct_params: Vec<(usize, String)>,
     /// Set when an expression calls an instance method (see `ctx_value`).
     instance_called: Cell<bool>,
-    /// Generate `_walk` methods (see `Options::walk`).
-    walk: bool,
     /// Generate `_tree` methods (see `Options::tree`).
     tree: bool,
     /// Instances without a method (their value has no single Rust type).
@@ -930,7 +919,6 @@ impl<'s> Compiler<'s> {
             owners: RefCell::new(HashMap::new()),
             parents: Vec::new(),
             infinite: HashSet::new(),
-            walk: false,
             tree: false,
             instance_called: Cell::new(false),
             no_method: RefCell::new(HashSet::new()),

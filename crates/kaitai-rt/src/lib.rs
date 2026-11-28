@@ -663,7 +663,7 @@ pub mod tree {
         Null,
         /// An instance that could not be evaluated.
         Error(String),
-        /// Not expanded: maximum depth reached.
+        /// Not expanded: maximum depth or number of structs reached.
         Truncated,
         /// An instance that needs values from `_root`/`_parent` passed by
         /// the caller: not evaluated in the tree.
@@ -715,6 +715,9 @@ pub mod tree {
         pub max_bytes: usize,
         /// Elements kept from each array.
         pub max_items: usize,
+        /// Structs expanded at most, overall (recursive instances can
+        /// otherwise build huge trees); then [`Value::Truncated`].
+        pub max_nodes: usize,
         /// The parsed data, to turn addresses into offsets (see
         /// [`Ctx::span`]); spans are `None` when unset.
         pub data: Option<(usize, usize)>,
@@ -722,7 +725,7 @@ pub mod tree {
 
     impl Default for Ctx {
         fn default() -> Self {
-            Ctx { instances: false, depth: 64, max_bytes: 64, max_items: usize::MAX, data: None }
+            Ctx { instances: false, depth: 64, max_bytes: 64, max_items: usize::MAX, max_nodes: usize::MAX, data: None }
         }
     }
 

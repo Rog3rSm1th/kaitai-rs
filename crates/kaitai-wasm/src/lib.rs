@@ -124,7 +124,7 @@ pub fn parse_json(data: &[u8], name: &str, format: &str, instances: bool) -> Str
     };
     let mut errors = String::new();
     for f in &tried {
-        let mut ctx = Ctx { instances, depth: 64, max_bytes: 256, max_items: 2000, data: None };
+        let mut ctx = Ctx { instances, max_bytes: 256, max_items: 2000, max_nodes: 200_000, ..Ctx::default() };
         match (f.parse)(data, &mut ctx) {
             Ok(tree) => {
                 let mut out = String::from("{\"format\":{\"id\":");

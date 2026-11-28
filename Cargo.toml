@@ -1,6 +1,17 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
+# `cargo test` covers the compiler, the runtime and the conformance suite.
+# The crates compiling the whole gallery are heavier: `cargo test --workspace`.
+default-members = [
+    "crates/kaitai-rt",
+    "crates/kaitai-ksy",
+    "crates/kaitai-expr",
+    "crates/kaitai-codegen",
+    "crates/ksc-rs",
+    "crates/kaitai-tests",
+    "crates/kaitai-conformance",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -20,3 +31,11 @@ proc-macro2 = "1"
 quote = "1"
 syn = { version = "2", features = ["full"] }
 prettyplease = "0.2"
+
+[profile.dev]
+# Line tables are enough for backtraces, and keep target/ small.
+debug = "line-tables-only"
+
+[profile.dev.build-override]
+# Build scripts run the .ksy compiler on hundreds of files.
+opt-level = 2

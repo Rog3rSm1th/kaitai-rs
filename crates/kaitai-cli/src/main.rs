@@ -127,7 +127,7 @@ fn main() -> ExitCode {
         depth: args.depth,
         max_bytes: if args.all { usize::MAX } else { 64 },
         max_items: if args.all || args.json { usize::MAX } else { render::MAX_ITEMS },
-        data: None,
+        ..Ctx::default()
     };
 
     let tried: Vec<&Format> = match &args.format {

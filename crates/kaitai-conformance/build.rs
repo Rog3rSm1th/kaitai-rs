@@ -111,6 +111,11 @@ fn instrumented_ksy(ksy: &Path, spec: &Spec) -> Result<String, String> {
     serde_yaml::to_string(&v).map_err(|e| e.to_string())
 }
 
+/// Test-suite formats kaitai-rs deliberately does not compile (they need
+/// back-pointers or dynamic typing).
+const UNSUPPORTED_FORMATS: &[&str] =
+    &["nav_parent_false", "nav_parent_recursive", "nav_parent_switch_cast", "params_pass_array_struct"];
+
 fn main() {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let root = manifest.join("../../vendor/kaitai_struct_tests").canonicalize().expect(
@@ -135,6 +140,7 @@ fn main() {
     specs.sort();
 
     let mut out = String::from("use ::kaitai_rt::kst::{check, ViaFallback, ViaToKv, W};\n\n");
+    let mut tested = std::collections::HashSet::new();
     for path in &specs {
         let name = path.file_stem().unwrap().to_string_lossy().into_owned();
         if let Some((_, why)) = UNSUPPORTED.iter().find(|(n, _)| *n == name) {
@@ -156,6 +162,7 @@ fn main() {
                 continue;
             }
         };
+        tested.insert(spec.id.clone());
         std::fs::write(out_dir.join(format!("kst_{name}.rs")), &output.code).expect("write generated code");
         let data = data_dir.join(&spec.data).display().to_string();
         let ty = &output.root_type;
@@ -197,6 +204,26 @@ fn main() {
             .unwrap();
         }
         writeln!(out, "    assert!(failures.is_empty(), \"{{}}\", failures.join(\"\\n\"));\n}}\n").unwrap();
+    }
+    // Formats without a spec: they must compile, and their code build.
+    let mut extra: Vec<PathBuf> = std::fs::read_dir(&formats)
+        .expect("formats directory")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "ksy"))
+        .collect();
+    extra.sort();
+    for path in extra {
+        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+        if tested.contains(&name) || UNSUPPORTED_FORMATS.contains(&name.as_str()) {
+            continue;
+        }
+        let output = kaitai_codegen::compile_file_with(&path, &opts).unwrap_or_else(|e| panic!("{name}: {e}"));
+        std::fs::write(out_dir.join(format!("f_{name}.rs")), &output.code).expect("write generated code");
+        writeln!(
+            out,
+            "mod f_{name} {{\n    use super::custom_processors::*;\n    include!(concat!(env!(\"OUT_DIR\"), \"/f_{name}.rs\"));\n}}\n"
+        )
+        .unwrap();
     }
     std::fs::write(out_dir.join("kst_tests.rs"), out).expect("write kst_tests.rs");
 }

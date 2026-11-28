@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: ksc-rs <file.ksy> [-o <output.rs>] [-I <import dir>]... [--tree] [--walk]";
+const USAGE: &str = "usage: ksc-rs <file.ksy> [-o <output.rs>] [-I <import dir>]... [--tree]";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -14,7 +14,6 @@ fn main() -> ExitCode {
         match a.as_str() {
             "-o" | "--output" => output = args.next(),
             "--tree" => opts.tree = true,
-            "--walk" => opts.walk = true,
             "-I" | "--import-path" => match args.next() {
                 Some(p) => opts.import_paths.push(PathBuf::from(p)),
                 None => {

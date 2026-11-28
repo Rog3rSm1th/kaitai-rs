@@ -1,4 +1,4 @@
-//! Regressions found by parsing real files (`kaitai-gallery`'s
+//! Regressions found by parsing real files (`kaitai-formats`'s
 //! `examples/real_files.rs`).
 
 use kaitai_rt::Error;

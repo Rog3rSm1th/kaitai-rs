@@ -108,14 +108,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kaitai-gallery"
-version = "0.1.0"
-dependencies = [
- "kaitai-codegen",
- "kaitai-rt",
-]
-
-[[package]]
 name = "kaitai-ksy"
 version = "0.1.0"
 dependencies = [

@@ -110,14 +110,15 @@ The official format gallery and test suite are git submodules: clone with
 | `kaitai-expr` | Expression language parser |
 | `kaitai-codegen` | Type resolution and code generation (`quote` + `prettyplease`) |
 | `ksc-rs` | Compiler CLI |
-| `kaitai-formats` | The gallery compiled with `_tree` methods, plus a format registry |
+| `kaitai-formats` | Every format of `vendor/kaitai_struct_formats` (submodule), compiled with `_tree` methods, plus a format registry |
 | `kaitai-cli` | `kaitai`: detects a file's format and prints its tree |
 | `kaitai-wasm` | WebAssembly interface of `kaitai-formats`, for the web viewer (`web/`) |
 | `kaitai-tests` | End-to-end tests (`formats/*.ksy` compiled by `build.rs`) |
-| `kaitai-gallery` | Compiles every format of `vendor/kaitai_struct_formats` (submodule) |
 | `kaitai-conformance` | Runs the official test specs of `vendor/kaitai_struct_tests` (submodule) |
 
-`cargo test` runs everything.
+`cargo test` runs the compiler, runtime and conformance tests (about a minute
+from scratch). `cargo test --workspace` also compiles the whole gallery, the
+CLI and the WebAssembly module.
 
 ## Status
 
@@ -216,11 +217,11 @@ padding, integer division and validation errors.
 
 ### Real files
 
-`cargo run --release -p kaitai-gallery --example real_files` parses files found
+`cargo run --release -p kaitai-formats --example real_files` parses files found
 on the machine with 17 gallery formats (png, gif, jpeg, bmp, ico, wav, ogg,
 ttf, icc_4, gettext_mo, gzip, zip, java_class, sqlite3, elf, id3v2, webp) and
 then reads **every instance** of each object, recursively (the gallery is
-compiled with `Options::walk`). On a typical Linux desktop, png, jpeg, bmp,
+built as a `tree` with instances). On a typical Linux desktop, png, jpeg, bmp,
 ico, ogg, gzip, java_class, elf, id3v2 and webp read all their files
 completely. Every remaining failure was checked against the file and the
 format: they come from the formats themselves, not from kaitai-rs
@@ -234,8 +235,8 @@ test files...).
 **All 192 formats** of
 [kaitai_struct_formats](https://github.com/kaitai-io/kaitai_struct_formats)
 (vendored as a submodule) compile, and the generated code builds without any
-rustc or clippy warning: `cargo build -p kaitai-gallery` checks it, and it is
-part of `cargo test`. `png`, `gif`, `tcp_segment` and `udp_datagram` are also
+rustc or clippy warning: `cargo build -p kaitai-formats` checks it (part of
+`cargo test --workspace`). `png`, `gif`, `tcp_segment` and `udp_datagram` are also
 tested on real data.
 
 ## Roadmap
