@@ -135,6 +135,9 @@ The official format gallery and test suite are git submodules: clone with
 | `kaitai-tests` | End-to-end tests (`formats/*.ksy` compiled by `build.rs`) |
 | `kaitai-conformance` | Runs the official test specs of `vendor/kaitai_struct_tests` (submodule) |
 
+Contributors and AI agents: see `AGENTS.md` (architecture, invariants,
+commands).
+
 `cargo test` runs the compiler, runtime and conformance tests (about a minute
 from scratch). `cargo test --workspace` also compiles the whole gallery, the
 CLI and the WebAssembly module. `scripts/coverage.sh` measures the line coverage of `cargo
