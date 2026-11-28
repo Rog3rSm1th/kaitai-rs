@@ -1,0 +1,14 @@
+[package]
+name = "kaitai-lsp"
+description = "Language server for .ksy specs: diagnostics from the kaitai-rs compiler, hover, completion"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "kaitai-lsp"
+path = "src/main.rs"
+
+[dependencies]
+kaitai-codegen.workspace = true
+serde_json = "1"

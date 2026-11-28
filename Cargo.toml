@@ -12,6 +12,7 @@ default-members = [
     "crates/kaitai-tests",
     "crates/kaitai-conformance",
     "crates/kaitai-macros",
+    "crates/kaitai-lsp",
     "crates/kaitai-no-std",
 ]
 

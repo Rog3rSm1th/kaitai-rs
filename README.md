@@ -93,6 +93,10 @@ gallery from Python (an ELF binary with its instances in about 1 ms), and
 `kaitai_rs.interpret(spec, data)` for any spec
 ([details](crates/kaitai-py/README.md)).
 
+**`kaitai-lsp`**: a language server for `.ksy` files (compiler diagnostics
+as you type, hover, completion) for Neovim, Helix, VS Code…
+([setup](crates/kaitai-lsp/README.md)).
+
 **`ksc-rs`** prints the Rust generated for a spec
 (`cargo run -p ksc-rs -- spec.ksy -I import_dir`), and
 **`kaitai_codegen::interpret`** parses with a spec known only at run time.
@@ -138,6 +142,7 @@ cargo clippy --workspace --all-targets
 | `ksc-rs`, `kaitai-cli` | the `ksc-rs` and `kaitai` binaries |
 | `kaitai-formats`, `kaitai-wasm` | the compiled gallery and its registry; the Web IDE's WebAssembly module |
 | `kaitai-py` | Python bindings (`import kaitai_rs`) |
+| `kaitai-lsp` | language server for `.ksy` files |
 | `kaitai-tests`, `kaitai-conformance` | end-to-end tests; the official test suite |
 
 ## License

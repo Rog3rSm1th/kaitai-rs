@@ -13,6 +13,7 @@ to change kaitai-rs itself, see [contributing.md](contributing.md).
 | Inspect a file (any gallery format, or your own spec) from a terminal | `kaitai file` / `kaitai --ksy spec.ksy file` ([CLI](#kaitai-the-viewer)) |
 | Write or debug a spec interactively | the Web IDE ([`web/`](#the-web-ide)) |
 | Parse with a spec only known at run time | the interpreter: `kaitai_codegen::interpret` ([API](#the-interpreter)) |
+| Get errors, hover and completion while writing a spec in your editor | `kaitai-lsp` ([setup](../crates/kaitai-lsp/README.md)) |
 | Parse from Python | `pip install ./crates/kaitai-py`, then `kaitai_rs.parse(data)` ([bindings](../crates/kaitai-py/README.md)) |
 
 kaitai-rs **reads** binary data; it does not write or serialize it.
