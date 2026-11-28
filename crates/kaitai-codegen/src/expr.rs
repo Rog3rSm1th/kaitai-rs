@@ -11,7 +11,7 @@ use crate::emit::{int_lit, Cx};
 use crate::names::{self, ident};
 use crate::{
     bail, check_encoding, parse_prim, BytesSource, BytesSpec, Compiler, CtxKind, CtxParam, ElemTy, Enc, Field,
-    InstKind, Instance, Prim, Repeat, Result,
+    InstKind, Instance, Repeat, Result,
 };
 
 /// `a.b.c` where `a` is `_parent` or `_root` -> `["_parent", "b", "c"]`.
@@ -550,31 +550,14 @@ impl Compiler<'_> {
                 let unsized_bytes =
                     || BytesSpec { source: BytesSource::Eos, pad_right: None, terminate: None, term_width: 1 };
                 let (elem, repeat) = match ety {
-                    ETy::Int => (
-                        ElemTy::Prim(Prim { rust: "i64", method: String::new(), float: false, dyn_methods: None }),
-                        Repeat::None,
-                    ),
-                    ETy::Float => (
-                        ElemTy::Prim(Prim { rust: "f64", method: String::new(), float: true, dyn_methods: None }),
-                        Repeat::None,
-                    ),
+                    ETy::Int => (ElemTy::num(false), Repeat::None),
+                    ETy::Float => (ElemTy::num(true), Repeat::None),
                     ETy::Bool => (ElemTy::Bits(1, crate::Endian::Be), Repeat::None),
                     ETy::Str => (ElemTy::Str(unsized_bytes(), Enc::Utf8), Repeat::None),
                     ETy::Bytes => (ElemTy::Bytes(unsized_bytes()), Repeat::None),
                     ETy::Io => (ElemTy::Stream, Repeat::None),
-                    ETy::Enum(id) => (
-                        ElemTy::Enum {
-                            src: Box::new(ElemTy::Prim(Prim {
-                                rust: "i64",
-                                method: String::new(),
-                                float: false,
-                                dyn_methods: None,
-                            })),
-                            id,
-                        },
-                        Repeat::None,
-                    ),
-                    ETy::User(id) => (ElemTy::User { id, size: None, args: Vec::new(), boxed: false }, Repeat::None),
+                    ETy::Enum(id) => (ElemTy::Enum { src: Box::new(ElemTy::num(false)), id }, Repeat::None),
+                    ETy::User(id) => (ElemTy::user(id), Repeat::None),
                     ETy::Array(el) => (*el, Repeat::Eos),
                     ETy::Opaque(sid) => (ElemTy::Switch(sid), Repeat::None),
                     other => bail!(
@@ -1062,26 +1045,16 @@ impl Compiler<'_> {
                     | (ETy::Bool, ETy::Bool)
                     | (ETy::Str, ETy::Str)
                     | (ETy::Bytes, ETy::Bytes) => (quote!((if #c { #t } else { #f })), tt),
-                    (ETy::Enum(a), ETy::Enum(b)) if a == b => (quote!((if #c { #t } else { #f })), tt),
                     // A branch borrowing a temporary struct: clone both.
-                    (ETy::User(a), ETy::User(b)) if a == b && temp_s => (
-                        quote!((&(if #c {
-                            ::core::clone::Clone::clone(#t)
-                        } else {
-                            ::core::clone::Clone::clone(#f)
-                        }))),
-                        tt,
-                    ),
-                    (ETy::User(a), ETy::User(b)) if a == b => (quote!((if #c { #t } else { #f })), tt),
-                    (ETy::Opaque(a), ETy::Opaque(b)) if a == b && temp_s => (
-                        quote!((&(if #c {
-                            ::core::clone::Clone::clone(#t)
-                        } else {
-                            ::core::clone::Clone::clone(#f)
-                        }))),
-                        tt,
-                    ),
-                    (ETy::Opaque(a), ETy::Opaque(b)) if a == b => (quote!((if #c { #t } else { #f })), tt),
+                    (ETy::User(a), ETy::User(b)) | (ETy::Opaque(a), ETy::Opaque(b)) if a == b && temp_s => {
+                        let clone = quote!(::core::clone::Clone::clone);
+                        (quote!((&(if #c { #clone(#t) } else { #clone(#f) }))), tt)
+                    }
+                    (ETy::Enum(a), ETy::Enum(b)) | (ETy::User(a), ETy::User(b)) | (ETy::Opaque(a), ETy::Opaque(b))
+                        if a == b =>
+                    {
+                        (quote!((if #c { #t } else { #f })), tt)
+                    }
                     // Integer arrays of different element types: as `i64`.
                     (ETy::Array(a), ETy::Array(b))
                         if std::mem::discriminant(&**a) != std::mem::discriminant(&**b)
@@ -1093,8 +1066,7 @@ impl Compiler<'_> {
                             bail!("{what}: ternary branches are arrays of different types");
                         }
                         self.temp_struct.set(true);
-                        let elem =
-                            ElemTy::Prim(Prim { rust: "i64", method: String::new(), float: false, dyn_methods: None });
+                        let elem = ElemTy::num(false);
                         let conv =
                             |v: &TokenStream| quote!((#v).iter().map(|x| *x as i64).collect::<::std::vec::Vec<i64>>());
                         let (tc, fc) = (conv(&t), conv(&f));

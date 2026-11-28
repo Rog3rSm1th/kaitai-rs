@@ -349,6 +349,18 @@ enum ElemTy {
     Stream,
 }
 
+impl ElemTy {
+    /// A computed number (`i64` or `f64`), not read from the stream.
+    fn num(float: bool) -> Self {
+        ElemTy::Prim(Prim { rust: if float { "f64" } else { "i64" }, method: String::new(), float, dyn_methods: None })
+    }
+
+    /// User type `id`, without size or arguments.
+    fn user(id: usize) -> Self {
+        ElemTy::User { id, size: None, args: Vec::new(), boxed: false }
+    }
+}
+
 /// What a `switch-on` produces when no case matches.
 #[derive(Debug, Clone, Copy)]
 enum SwitchFallback {
@@ -1307,15 +1319,13 @@ impl<'s> Compiler<'s> {
             // `resolve_struct_params`).
             "struct" => {
                 self.any_struct_params.push((tid, id.clone()));
-                ElemTy::User { id: usize::MAX, size: None, args: Vec::new(), boxed: false }
+                ElemTy::user(usize::MAX)
             }
             // The endianness of a parameter is irrelevant: it is never read.
             s => match parse_prim(s, &TypeEndian::Fixed(Endian::Le), Endian::Be, &what)? {
                 Some(p) => p,
                 // A struct parameter: the callee keeps its own copy.
-                None => {
-                    ElemTy::User { id: self.resolve_type(tid, s, &what)?, size: None, args: Vec::new(), boxed: false }
-                }
+                None => ElemTy::user(self.resolve_type(tid, s, &what)?),
             },
         };
         let elem = self.with_enum(tid, elem, attr.enum_.as_deref(), &what)?;
