@@ -19,6 +19,7 @@ plus a `.ksy` interpreter, a CLI and a WebAssembly Web IDE.
 | `crates/kaitai-expr` | Expression parser (Pratt) → `Expr` AST |
 | `crates/kaitai-codegen` | The compiler (`lib.rs`: loading, imports, resolution; `emit.rs`: structs/enums/reads; `expr.rs`: expressions; `names.rs`) **and** the interpreter (`interp.rs`) |
 | `crates/kaitai-macros` | `ksy!("x.ksy")` proc macro: compiles a spec in place (tracked with `include_bytes!`) |
+| `crates/kaitai-no-std` | `#![no_std]` crate including generated parsers: building it (`--target thumbv7em-none-eabihf`) checks `no_std` support |
 | `crates/ksc-rs` | Compiler CLI (`ksc-rs file.ksy -o out.rs -I dir [--tree]`) |
 | `crates/kaitai-tests` | End-to-end tests: `formats/*.ksy` compiled by `build.rs`, checked in `tests/`; `examples/bench.rs` |
 | `crates/kaitai-conformance` | Official KST specs (`vendor/kaitai_struct_tests`): compiled parsers (`build.rs` → generated tests) and the interpreter (`tests/interp.rs`); `kst_spec.rs` is shared by both |
@@ -66,7 +67,8 @@ inputs change: `touch crates/<crate>/build.rs` to force it.
   `interpreter differs` line.
 - Unsupported features must **fail compilation with an explicit message**,
   never produce a silently wrong parser.
-- Generated code: zero-copy, no `Rc`/`RefCell`, no `unsafe`.
+- Generated code: zero-copy, no `Rc`/`RefCell`, no `unsafe`, and no `std`
+  (paths go through `::kaitai_rt::__alloc`): `kaitai-no-std` must build.
 - **Everything in English**: code, comments, docs, error messages, commit
   messages. One commit per stable step; message = what and why.
 

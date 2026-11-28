@@ -129,6 +129,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kaitai-no-std"
+version = "0.1.0"
+dependencies = [
+ "kaitai-codegen",
+ "kaitai-rt",
+]
+
+[[package]]
 name = "kaitai-rt"
 version = "0.1.0"
 dependencies = [

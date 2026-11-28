@@ -763,8 +763,8 @@ impl Compiler<'_> {
                 (self.ety_rust_ty(ety, what)?, quote!(::core::clone::Clone::clone(#val)))
             }
             Owned::No => (self.ety_rust_ty(ety, what)?, val),
-            Owned::Bytes => (quote!(::std::vec::Vec<u8>), quote!((#val).to_vec())),
-            Owned::Str => (quote!(::std::string::String), quote!((#val).to_string())),
+            Owned::Bytes => (quote!(::kaitai_rt::__alloc::vec::Vec<u8>), quote!((#val).to_vec())),
+            Owned::Str => (quote!(::kaitai_rt::__alloc::string::String), quote!((#val).to_string())),
             Owned::Struct | Owned::SelfStruct => {
                 let ty = match ety {
                     ETy::User(id) => {
@@ -777,7 +777,7 @@ impl Compiler<'_> {
                     }
                     ETy::Array(el) => {
                         let t = self.elem_rust_ty(el);
-                        quote!(::std::vec::Vec<#t>)
+                        quote!(::kaitai_rt::__alloc::vec::Vec<#t>)
                     }
                     ETy::Opaque(sid) => {
                         let sw = &self.switches[*sid];
@@ -840,7 +840,7 @@ impl Compiler<'_> {
                 let ocx = Cx { tid: owner, ..*cx };
                 let p = self.parse_processed(&f.elem, quote!(_b), &ocx)?;
                 if repeated {
-                    quote!(#l.iter().map(|_b| -> ::kaitai_rt::Result<_> { Ok(#p) }).collect::<::kaitai_rt::Result<::std::vec::Vec<_>>>()?)
+                    quote!(#l.iter().map(|_b| -> ::kaitai_rt::Result<_> { Ok(#p) }).collect::<::kaitai_rt::Result<::kaitai_rt::__alloc::vec::Vec<_>>>()?)
                 } else {
                     let bytes = if f.cond.is_some() { quote!(#l.as_ref().ok_or(#missing)?) } else { quote!(&#l) };
                     quote!({ let _b: &[u8] = #bytes; #p })
@@ -1035,9 +1035,9 @@ impl Compiler<'_> {
                 match (&tt, &ft) {
                     (ETy::Str, ETy::Str) if temp => (
                         quote!((&*(if #c {
-                            ::std::string::String::from(#t)
+                            ::kaitai_rt::__alloc::string::String::from(#t)
                         } else {
-                            ::std::string::String::from(#f)
+                            ::kaitai_rt::__alloc::string::String::from(#f)
                         }))),
                         tt,
                     ),
@@ -1071,8 +1071,7 @@ impl Compiler<'_> {
                         }
                         self.temp_struct.set(true);
                         let elem = ElemTy::num(false);
-                        let conv =
-                            |v: &TokenStream| quote!((#v).iter().map(|x| *x as i64).collect::<::std::vec::Vec<i64>>());
+                        let conv = |v: &TokenStream| quote!((#v).iter().map(|x| *x as i64).collect::<::kaitai_rt::__alloc::vec::Vec<i64>>());
                         let (tc, fc) = (conv(&t), conv(&f));
                         (quote!((&(if #c { #tc } else { #fc }))), ETy::Array(Box::new(elem)))
                     }
@@ -1163,7 +1162,7 @@ impl Compiler<'_> {
                 }
                 // A temporary `String`, borrowed for the rest of the expression.
                 self.temp_bytes.set(true);
-                (quote!((&*::std::format!(#fmt #(, #args)*))), ETy::Str)
+                (quote!((&*::kaitai_rt::__alloc::format!(#fmt #(, #args)*))), ETy::Str)
             }
             Expr::SizeOf { ty, bits } => {
                 let size = match parse_prim(ty, &crate::TypeEndian::Fixed(crate::Endian::Le), crate::Endian::Be, what)?
@@ -1579,11 +1578,11 @@ impl Compiler<'_> {
             (ETy::Str, "to_i") => (quote!(::kaitai_rt::str_to_i(#b, 10)?), ETy::Int),
             (ETy::Str, "reverse") => {
                 self.temp_bytes.set(true);
-                (quote!((&*(#b).chars().rev().collect::<::std::string::String>())), ETy::Str)
+                (quote!((&*(#b).chars().rev().collect::<::kaitai_rt::__alloc::string::String>())), ETy::Str)
             }
             (ETy::Int | ETy::Float, "to_s") => {
                 self.temp_bytes.set(true);
-                (quote!((&*::std::string::ToString::to_string(&#b))), ETy::Str)
+                (quote!((&*::kaitai_rt::__alloc::string::ToString::to_string(&#b))), ETy::Str)
             }
             // Integers and enum values already are `i64`.
             (ETy::Int | ETy::Enum(_), "to_i") => (b, ETy::Int),
@@ -1624,7 +1623,7 @@ impl Compiler<'_> {
                     // The concatenation is a temporary `String`, borrowed for
                     // the rest of the expression.
                     self.temp_bytes.set(true);
-                    (quote!((&*::std::format!("{}{}", #lt, #rt))), ETy::Str)
+                    (quote!((&*::kaitai_rt::__alloc::format!("{}{}", #lt, #rt))), ETy::Str)
                 }
                 _ => return mismatch(),
             },

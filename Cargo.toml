@@ -12,6 +12,7 @@ default-members = [
     "crates/kaitai-tests",
     "crates/kaitai-conformance",
     "crates/kaitai-macros",
+    "crates/kaitai-no-std",
 ]
 
 [workspace.package]

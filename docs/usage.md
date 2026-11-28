@@ -96,10 +96,15 @@ rustdoc). Imports (`meta/imports`) are compiled into the same file.
 
 ### Runtime features
 
-`kaitai-rt` features, both on by default: `zlib` (`process: zlib`, through
-`miniz_oxide`) and `encodings` (any encoding known to `encoding_rs`). Without
-them, the generated code still compiles; the operations fail at run time
-(`Error::Decompression`, `Error::UnknownEncoding`).
+`kaitai-rt` features, all on by default: `std`, `zlib` (`process: zlib`,
+through `miniz_oxide`) and `encodings` (any encoding known to `encoding_rs`).
+Without `zlib` or `encodings`, the generated code still compiles; the
+operations fail at run time (`Error::Decompression`, `Error::UnknownEncoding`).
+
+**`no_std`**: generated parsers only need `alloc`. Use
+`kaitai-rt = { …, default-features = false, features = ["zlib", "encodings"] }`
+(without `std`, `kaitai_rt::Error` does not implement `std::error::Error`).
+`crates/kaitai-no-std` checks it on a bare-metal ARM target.
 
 ## The generated API
 

@@ -7,7 +7,10 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["zlib", "encodings"]
+default = ["std", "zlib", "encodings"]
+# Without it the crate is `no_std` (it needs `alloc`); only the
+# `std::error::Error` impl of `Error` depends on it.
+std = []
 # `process: zlib` support.
 zlib = ["dep:miniz_oxide"]
 # Text encodings beyond the built-in ones (Shift_JIS, EUC-JP, GBK...).

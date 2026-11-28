@@ -1,0 +1,12 @@
+[package]
+name = "kaitai-no-std"
+description = "Checks that generated parsers build in a no_std (alloc) crate"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+kaitai-rt = { path = "../kaitai-rt", default-features = false, features = ["zlib", "encodings"] }
+
+[build-dependencies]
+kaitai-codegen.workspace = true

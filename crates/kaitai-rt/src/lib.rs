@@ -4,9 +4,21 @@
 //! borrow the input buffer directly (`&'a [u8]`, `&'a str`), and there is no
 //! `Rc` or `RefCell`.
 #![forbid(unsafe_code)]
+#![no_std]
 
+extern crate alloc;
+#[cfg(any(feature = "std", test))]
+extern crate std;
+
+/// `alloc`, for generated code (which works with or without `std`).
+#[doc(hidden)]
+pub extern crate alloc as __alloc;
+
+use alloc::borrow::Cow;
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
 use core::fmt;
-use std::borrow::Cow;
 
 /// Parsing error.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +102,7 @@ impl fmt::Display for Error {
     }
 }
 
+#[cfg(feature = "std")]
 impl std::error::Error for Error {}
 
 pub type Result<T, E = Error> = core::result::Result<T, E>;
@@ -805,7 +818,10 @@ pub mod tree {
         }
     }
 
-    use std::fmt::Write as _;
+    use alloc::format;
+    use alloc::string::{String, ToString};
+    use alloc::vec::Vec;
+    use core::fmt::Write as _;
 
     /// Writes `s` as a JSON string.
     pub fn json_str(s: &str, out: &mut String) {
@@ -921,7 +937,10 @@ pub mod tree {
 #[doc(hidden)]
 pub mod kst {
     use super::KaitaiEnum;
-    use std::borrow::Cow;
+    use alloc::borrow::Cow;
+    use alloc::format;
+    use alloc::string::{String, ToString};
+    use alloc::vec::Vec;
 
     #[derive(Debug, Clone)]
     pub enum Kv {
@@ -1043,7 +1062,7 @@ pub mod kst {
     }
     impl<T: ?Sized> ViaFallback for &W<'_, T> {
         fn kv(&self) -> Kv {
-            Kv::Str(format!("<value of type {} cannot be compared>", std::any::type_name::<T>()))
+            Kv::Str(format!("<value of type {} cannot be compared>", core::any::type_name::<T>()))
         }
     }
 
@@ -1063,7 +1082,7 @@ pub mod kst {
 /// which instances were read.
 #[doc(hidden)]
 #[derive(Clone)]
-pub struct InstanceCache<T>(std::cell::OnceCell<Box<T>>);
+pub struct InstanceCache<T>(core::cell::OnceCell<Box<T>>);
 
 impl<T> InstanceCache<T> {
     #[inline]
@@ -1078,7 +1097,7 @@ impl<T> InstanceCache<T> {
 
 impl<T> Default for InstanceCache<T> {
     fn default() -> Self {
-        InstanceCache(std::cell::OnceCell::new())
+        InstanceCache(core::cell::OnceCell::new())
     }
 }
 
@@ -1112,6 +1131,8 @@ macro_rules! include_ksy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::string::ToString;
+    use alloc::{format, vec};
 
     #[test]
     fn find_byte_matches_position() {

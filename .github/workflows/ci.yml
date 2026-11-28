@@ -41,6 +41,19 @@ jobs:
       - run: cargo clippy -p kaitai-formats
         env: { KAITAI_CACHE: "1" }
 
+  no-std:
+    name: no_std (bare-metal ARM)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7em-none-eabihf
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p kaitai-no-std --target thumbv7em-none-eabihf
+
   wasm:
     name: Web IDE module
     runs-on: ubuntu-latest

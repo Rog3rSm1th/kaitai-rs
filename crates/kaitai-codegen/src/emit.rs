@@ -211,13 +211,13 @@ impl Compiler<'_> {
             }
             ElemTy::Bits(1, _) => quote!(bool),
             ElemTy::Bits(n, _) => bits_ty(*n),
-            ElemTy::Bytes(BytesSpec { source: BytesSource::Owned, .. }) => quote!(::std::vec::Vec<u8>),
+            ElemTy::Bytes(BytesSpec { source: BytesSource::Owned, .. }) => quote!(::kaitai_rt::__alloc::vec::Vec<u8>),
             ElemTy::Bytes(_) => quote!(&'a [u8]),
             ElemTy::Str(_, Enc::Utf8) => quote!(&'a str),
-            ElemTy::Str(_, Enc::Decoded(_) | Enc::Label(_)) => quote!(::std::borrow::Cow<'a, str>),
+            ElemTy::Str(_, Enc::Decoded(_) | Enc::Label(_)) => quote!(::kaitai_rt::__alloc::borrow::Cow<'a, str>),
             ElemTy::User { id, boxed: true, .. } => {
                 let t = self.type_ref(*id);
-                quote!(::std::boxed::Box<#t>)
+                quote!(::kaitai_rt::__alloc::boxed::Box<#t>)
             }
             ElemTy::User { id, .. } => self.type_ref(*id),
             ElemTy::Enum { id, .. } => {
@@ -298,7 +298,7 @@ impl Compiler<'_> {
                     quote!(#name::#v(x) => ::kaitai_rt::kst::ToKv::to_kv(x),)
                 }
                 ElemTy::Enum { .. } => quote!(#name::#v(x) => ::kaitai_rt::kst::Kv::Int(x.to_i64() as i128),),
-                _ => quote!(#name::#v(_) => ::kaitai_rt::kst::Kv::Str(::std::string::String::from("<struct>")),),
+                _ => quote!(#name::#v(_) => ::kaitai_rt::kst::Kv::Str(::kaitai_rt::__alloc::string::String::from("<struct>")),),
             }
         });
         let kv_extra = match sw.fallback {
@@ -373,9 +373,10 @@ impl Compiler<'_> {
     }
 
     pub(crate) fn field_rust_ty(&self, f: &Field) -> TokenStream {
-        let mut t = if f.process.is_some() { quote!(::std::vec::Vec<u8>) } else { self.elem_rust_ty(&f.elem) };
+        let mut t =
+            if f.process.is_some() { quote!(::kaitai_rt::__alloc::vec::Vec<u8>) } else { self.elem_rust_ty(&f.elem) };
         if !matches!(f.repeat, Repeat::None) {
-            t = quote!(::std::vec::Vec<#t>);
+            t = quote!(::kaitai_rt::__alloc::vec::Vec<#t>);
         }
         if f.cond.is_some() {
             t = quote!(::core::option::Option<#t>);
@@ -652,7 +653,7 @@ impl Compiler<'_> {
             ElemTy::Bits(1, _) => quote!(#v::Bool(*#x)),
             ElemTy::Bits(..) => quote!(#v::Int(*#x as i128)),
             ElemTy::Bytes(_) => quote!(#v::bytes(&(#x)[..], o)),
-            ElemTy::Str(..) => quote!(#v::Str(::std::string::ToString::to_string(#x))),
+            ElemTy::Str(..) => quote!(#v::Str(::kaitai_rt::__alloc::string::ToString::to_string(#x))),
             ElemTy::Enum { .. } => quote!(#v::Enum { name: (#x).ks_name(), value: (#x).to_i64() }),
             ElemTy::User { id, .. } => {
                 let r = self.tree_root_arg(from, *id);
@@ -695,7 +696,7 @@ impl Compiler<'_> {
             ETy::Int => quote!(#v::Int(*v as i128)),
             ETy::Float => quote!(#v::Float(*v)),
             ETy::Bool => quote!(#v::Bool(*v)),
-            ETy::Str => quote!(#v::Str(::std::string::ToString::to_string(v))),
+            ETy::Str => quote!(#v::Str(::kaitai_rt::__alloc::string::ToString::to_string(v))),
             ETy::Bytes => quote!(#v::bytes(&v[..], o)),
             ETy::Enum(_) => quote!(#v::Enum { name: v.ks_name(), value: v.to_i64() }),
             ETy::User(id) => {
@@ -710,7 +711,7 @@ impl Compiler<'_> {
                 let one = self.tree_elem(quote!(e), el, from);
                 quote!(#v::list(&v[..], o, |e, o| #one))
             }
-            ETy::LitArray(..) => quote!(#v::Str(::std::format!("{:?}", v))),
+            ETy::LitArray(..) => quote!(#v::Str(::kaitai_rt::__alloc::format!("{:?}", v))),
             ETy::Io | ETy::Root => quote!(#v::Null),
         }
     }
@@ -855,7 +856,7 @@ impl Compiler<'_> {
                 }
                 o.depth -= 1;
                 o.max_nodes -= 1;
-                let mut _f = ::std::vec::Vec::new();
+                let mut _f = ::kaitai_rt::__alloc::vec::Vec::new();
                 #(#pushes)*
                 if o.instances {
                     #(#instances)*
@@ -1067,8 +1068,8 @@ impl Compiler<'_> {
         let parse = |bytes: TokenStream| quote!({ let _b: &[u8] = #bytes; #p });
         let (ret, body) = if !matches!(f.repeat, Repeat::None) {
             (
-                quote!(::std::vec::Vec<#ty>),
-                quote!(self.#fid.iter().map(|_b| -> ::kaitai_rt::Result<_> { Ok(#p) }).collect::<::kaitai_rt::Result<::std::vec::Vec<_>>>()?),
+                quote!(::kaitai_rt::__alloc::vec::Vec<#ty>),
+                quote!(self.#fid.iter().map(|_b| -> ::kaitai_rt::Result<_> { Ok(#p) }).collect::<::kaitai_rt::Result<::kaitai_rt::__alloc::vec::Vec<_>>>()?),
             )
         } else if f.cond.is_some() {
             let p = parse(quote!(_b));
@@ -1218,14 +1219,15 @@ impl Compiler<'_> {
             Some(p) => self.emit_processed(f, p, &elem_cx)?,
             None => self.emit_elem(&f.elem, &elem_cx)?,
         };
-        let elem_ty = if f.process.is_some() { quote!(::std::vec::Vec<u8>) } else { self.elem_rust_ty(&f.elem) };
+        let elem_ty =
+            if f.process.is_some() { quote!(::kaitai_rt::__alloc::vec::Vec<u8>) } else { self.elem_rust_ty(&f.elem) };
         let value = match &f.repeat {
             Repeat::None => elem,
             Repeat::Expr(e) => {
                 let n = self.int_expr(e, cx)?;
                 quote!({
                     let _n = ::kaitai_rt::to_usize(#n)?;
-                    let mut _v: ::std::vec::Vec<#elem_ty> = ::std::vec::Vec::with_capacity(_n.min(4096));
+                    let mut _v: ::kaitai_rt::__alloc::vec::Vec<#elem_ty> = ::kaitai_rt::__alloc::vec::Vec::with_capacity(_n.min(4096));
                     for _ in 0.._n {
                         _v.push(#elem);
                     }
@@ -1233,7 +1235,7 @@ impl Compiler<'_> {
                 })
             }
             Repeat::Eos => quote!({
-                let mut _v: ::std::vec::Vec<#elem_ty> = ::std::vec::Vec::new();
+                let mut _v: ::kaitai_rt::__alloc::vec::Vec<#elem_ty> = ::kaitai_rt::__alloc::vec::Vec::new();
                 while !io.is_eof() {
                     // An element that consumes nothing would loop forever.
                     let _mark = io.mark();
@@ -1248,7 +1250,7 @@ impl Compiler<'_> {
                 let ucx = Cx { underscore: Some(&f.elem), ..elem_cx };
                 let stop = self.bool_expr(e, &ucx)?;
                 quote!({
-                    let mut _v: ::std::vec::Vec<#elem_ty> = ::std::vec::Vec::new();
+                    let mut _v: ::kaitai_rt::__alloc::vec::Vec<#elem_ty> = ::kaitai_rt::__alloc::vec::Vec::new();
                     loop {
                         let _elem = #elem;
                         let _stop = {
@@ -1360,7 +1362,7 @@ impl Compiler<'_> {
                     }
                 };
                 if *boxed {
-                    quote!(::std::boxed::Box::new(#read))
+                    quote!(::kaitai_rt::__alloc::boxed::Box::new(#read))
                 } else {
                     read
                 }
@@ -1529,7 +1531,7 @@ impl Compiler<'_> {
                     ETy::Array(_) => quote!((#t).to_vec()),
                     ETy::LitArray(e, _) if matches!(**e, ETy::Io) => quote!((#t).to_vec()),
                     ETy::LitArray(..) => {
-                        quote!((#t).iter().map(|x| *x as #elem_ty).collect::<::std::vec::Vec<_>>())
+                        quote!((#t).iter().map(|x| *x as #elem_ty).collect::<::kaitai_rt::__alloc::vec::Vec<_>>())
                     }
                     _ => bail!("{what}: argument `{}` expects an array, found {}", p.ks_id, ty.name()),
                 });
