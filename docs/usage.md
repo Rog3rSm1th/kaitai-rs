@@ -16,7 +16,7 @@ to change kaitai-rs itself, see [contributing.md](contributing.md).
 | Get errors, hover and completion while writing a spec in your editor | `kaitai-lsp` ([setup](../crates/kaitai-lsp/README.md)) |
 | Parse from Python | `pip install ./crates/kaitai-py`, then `kaitai_rs.parse(data)` ([bindings](../crates/kaitai-py/README.md)) |
 
-kaitai-rs **reads** binary data; it does not write or serialize it.
+kaitai-rs reads binary data, and can write it back (see [Writing](#writing)).
 
 ## In a Rust project
 
@@ -94,7 +94,8 @@ rustdoc). Imports (`meta/imports`) are compiled into the same file.
 - `files`: in-memory files (path → contents), looked up before the file
   system;
 - `tree`: also generate `_tree()` methods (see [Generic trees](#generic-trees));
-- `cache`: cache stream instances (see [Instances](#instances)).
+- `cache`: cache stream instances (see [Instances](#instances));
+- `write`: generate serialization (see [Writing](#writing)).
 
 ### Runtime features
 
@@ -238,6 +239,44 @@ A struct that keeps its stream exposes it as `_io()` (a `kaitai_rt::Reader`:
 `pos()`, `size()`, `is_eof()`…). `read()` parses from a stream at its
 current position; `parse()` is `read()` on a new stream over `data`.
 
+## Writing
+
+With `Options { write: true, .. }` (`ksc-rs --write`, `ksy!(…, write = true)`),
+every struct also gets:
+
+```rust
+pub fn _write(&self, io: &mut kaitai_rt::Writer) -> kaitai_rt::Result<()>;
+pub fn _to_bytes(&self) -> kaitai_rt::Result<Vec<u8>>;
+```
+
+Parse, change fields, write back:
+
+```rust
+let mut img = png::Png::parse(&data)?;
+img.ihdr.width = 640;
+std::fs::write("out.png", img._to_bytes()?)?;
+```
+
+- Fields are written in order, as `_read` reads them: bit fields, strings
+  in their encoding, terminators and padding, enums, switch-ons, sized
+  substreams, `process: zlib | xor | rol | ror` (applied in reverse).
+- Sizes are computed from the struct (`size: len` uses `len`): keeping them
+  consistent is up to you, as in Kaitai. A value that does not fit is an
+  error (`Error::WriteMismatch`), never a wrong file.
+- What the object does not hold is not written back: unread bits of a byte,
+  bytes after a terminator inside a fixed size (written as padding), the
+  end of a sized substream its type does not read (zeros, or nothing for
+  `size-eos`). Parsing the written bytes always gives the same object.
+- Not supported (the type's `_write` returns `Error::WriteUnsupported`, and
+  the compiler warns): data read by `pos:`/`io:` instances (not stored in the
+  struct), custom processors, sizes that depend on the stream or on context
+  values only known while parsing.
+
+On the official test suite, 241 of the 280 parsable specs can be written:
+207 give back identical bytes, all give back the same object. On real
+files, PNG, GIF, JPEG, OGG, Java class and WebP files are rewritten
+byte for byte.
+
 ## Errors
 
 Parsing returns `kaitai_rt::Result<T>`; `kaitai_rt::Error` covers the
@@ -254,6 +293,7 @@ format's checks and the data's problems:
 | `NoProgress { pos }` | a `repeat: eos` element read nothing (would loop forever) |
 | `InfiniteRecursion { type_name }` | the type contains itself unconditionally (a spec bug) |
 | `UndecidedEndianness`, `CastFailed`, `Decompression` | computed endianness, `.as<T>`, `process: zlib` |
+| `WriteMismatch { field, expected, actual }`, `WriteUnsupported(why)` | writing (see above) |
 
 ## Generic trees
 

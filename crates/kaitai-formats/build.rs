@@ -28,9 +28,12 @@ fn main() {
         tree: true,
         // `KAITAI_CACHE=1`: checks the gallery with cached instances.
         cache: std::env::var_os("KAITAI_CACHE").is_some(),
+        // `KAITAI_WRITE=1`: serialization too (`Format::write`).
+        write: std::env::var_os("KAITAI_WRITE").is_some(),
         ..Default::default()
     };
     println!("cargo:rerun-if-env-changed=KAITAI_CACHE");
+    println!("cargo:rerun-if-env-changed=KAITAI_WRITE");
 
     let mut files = Vec::new();
     ksy_files(&gallery, &mut files);
@@ -53,13 +56,15 @@ fn main() {
             continue;
         }
         let ty = &out.root_type;
+        let write =
+            if opts.write { format!("Some(|d| {name}::{ty}::parse(d)?._to_bytes())") } else { "None".to_string() };
         let signature = match &info.signature {
             Some(s) => format!("Some(&{s:?})"),
             None => "None".to_string(),
         };
         writeln!(
             registry,
-            "    Format {{ id: {:?}, path: {rel:?}, title: {:?}, extensions: &{:?}, signature: {signature}, parse: |d, o| {{ o.set_data(d); Ok({name}::{ty}::parse(d)?._tree(o, None)) }} }},",
+            "    Format {{ id: {:?}, path: {rel:?}, title: {:?}, extensions: &{:?}, signature: {signature}, parse: |d, o| {{ o.set_data(d); Ok({name}::{ty}::parse(d)?._tree(o, None)) }}, write: {write} }},",
             info.id,
             info.title,
             info.file_extensions,

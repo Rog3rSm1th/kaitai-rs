@@ -60,6 +60,11 @@ pub enum Error {
     /// The type contains itself unconditionally (a bug in the format): it
     /// can never be parsed.
     InfiniteRecursion { type_name: &'static str },
+    /// Writing: the value does not fit what the format says (bytes longer
+    /// than their `size`, a fixed size not filled…).
+    WriteMismatch { field: &'static str, expected: usize, actual: usize },
+    /// Writing: this type cannot be written (see the reason).
+    WriteUnsupported(&'static str),
 }
 
 impl fmt::Display for Error {
@@ -95,6 +100,10 @@ impl fmt::Display for Error {
             Error::InfiniteRecursion { type_name } => {
                 write!(f, "type `{type_name}` contains itself unconditionally and cannot be parsed")
             }
+            Error::WriteMismatch { field, expected, actual } => {
+                write!(f, "cannot write `{field}`: {actual} byte(s) for a size of {expected}")
+            }
+            Error::WriteUnsupported(why) => write!(f, "cannot write: {why}"),
             Error::SeekOutOfBounds { pos, size } => {
                 write!(f, "position {pos} is outside the stream (size {size})")
             }
@@ -408,6 +417,265 @@ pub fn find_byte(hay: &[u8], b: u8) -> Option<usize> {
     }
     let rest = chunks.remainder();
     rest.iter().position(|&x| x == b).map(|i| hay.len() - rest.len() + i)
+}
+
+macro_rules! write_prim {
+    ($($name:ident => $t:ty, $to:ident;)*) => {
+        $(
+            #[inline]
+            pub fn $name(&mut self, v: $t) {
+                self.put(&v.$to());
+            }
+        )*
+    };
+}
+
+/// Output stream for serialization (`Options::write`): the counterpart of
+/// [`Reader`].
+#[derive(Debug, Default, Clone)]
+pub struct Writer {
+    buf: Vec<u8>,
+    /// Bits not written yet (bit fields) and their count (< 8).
+    bits: u8,
+    bits_left: u8,
+    /// Size of the substream being written, when it has one.
+    limit: Option<usize>,
+    /// A terminator left in the stream (`consume: false`): written before
+    /// the next bytes, unless they start with it (the next field reads it).
+    pending: Vec<u8>,
+}
+
+impl Writer {
+    pub fn new() -> Self {
+        Writer::default()
+    }
+
+    /// A writer for a substream of `size` bytes (see [`Writer::write_term_if_room`]).
+    pub fn bounded(size: usize) -> Self {
+        Writer { limit: Some(size), ..Writer::default() }
+    }
+
+    /// Bytes written so far (pending bits excluded).
+    pub fn len(&self) -> usize {
+        self.buf.len() + self.pending.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0 && self.bits_left == 0
+    }
+
+    /// The bytes written; pending bits are padded with zeros.
+    pub fn finish(mut self) -> Vec<u8> {
+        self.align_to_byte();
+        self.flush();
+        self.buf
+    }
+
+    fn flush(&mut self) {
+        let p = core::mem::take(&mut self.pending);
+        self.buf.extend_from_slice(&p);
+    }
+
+    /// Appends whole bytes, after any pending bits or terminator.
+    fn put(&mut self, b: &[u8]) {
+        self.align_to_byte();
+        if b.is_empty() {
+            return;
+        }
+        if !self.pending.is_empty() && !b.starts_with(&self.pending) {
+            self.flush();
+        }
+        self.pending.clear();
+        self.buf.extend_from_slice(b);
+    }
+
+    /// Writes pending bits, padded with zeros.
+    #[inline]
+    pub fn align_to_byte(&mut self) {
+        if self.bits_left > 0 {
+            let b = self.bits;
+            self.bits = 0;
+            self.bits_left = 0;
+            self.flush();
+            self.buf.push(b);
+        }
+    }
+
+    #[inline]
+    pub fn write_u1(&mut self, v: u8) {
+        self.put(&[v]);
+    }
+
+    #[inline]
+    pub fn write_s1(&mut self, v: i8) {
+        self.write_u1(v as u8);
+    }
+
+    write_prim! {
+        write_u2le => u16, to_le_bytes;
+        write_u2be => u16, to_be_bytes;
+        write_u4le => u32, to_le_bytes;
+        write_u4be => u32, to_be_bytes;
+        write_u8le => u64, to_le_bytes;
+        write_u8be => u64, to_be_bytes;
+        write_s2le => i16, to_le_bytes;
+        write_s2be => i16, to_be_bytes;
+        write_s4le => i32, to_le_bytes;
+        write_s4be => i32, to_be_bytes;
+        write_s8le => i64, to_le_bytes;
+        write_s8be => i64, to_be_bytes;
+        write_f4le => f32, to_le_bytes;
+        write_f4be => f32, to_be_bytes;
+        write_f8le => f64, to_le_bytes;
+        write_f8be => f64, to_be_bytes;
+    }
+
+    fn push_bit(&mut self, bit: u8, msb_first: bool) {
+        if self.bits_left == 0 {
+            self.flush();
+        }
+        self.bits |= if msb_first { bit << (7 - self.bits_left) } else { bit << self.bits_left };
+        self.bits_left += 1;
+        if self.bits_left == 8 {
+            self.buf.push(self.bits);
+            self.bits = 0;
+            self.bits_left = 0;
+        }
+    }
+
+    /// Writes the `n` low bits of `v` (1..=64), most significant first
+    /// (the counterpart of [`Reader::read_bits_int_be`]).
+    pub fn write_bits_int_be(&mut self, n: u32, v: u64) {
+        for i in (0..n).rev() {
+            self.push_bit(((v >> i) & 1) as u8, true);
+        }
+    }
+
+    /// Writes the `n` low bits of `v` (1..=64), least significant first
+    /// (the counterpart of [`Reader::read_bits_int_le`]).
+    pub fn write_bits_int_le(&mut self, n: u32, v: u64) {
+        for i in 0..n {
+            self.push_bit(((v >> i) & 1) as u8, false);
+        }
+    }
+
+    #[inline]
+    pub fn write_bytes(&mut self, b: &[u8]) {
+        self.put(b);
+    }
+
+    /// Writes `b` in a field of `size` bytes: then the terminator (if any and
+    /// there is room), then `pad` up to `size` (the counterpart of
+    /// [`bytes_terminate_or_strip`]). Without terminator nor padding, `b`
+    /// must fill the size exactly.
+    pub fn write_bytes_sized(
+        &mut self,
+        b: &[u8],
+        size: usize,
+        term: Option<&[u8]>,
+        pad: Option<u8>,
+        field: &'static str,
+    ) -> Result<()> {
+        let mismatch = Error::WriteMismatch { field, expected: size, actual: b.len() };
+        if b.len() > size || (term.is_none() && pad.is_none() && b.len() != size) {
+            return Err(mismatch);
+        }
+        let mut out = Vec::with_capacity(size);
+        out.extend_from_slice(b);
+        if let Some(t) = term.filter(|t| t.len() <= size - b.len()) {
+            out.extend_from_slice(t);
+        }
+        out.resize(size, pad.unwrap_or(0));
+        self.put(&out);
+        Ok(())
+    }
+
+    /// Writes a terminator unless the substream is full: a value read with
+    /// `eos-error: false` that reached the end had none.
+    pub fn write_term_if_room(&mut self, term: &[u8]) {
+        if !matches!(self.limit, Some(l) if l < self.len() + term.len()) {
+            self.put(term);
+        }
+    }
+
+    /// A terminator that was not consumed (`consume: false`): it belongs to
+    /// what follows, and is only written if what follows does not start with
+    /// it.
+    pub fn write_term_pending(&mut self, term: &[u8], if_room: bool) {
+        self.align_to_byte();
+        let room = !matches!(self.limit, Some(l) if l < self.len() + term.len());
+        if self.pending.is_empty() && (room || !if_room) {
+            self.pending = term.to_vec();
+        }
+    }
+
+    /// Fills the substream up to its size with `pad` (a `size-eos` value
+    /// with `pad-right`).
+    pub fn pad_to_limit(&mut self, pad: u8) {
+        if let Some(l) = self.limit {
+            let n = l.saturating_sub(self.len());
+            self.put(&alloc::vec![pad; n]);
+        }
+    }
+}
+
+/// Encodes text (the counterpart of [`decode`]).
+pub fn encode(s: &str, enc: Encoding) -> Result<Vec<u8>> {
+    let single = |f: &dyn Fn(char) -> Option<u8>| s.chars().map(f).collect::<Option<Vec<u8>>>();
+    let units =
+        |be: bool| s.encode_utf16().flat_map(move |u| if be { u.to_be_bytes() } else { u.to_le_bytes() }).collect();
+    let out = match enc {
+        Encoding::Latin1 => single(&|c| u8::try_from(u32::from(c)).ok()),
+        Encoding::Utf16Le => Some(units(false)),
+        Encoding::Utf16Be => Some(units(true)),
+        Encoding::Windows1252 | Encoding::Windows1251 | Encoding::Cp437 => {
+            // Through the decoding tables: the byte that decodes to `c`.
+            single(&|c| {
+                if c.is_ascii() {
+                    return Some(c as u8);
+                }
+                (0x80..=0xffu8).find(|&b| decode(&[b], enc).ok().and_then(|d| d.chars().next()) == Some(c))
+            })
+        }
+    };
+    out.ok_or(Error::InvalidUtf8)
+}
+
+/// Encodes text with an `encoding_rs` label (the counterpart of
+/// [`decode_label`]).
+pub fn encode_label(s: &str, label: &'static str) -> Result<Vec<u8>> {
+    #[cfg(feature = "encodings")]
+    {
+        match encoding_rs::Encoding::for_label(label.as_bytes()) {
+            Some(enc) => {
+                let (out, _, unmappable) = enc.encode(s);
+                if unmappable {
+                    Err(Error::InvalidUtf8)
+                } else {
+                    Ok(out.into_owned())
+                }
+            }
+            None => Err(Error::UnknownEncoding(label)),
+        }
+    }
+    #[cfg(not(feature = "encodings"))]
+    {
+        let _ = s;
+        Err(Error::UnknownEncoding(label))
+    }
+}
+
+/// `process: zlib` when writing: compresses.
+pub fn unprocess_zlib(b: &[u8]) -> Result<Vec<u8>> {
+    #[cfg(feature = "zlib")]
+    {
+        Ok(miniz_oxide::deflate::compress_to_vec_zlib(b, 6))
+    }
+    #[cfg(not(feature = "zlib"))]
+    {
+        let _ = b;
+        Err(Error::Decompression)
+    }
 }
 
 /// Decodes bytes into a `&str` (UTF-8 or ASCII).
@@ -1143,6 +1411,61 @@ mod tests {
                 assert_eq!(find_byte(h, b), h.iter().position(|&x| x == b), "byte {b} start {start}");
             }
         }
+    }
+
+    /// The writer produces what the reader reads, bits included.
+    #[test]
+    fn writer_round_trip() {
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        let mut rand = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for be in [true, false] {
+            let mut w = Writer::new();
+            let mut written = Vec::new();
+            for _ in 0..2000 {
+                let n = (rand() % 64 + 1) as u32;
+                let v = rand() & (u64::MAX >> (64 - n));
+                if be {
+                    w.write_bits_int_be(n, v)
+                } else {
+                    w.write_bits_int_le(n, v)
+                }
+                written.push((n, v));
+            }
+            let bytes = w.finish();
+            let mut r = Reader::new(&bytes);
+            for (n, v) in written {
+                let got = if be { r.read_bits_int_be(n) } else { r.read_bits_int_le(n) }.unwrap();
+                assert_eq!(got, v, "be={be} n={n}");
+            }
+        }
+        let mut w = Writer::new();
+        w.write_u2be(0x1234);
+        w.write_s4le(-2);
+        w.write_f8be(1.5);
+        w.write_bytes_sized(b"ab", 5, Some(&[0]), Some(b' '), "f").unwrap();
+        assert_eq!(
+            w.write_bytes_sized(b"abc", 2, None, None, "g"),
+            Err(Error::WriteMismatch { field: "g", expected: 2, actual: 3 })
+        );
+        let bytes = w.finish();
+        let mut r = Reader::new(&bytes);
+        assert_eq!((r.read_u2be().unwrap(), r.read_s4le().unwrap(), r.read_f8be().unwrap()), (0x1234, -2, 1.5));
+        assert_eq!(r.read_bytes_full(), b"ab\0  ");
+        for (text, enc) in [
+            ("héllo", Encoding::Latin1),
+            ("ŝi", Encoding::Utf16Be),
+            ("€x", Encoding::Windows1252),
+            ("╬a", Encoding::Cp437),
+        ] {
+            assert_eq!(decode(&encode(text, enc).unwrap(), enc).unwrap(), text, "{enc:?}");
+        }
+        assert!(encode("€", Encoding::Latin1).is_err());
+        assert_eq!(process_zlib(&unprocess_zlib(b"hello hello hello").unwrap()).unwrap(), b"hello hello hello");
     }
 
     /// Bit readers against a bit-by-bit reference, on random widths.

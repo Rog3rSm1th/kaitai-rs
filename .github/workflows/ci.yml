@@ -40,6 +40,9 @@ jobs:
         env: { KAITAI_CACHE: "1" }
       - run: cargo clippy -p kaitai-formats
         env: { KAITAI_CACHE: "1" }
+      # Options::write on the gallery.
+      - run: cargo clippy -p kaitai-formats
+        env: { KAITAI_WRITE: "1" }
 
   no-std:
     name: no_std (bare-metal ARM)

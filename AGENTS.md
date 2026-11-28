@@ -65,6 +65,9 @@ inputs change: `touch crates/<crate>/build.rs` to force it.
 - **Conformance, interpreter: 316/320**; the 4 others (custom processors)
   are in `KNOWN_FAILURES` (`tests/interp.rs`). A spec that starts passing
   must be removed from the list (the test enforces it).
+- **Serialization**: every `kst_write_*` test passes (parsing the written
+  bytes gives the same object); `KAITAI_WRITE=1 cargo clippy -p
+  kaitai-formats` stays clean.
 - **Interpreter = compiled**: `KAITAI_INTERP=1 … real_files` reports no
   `interpreter differs` line.
 - Unsupported features must **fail compilation with an explicit message**,

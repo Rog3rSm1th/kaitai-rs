@@ -331,6 +331,9 @@ impl Compiler<'_> {
             Some(r) => self.method_args(uid, &inst.ks_id, r, cx)?,
             None => Vec::new(),
         };
+        if cx.writing && !margs.is_empty() {
+            bail!("{what}: instance `{}` needs context values, not available when writing", inst.ks_id);
+        }
         match (&inst.kind, recv) {
             (InstKind::Value { expr, cond, enum_id }, None) => {
                 let icx = Cx { underscore: None, in_repeat: false, depth: cx.depth + 1, ..*cx };
@@ -505,6 +508,9 @@ impl Compiler<'_> {
         if cx.self_mode {
             let lazy = self.lazy_args.borrow()[cx.tid].iter().find(|p| p.key == key).map(|p| p.field.clone());
             // `_tree` has no method arguments: such values are unavailable.
+            if lazy.is_some() && cx.writing {
+                bail!("{what}: `{key}` is not available when writing");
+            }
             if lazy.is_some() && cx.tree_root {
                 bail!("{what}: `{key}` is not available in a tree");
             }
@@ -613,6 +619,9 @@ impl Compiler<'_> {
                     kind,
                     parse_use: !cx.self_mode && !cx.lazy_forward,
                 };
+                if kind == CtxKind::MethodArg && cx.writing {
+                    bail!("{what}: `{key}` is not available when writing");
+                }
                 if kind == CtxKind::MethodArg && cx.tree_root {
                     bail!("{what}: `{key}` is not available in a tree");
                 }
@@ -1430,6 +1439,7 @@ impl Compiler<'_> {
     fn name(&self, n: &str, cx: &Cx) -> Result<Typed> {
         let what = cx.what;
         Ok(match n {
+            "_io" if cx.writing => bail!("{what}: `_io` is not available when writing"),
             "_io" if cx.type_io => (quote!(_tio), ETy::Io),
             "_io" => (quote!(io), ETy::Io),
             // `_it` is always a reference to the current element.

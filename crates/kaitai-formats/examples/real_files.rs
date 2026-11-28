@@ -6,7 +6,9 @@
 //! that format and is counted apart; any other error is reported.
 //! `KAITAI_FILES=<format>` prints the status of every file of one format.
 //! `KAITAI_INTERP=1` also parses each file with the `.ksy` interpreter and
-//! compares its tree with the compiled parser's.
+//! compares its tree with the compiled parser's. With the gallery built with
+//! `KAITAI_WRITE=1`, each file is also written back and parsed again: the
+//! trees must be equal.
 
 use std::path::{Path, PathBuf};
 
@@ -33,6 +35,25 @@ const FORMATS: &[(&str, &[&str])] = &[
     ("id3v2", &["mp3"]),
     ("webp", &["webp"]),
 ];
+
+thread_local! {
+    /// Write round trips of the current format, by outcome.
+    static WRITES: std::cell::RefCell<std::collections::BTreeMap<&'static str, usize>> = Default::default();
+}
+
+fn strip_spans(v: &mut Value) {
+    match v {
+        Value::Struct(s) => {
+            s.span = None;
+            for f in &mut s.fields {
+                f.span = None;
+                strip_spans(&mut f.value);
+            }
+        }
+        Value::List(l) => l.iter_mut().for_each(strip_spans),
+        _ => {}
+    }
+}
 
 /// The first instance error in a tree.
 fn first_error(v: &Value) -> Option<&str> {
@@ -96,6 +117,34 @@ fn check(id: &str, data: &[u8]) -> Result<Result<(), String>, Error> {
     if let Some(e) = first_error(&tree) {
         return Ok(Err(e.to_string()));
     }
+    if let Some(write) = format.write {
+        let full = || Ctx { instances: false, max_bytes: usize::MAX, ..ctx() };
+        let mut before = (format.parse)(data, &mut full())?;
+        let consumed = match &before {
+            Value::Struct(s) => s.span.map_or(data.len(), |(_, end)| end),
+            _ => data.len(),
+        };
+        let outcome = match write(data) {
+            Ok(bytes) if bytes == data[..consumed] => "exact",
+            Ok(bytes) => {
+                // Bytes the object does not hold (unread bits, padding, data
+                // after the parsed fields) are lost: the object must not be.
+                let mut after = match (format.parse)(&bytes, &mut full()) {
+                    Ok(t) => t,
+                    Err(e) => return Ok(Err(format!("written bytes do not parse: {e}"))),
+                };
+                strip_spans(&mut before);
+                strip_spans(&mut after);
+                if let Some(d) = kaitai_formats::tree_diff(&before, &after, id) {
+                    return Ok(Err(format!("write round trip: {d}")));
+                }
+                "lossy"
+            }
+            Err(Error::WriteUnsupported(_)) => "unsupported",
+            Err(e) => return Ok(Err(format!("write: {e}"))),
+        };
+        WRITES.with(|w| *w.borrow_mut().entry(outcome).or_insert(0) += 1);
+    }
     if std::env::var_os("KAITAI_INTERP").is_some() {
         if let Some(d) = interp_diff(id, data, &tree) {
             return Ok(Err(format!("interpreter differs: {d}")));
@@ -145,8 +194,15 @@ fn run() -> i32 {
             }
         }
         total_fail += fails.len() + inst_fails.len();
+        let writes = WRITES.with(|w| std::mem::take(&mut *w.borrow_mut()));
+        let writes = if writes.is_empty() {
+            String::new()
+        } else {
+            let parts: Vec<String> = writes.iter().map(|(k, n)| format!("{n} {k}")).collect();
+            format!("  writes: {}", parts.join(", "))
+        };
         println!(
-            "{id:<12} {ok:>4} ok  {:>4} parse errors  {:>4} instance errors  {other:>4} other formats",
+            "{id:<12} {ok:>4} ok  {:>4} parse errors  {:>4} instance errors  {other:>4} other formats{writes}",
             fails.len(),
             inst_fails.len()
         );

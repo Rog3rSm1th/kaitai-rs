@@ -58,6 +58,8 @@ fn main() {
     let opts = kaitai_codegen::Options {
         import_paths: vec![formats.join("ks_path"), formats.clone(), gallery],
         kst: true,
+        write: true,
+        tree: true,
         // `KAITAI_CACHE=1`: the same suite with cached instances.
         cache: std::env::var_os("KAITAI_CACHE").is_some(),
         ..Default::default()
@@ -135,6 +137,14 @@ fn main() {
             .unwrap();
         }
         writeln!(out, "    assert!(failures.is_empty(), \"{{}}\", failures.join(\"\\n\"));\n}}\n").unwrap();
+        // Serialization: parsing the written bytes gives the same object
+        // (trees compared); `WRITE-EXACT` when the bytes are identical too
+        // (unread bits and bytes outside parsed fields are not kept).
+        writeln!(
+            out,
+            "#[test]\nfn kst_write_{name}() {{\n    let data = std::fs::read({data:?}).expect(\"test data\");\n    let mut io = ::kaitai_rt::Reader::new(&data);\n    let r = m_{name}::{ty}::read(&mut io).expect(\"parse\");\n    let end = io.pos();\n    match r._to_bytes() {{\n        Ok(b) => {{\n            let r2 = m_{name}::{ty}::parse(&b).unwrap_or_else(|e| panic!(\"written bytes do not parse: {{e}}\"));\n            let tree = |t: &m_{name}::{ty}| t._tree(&mut ::kaitai_rt::tree::Ctx::default(), None);\n            assert_eq!(tree(&r2), tree(&r), \"the written bytes parse differently\");\n            if b == data[..end] {{ eprintln!(\"WRITE-EXACT {name}\") }} else {{ let at = b.iter().zip(&data[..end]).position(|(x, y)| x != y).unwrap_or(b.len().min(end)); eprintln!(\"WRITE-LOSSY {name}: {{}} vs {{}} bytes, first difference at {{at}}\", b.len(), end) }}\n        }}\n        Err(::kaitai_rt::Error::WriteUnsupported(why)) => eprintln!(\"WRITE-UNSUPPORTED {name}: {{why}}\"),\n        Err(e) => panic!(\"write failed: {{e}}\"),\n    }}\n}}\n"
+        )
+        .unwrap();
     }
     // Formats without a spec: they must compile, and their code build.
     let mut extra: Vec<PathBuf> = std::fs::read_dir(&formats)

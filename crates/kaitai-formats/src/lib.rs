@@ -20,7 +20,12 @@ pub struct Format {
     pub signature: Option<&'static [u8]>,
     /// Parses data and builds its tree.
     pub parse: fn(&[u8], &mut Ctx) -> Result<Value, Error>,
+    /// Parses data and writes it back (when built with `KAITAI_WRITE=1`).
+    pub write: Option<WriteFn>,
 }
+
+/// Parses data and serializes the result.
+pub type WriteFn = fn(&[u8]) -> Result<Vec<u8>, Error>;
 
 impl Format {
     /// Whether `ext` (without the dot) is one of the format's extensions.

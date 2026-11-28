@@ -49,6 +49,9 @@ pub(crate) struct Cx<'f> {
     /// Reading a switch-on from processed bytes: `io` is already its
     /// substream.
     pub no_switch_size: bool,
+    /// In `write`: only the struct's own fields are available (no stream,
+    /// no context arguments).
+    pub writing: bool,
 }
 
 impl<'f> Cx<'f> {
@@ -70,6 +73,7 @@ impl<'f> Cx<'f> {
             type_io: false,
             tree_root: false,
             no_switch_size: false,
+            writing: false,
         }
     }
 }
@@ -562,6 +566,7 @@ impl Compiler<'_> {
             (quote!(), quote!())
         };
         let tree = if self.tree { self.emit_tree(tid)? } else { quote!() };
+        let write = if self.write { self.emit_write(tid) } else { quote!() };
         // The stream the struct was read from (`x._io` in Kaitai), e.g. to
         // pass to an instance method expecting `_root.x._io`.
         let io_accessor = if ti.has_io() {
@@ -618,6 +623,8 @@ impl Compiler<'_> {
                 #io_accessor
 
                 #tree
+
+                #write
             }
         })
     }

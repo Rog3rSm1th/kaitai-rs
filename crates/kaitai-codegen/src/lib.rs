@@ -11,6 +11,7 @@ pub mod build;
 mod emit;
 mod expr;
 mod interp;
+mod write;
 
 pub use interp::{interpret, Interpretation};
 mod names;
@@ -73,6 +74,10 @@ pub struct Options {
     /// the input are cached (a cell would make the struct invariant in `'a`),
     /// and not instances taking context arguments.
     pub cache: bool,
+    /// Also generate `_write(&self, &mut kaitai_rt::Writer)` and
+    /// `_to_bytes()` (serialization). Types that cannot be written get a
+    /// `_write` that fails, and a warning.
+    pub write: bool,
     /// Generate what the conformance suite (kaitai-conformance) compares
     /// values with.
     #[doc(hidden)]
@@ -116,6 +121,7 @@ fn compile_spec(spec: TypeSpec, path: Option<&Path>, opts: &Options) -> Result<O
     c.tree = opts.tree;
     c.kst = opts.kst;
     c.cache = opts.cache;
+    c.write = opts.write;
     c.run()
 }
 
@@ -676,6 +682,8 @@ struct Compiler<'s> {
     kst: bool,
     /// Cache stream instances (see `Options::cache`).
     cache: bool,
+    /// Generate `write` (see `Options::write`).
+    write: bool,
     /// Instances without a method (their value has no single Rust type).
     no_method: RefCell<HashSet<(usize, String)>>,
     /// Fields that would recurse forever (see `infinite_fields`).
@@ -1014,6 +1022,7 @@ impl<'s> Compiler<'s> {
             tree: false,
             kst: false,
             cache: false,
+            write: false,
             instance_called: Cell::new(false),
             no_method: RefCell::new(HashSet::new()),
             any_struct_params: Vec::new(),

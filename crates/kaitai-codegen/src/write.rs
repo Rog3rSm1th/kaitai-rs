@@ -1,0 +1,305 @@
+//! Serialization (`Options::write`): `_write(&self, &mut Writer)` and
+//! `_to_bytes()` on every struct, the counterpart of `_read`.
+//!
+//! Sizes (`size: len`) are computed from the struct's own fields; a value
+//! that does not fit its size is an error, never a silently wrong file.
+//! Types that cannot be written (data read by `pos`/`io` instances, which is
+//! not stored; custom processors; sizes depending on the stream) get a
+//! `_write` returning `Error::WriteUnsupported`, and a compiler warning.
+
+use proc_macro2::TokenStream;
+use quote::quote;
+
+use crate::emit::Cx;
+use crate::names::{self, ident};
+use crate::{
+    bail, BytesSource, BytesSpec, Compiler, ElemTy, Enc, Field, InstKind, Process, Repeat, Result, SwitchFallback,
+    UserSize,
+};
+
+impl Compiler<'_> {
+    /// `_write` and `_to_bytes` of type `tid`.
+    pub(crate) fn emit_write(&self, tid: usize) -> TokenStream {
+        let rt = quote!(::kaitai_rt);
+        let to_bytes = quote! {
+            /// The struct, serialized.
+            pub fn _to_bytes(&self) -> #rt::Result<#rt::__alloc::vec::Vec<u8>> {
+                let mut w = #rt::Writer::new();
+                self._write(&mut w)?;
+                Ok(w.finish())
+            }
+        };
+        match self.write_body(tid) {
+            Ok(body) => quote! {
+                /// Serializes the struct: the counterpart of `read`.
+                pub fn _write(&self, io: &mut #rt::Writer) -> #rt::Result<()> {
+                    #body
+                    Ok(())
+                }
+                #to_bytes
+            },
+            Err(e) => {
+                self.late_warning(format!("{}: cannot be written ({})", self.label(tid), e.0));
+                let why = e.0;
+                quote! {
+                    /// This type cannot be written (see the error).
+                    pub fn _write(&self, io: &mut #rt::Writer) -> #rt::Result<()> {
+                        Err(#rt::Error::WriteUnsupported(#why))
+                    }
+                    #to_bytes
+                }
+            }
+        }
+    }
+
+    fn write_body(&self, tid: usize) -> Result<TokenStream> {
+        let ti = &self.types[tid];
+        let what = format!("{}: write", self.label(tid));
+        if let Some(inst) = ti.instances.iter().find(|i| matches!(i.kind, InstKind::Parse { .. })) {
+            bail!("instance `{}` is read from the stream, and not stored", inst.ks_id);
+        }
+        let cx = Cx { writing: true, ..Cx::for_self(tid, &ti.fields, &what, 0) };
+        let mut out = Vec::new();
+        for f in ti.fields.iter().filter(|f| !f.param) {
+            out.push(self.write_field(f, &cx)?);
+        }
+        Ok(quote!(#(#out)*))
+    }
+
+    /// Writes field `f` (condition, repetition, processing).
+    fn write_field(&self, f: &Field, cx: &Cx) -> Result<TokenStream> {
+        let fid = names::field(&f.ks_id);
+        let repeated = !matches!(f.repeat, Repeat::None);
+        // In a repetition, `_index` is the number of elements before (`_v`).
+        let one = self.write_one(f, quote!(x), &Cx { in_repeat: repeated, ..*cx })?;
+        let body = |y: TokenStream| match f.repeat {
+            Repeat::None => quote!({ let x = #y; #one }),
+            _ => quote!({
+                let _all = &(#y)[..];
+                for (_i, x) in _all.iter().enumerate() {
+                    let _v = &_all[.._i];
+                    #one
+                }
+            }),
+        };
+        Ok(if f.cond.is_some() {
+            let inner = body(quote!(x));
+            quote!(if let ::core::option::Option::Some(x) = &self.#fid { #inner })
+        } else {
+            body(quote!(&self.#fid))
+        })
+    }
+
+    /// One element of field `f`, from a reference `x`.
+    fn write_one(&self, f: &Field, x: TokenStream, cx: &Cx) -> Result<TokenStream> {
+        let name = f.ks_id.as_str();
+        let Some(p) = &f.process else { return self.write_elem(&f.elem, x, name, cx) };
+        // Processed: `x` holds the decoded bytes; encode them back.
+        let rt = quote!(::kaitai_rt);
+        let raw = match p {
+            Process::Zlib => quote!(#rt::unprocess_zlib(&#x[..])?),
+            Process::Xor(k) => match self.expr(k, cx)? {
+                (k, crate::expr::ETy::Bytes) => quote!(#rt::process_xor_many(&#x[..], #k)),
+                _ => {
+                    let k = self.int_expr(k, cx)?;
+                    quote!(#rt::process_xor_one(&#x[..], (#k) as u8))
+                }
+            },
+            Process::Rol { amount, right } => {
+                let n = self.int_expr(amount, cx)?;
+                // The inverse rotation.
+                let n = if *right { quote!((#n)) } else { quote!((-(#n))) };
+                quote!(#rt::process_rotate_left(&#x[..], #n))
+            }
+            Process::Custom { path, .. } => bail!("custom processor `{}` has no inverse", path.join(".")),
+        };
+        let write = match &f.elem {
+            ElemTy::User { size: Some(size), .. } => self.write_sized(quote!(_raw), size, name, cx)?,
+            ElemTy::Switch(sid) => match &self.switches[*sid].size {
+                Some(size) => self.write_sized(quote!(_raw), size, name, cx)?,
+                None => quote!(io.write_bytes(&_raw);),
+            },
+            ElemTy::Bytes(spec) | ElemTy::Str(spec, _) => self.write_bytes(quote!(&_raw[..]), spec, name, cx)?,
+            _ => bail!("`{name}`: unexpected processed type"),
+        };
+        Ok(quote!({ let _raw = #raw; #write }))
+    }
+
+    /// An element from a reference `x`.
+    fn write_elem(&self, elem: &ElemTy, x: TokenStream, name: &str, cx: &Cx) -> Result<TokenStream> {
+        let rt = quote!(::kaitai_rt);
+        Ok(match elem {
+            ElemTy::Prim(p) => match &p.dyn_methods {
+                Some((le, be)) => {
+                    let (le, be) = (writer(le), writer(be));
+                    quote!(if self._is_le { io.#le(*#x) } else { io.#be(*#x) })
+                }
+                None => {
+                    let m = writer(&p.method);
+                    quote!(io.#m(*#x);)
+                }
+            },
+            ElemTy::Bits(n, e) => {
+                let m = ident(if *e == crate::Endian::Be { "write_bits_int_be" } else { "write_bits_int_le" });
+                quote!(io.#m(#n, *#x as u64);)
+            }
+            ElemTy::Bytes(spec) => self.write_bytes(quote!(&(#x)[..]), spec, name, cx)?,
+            ElemTy::Str(spec, enc) => {
+                let s = quote!(::core::convert::AsRef::<str>::as_ref(#x));
+                let b = match enc {
+                    Enc::Utf8 => quote!(#s.as_bytes()),
+                    Enc::Decoded(e) => {
+                        let e = ident(e);
+                        quote!(&#rt::encode(#s, #rt::Encoding::#e)?[..])
+                    }
+                    Enc::Label(l) => quote!(&#rt::encode_label(#s, #l)?[..]),
+                };
+                self.write_bytes(b, spec, name, cx)?
+            }
+            ElemTy::Enum { src, .. } => {
+                let v = match &**src {
+                    ElemTy::Prim(p) => {
+                        let t = ident(p.rust);
+                        quote!(((#x).to_i64() as #t))
+                    }
+                    _ => quote!(((#x).to_i64() as u64)),
+                };
+                let inner = self.write_elem(src, quote!(&_e), name, cx)?;
+                quote!({ let _e = #v; #inner })
+            }
+            ElemTy::User { size, .. } => match size {
+                None => quote!((#x)._write(io)?;),
+                Some(UserSize::Size(e)) => {
+                    // The substream's size bounds what the type writes.
+                    let n = self.int_expr(e, cx)?;
+                    quote!({
+                        let _n = #rt::to_usize(#n)?;
+                        let mut _w = #rt::Writer::bounded(_n);
+                        (#x)._write(&mut _w)?;
+                        io.write_bytes_sized(&_w.finish(), _n, ::core::option::Option::None, ::core::option::Option::Some(0), #name)?;
+                    })
+                }
+                Some(size) => {
+                    let sized = self.write_sized(quote!(_b), size, name, cx)?;
+                    quote!({
+                        let mut _w = #rt::Writer::new();
+                        (#x)._write(&mut _w)?;
+                        let _b = _w.finish();
+                        #sized
+                    })
+                }
+            },
+            ElemTy::Switch(sid) => {
+                let sw = &self.switches[*sid];
+                let n = ident(&sw.rust_name);
+                let mut arms = Vec::new();
+                for (v, e) in &sw.variants {
+                    let v = ident(v);
+                    let w = self.write_elem(e, quote!(y), name, cx)?;
+                    arms.push(quote!(#n::#v(y) => { #w }));
+                }
+                match sw.fallback {
+                    SwitchFallback::Raw => arms.push(quote!(#n::Raw(b) => io.write_bytes(b),)),
+                    SwitchFallback::Unmatched => arms.push(quote!(#n::Unmatched => {})),
+                    SwitchFallback::Default(_) => {}
+                }
+                let body = quote!(match #x { #(#arms)* });
+                match &sw.size {
+                    None => body,
+                    Some(size) => {
+                        let sized = self.write_sized(quote!(_b), size, name, cx)?;
+                        quote!({
+                            let _b = {
+                                let io = &mut #rt::Writer::new();
+                                #body
+                                ::core::mem::take(io).finish()
+                            };
+                            #sized
+                        })
+                    }
+                }
+            }
+            ElemTy::Stream => bail!("`{name}`: a stream cannot be written"),
+        })
+    }
+
+    /// Writes `b` (a `Vec<u8>` local) in a sized substream.
+    fn write_sized(&self, b: TokenStream, size: &UserSize, name: &str, cx: &Cx) -> Result<TokenStream> {
+        Ok(match size {
+            UserSize::Size(e) => {
+                let n = self.int_expr(e, cx)?;
+                // What the type did not read is lost: zeros.
+                quote!(io.write_bytes_sized(&#b, ::kaitai_rt::to_usize(#n)?, ::core::option::Option::None, ::core::option::Option::Some(0), #name)?;)
+            }
+            UserSize::Eos => quote!(io.write_bytes(&#b);),
+            UserSize::Bytes(spec) => self.write_bytes(quote!(&#b[..]), spec, name, cx)?,
+        })
+    }
+
+    /// Writes bytes `b` (a `&[u8]` expression) as `spec` reads them.
+    fn write_bytes(&self, b: TokenStream, spec: &BytesSpec, name: &str, cx: &Cx) -> Result<TokenStream> {
+        let none = quote!(::core::option::Option::None);
+        Ok(match &spec.source {
+            BytesSource::Owned => bail!("`{name}`: internal error: owned bytes are never written"),
+            BytesSource::Contents(_) => quote!(io.write_bytes(#b);),
+            // To the end of the substream: then the terminator, then the padding.
+            BytesSource::Eos => {
+                let term = match spec.terminate {
+                    Some((t, false)) => {
+                        let t = vec![t; spec.term_width as usize];
+                        quote!(io.write_term_if_room(&[#(#t),*]);)
+                    }
+                    _ => quote!(),
+                };
+                let pad = spec.pad_right.map(|p| quote!(io.pad_to_limit(#p);));
+                quote!(io.write_bytes(#b); #term #pad)
+            }
+            BytesSource::Size(e) => {
+                let n = self.int_expr(e, cx)?;
+                let term = match spec.terminate {
+                    Some((t, false)) => {
+                        let t = vec![t; spec.term_width as usize];
+                        quote!(::core::option::Option::Some(&[#(#t),*][..]))
+                    }
+                    _ => none.clone(),
+                };
+                // A terminated value is padded (with `pad-right`, or zeros).
+                let pad = match (spec.pad_right, spec.terminate) {
+                    (Some(p), _) => quote!(::core::option::Option::Some(#p)),
+                    (None, Some(_)) => quote!(::core::option::Option::Some(0)),
+                    (None, None) => none,
+                };
+                quote!(io.write_bytes_sized(#b, ::kaitai_rt::to_usize(#n)?, #term, #pad, #name)?;)
+            }
+            BytesSource::Term { term, include, consume, eos_error } => {
+                self.write_term(b, &[*term], *include, *consume, *eos_error)
+            }
+            BytesSource::TermMulti { term, include, consume, eos_error } => {
+                self.write_term(b, term, *include, *consume, *eos_error)
+            }
+        })
+    }
+}
+
+impl Compiler<'_> {
+    /// Bytes read up to a terminator. The terminator is in the value
+    /// (`include`), or belongs to the next field (`consume: false`); with
+    /// `eos-error: false` it is only written if the substream has room.
+    fn write_term(&self, b: TokenStream, term: &[u8], include: bool, consume: bool, eos_error: bool) -> TokenStream {
+        let t = match (include, consume, eos_error) {
+            (true, ..) => quote!(),
+            (false, false, _) => {
+                let if_room = !eos_error;
+                quote!(io.write_term_pending(&[#(#term),*], #if_room);)
+            }
+            (false, true, true) => quote!(io.write_bytes(&[#(#term),*]);),
+            (false, true, false) => quote!(io.write_term_if_room(&[#(#term),*]);),
+        };
+        quote!(io.write_bytes(#b); #t)
+    }
+}
+
+/// `read_u4le` -> `write_u4le`.
+fn writer(read: &str) -> proc_macro2::Ident {
+    ident(&read.replacen("read_", "write_", 1))
+}
