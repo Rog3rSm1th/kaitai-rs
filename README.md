@@ -127,3 +127,8 @@ cargo clippy --workspace --all-targets
 | `ksc-rs`, `kaitai-cli` | the `ksc-rs` and `kaitai` binaries |
 | `kaitai-formats`, `kaitai-wasm` | the compiled gallery and its registry; the Web IDE's WebAssembly module |
 | `kaitai-tests`, `kaitai-conformance` | end-to-end tests; the official test suite |
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT), at your option.
