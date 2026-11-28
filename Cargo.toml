@@ -39,3 +39,12 @@ debug = "line-tables-only"
 [profile.dev.build-override]
 # Build scripts run the .ksy compiler on hundreds of files.
 opt-level = 2
+
+# The WebAssembly module of the Web IDE (web/build.sh): small to download.
+[profile.wasm]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

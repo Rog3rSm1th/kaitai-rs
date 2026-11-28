@@ -87,11 +87,13 @@ running entirely in the browser (nothing is uploaded):
 
 ```console
 $ rustup target add wasm32-unknown-unknown
-$ web/build.sh                       # builds web/kaitai_wasm.wasm (~9.5 MB)
+$ web/build.sh                       # builds web/kaitai_wasm.wasm (7.5 MB, 1.9 MB gzipped)
 $ python3 -m http.server -d web 8000 # then open http://localhost:8000
 ```
 
-`?sample` opens a generated PNG, `?url=<file>` a file next to the page. The
+The page downloads the gzipped module and inflates it itself
+(`DecompressionStream`), so it stays small even on servers that do not
+compress. `?sample` opens a generated PNG, `?url=<file>` a file next to the page. The
 WebAssembly module (`kaitai-wasm`) has a plain C ABI and embeds the gallery
 sources (for the editor and imports); parsing runs in a Web Worker.
 

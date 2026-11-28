@@ -9,9 +9,21 @@ let wasm = null;
 let file = null; // {data, name}
 let data = null; // [ptr, len] of the file in wasm memory
 
+/// The module, downloaded gzipped (4x smaller) when the browser can inflate it.
+async function fetchModule() {
+  try {
+    const res = await fetch('kaitai_wasm.wasm.gz');
+    if (res.ok && typeof DecompressionStream !== 'undefined') {
+      return await new Response(res.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+    }
+  } catch {
+    // Not there, or already inflated by the server: use the plain file.
+  }
+  return (await fetch('kaitai_wasm.wasm')).arrayBuffer();
+}
+
 async function load() {
-  const res = await fetch('kaitai_wasm.wasm');
-  const { instance } = await WebAssembly.instantiate(await res.arrayBuffer(), {});
+  const { instance } = await WebAssembly.instantiate(await fetchModule(), {});
   wasm = instance.exports;
   data = file ? put(file.data) : null;
 }
