@@ -1,6 +1,9 @@
 fn main() {
     // Formats written for these tests.
     kaitai_codegen::build::compile_dir("formats");
+    // `_tree` methods (kaitai_rt::tree).
+    let tree = kaitai_codegen::Options { tree: true, ..Default::default() };
+    kaitai_codegen::build::compile_with("formats/tree/tree.ksy", &tree);
     // Formats of the official gallery (submodule).
     let gallery = std::path::Path::new("../../vendor/kaitai_struct_formats");
     for f in ["image/png.ksy", "image/gif.ksy", "network/tcp_segment.ksy", "network/udp_datagram.ksy"] {

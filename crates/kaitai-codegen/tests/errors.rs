@@ -98,3 +98,55 @@ fn type_errors_in_expressions() {
         "expected an integer, found string",
     );
 }
+
+#[test]
+fn invalid_case_keys() {
+    let sw = |on: &str, key: &str| {
+        format!("meta: {{id: t}}\nseq:\n  - {{id: k, {on}}}\n  - id: v\n    type:\n      switch-on: k\n      cases:\n        {key}: u1\n")
+    };
+    assert_err(&sw("type: u1", "'18446744073709551616'"), "out of range");
+    assert_err(&sw("type: u1", "'-k'"), "not a constant");
+    assert_err(&sw("type: u1", "'k + 1'"), "does not match");
+    assert_err(&sw("size: 2", "'[1, k]'"), "not a byte array");
+}
+
+#[test]
+fn invalid_types_in_keys() {
+    let t = "meta: {id: t}\nseq:\n  - {id: n, type: u1}\n";
+    assert_err(&format!("{t}instances:\n  i:\n    io: n\n    pos: 0\n    type: u1\n"), "`io` must be a stream");
+    assert_err(&format!("{t}  - id: d\n    size: 1\n    process: xor(1.5)\n"), "xor key must be an integer or bytes");
+    assert_err(&format!("{t}  - id: d\n    size: 1\n    process: my_fx(_io)\n"), "custom processor argument");
+    assert_err(
+        &format!("{t}  - id: c\n    type: child(n)\ntypes:\n  child:\n    params:\n      - {{id: a, type: 'u1[]'}}\n    seq: []\n"),
+        "expects an array",
+    );
+}
+
+#[test]
+fn inherited_endianness_without_caller() {
+    assert_err(
+        "meta: {id: t}\nseq:\n  - {id: c, type: child}\n  - {id: g, type: 'child::grand'}\ntypes:\n  child:\n    meta: {endian: {switch-on: 1, cases: {1: le}}}\n    seq:\n      - {id: g, type: grand}\n    types:\n      grand:\n        seq: [{id: x, type: u2}]\n",
+        "computed endianness",
+    );
+}
+
+#[test]
+fn invalid_expressions() {
+    let v = |e: &str| {
+        format!("meta: {{id: t}}\nseq:\n  - {{id: n, type: u1}}\n  - {{id: s, size: 2, type: str, encoding: UTF-8}}\ninstances:\n  i:\n    value: '{e}'\n")
+    };
+    for (e, msg) in [
+        ("18446744073709551616", "too large"),
+        ("[1, [2]]", "arrays must hold"),
+        ("f\"{_io}\"", "cannot interpolate"),
+        ("n[0]", "cannot index"),
+        ("(n + 1)._sizeof", "only supported on fields"),
+        ("n.as<s>", "cannot cast"),
+        ("_ + 1", "`_` can only be used"),
+        ("_index", "only be used inside a repeat"),
+        ("_root.foo", "unknown field `foo`"),
+        ("i + 1", "recursive"),
+    ] {
+        assert_err(&v(e), msg);
+    }
+}

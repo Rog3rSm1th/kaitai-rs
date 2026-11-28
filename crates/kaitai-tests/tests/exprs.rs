@@ -23,4 +23,9 @@ fn expressions() {
     assert_eq!(e.arr.len(), 7);
     assert_eq!(e.last_check, Some(&[0xee][..]));
     assert_eq!(e.neg.len(), 2);
+    assert_eq!(e.bit_not().unwrap(), !11);
+    assert_eq!(e.greeting().unwrap(), "x11y3");
+    assert_eq!(e.pick().unwrap(), "big!");
+    assert_eq!((e.counts_or_none().unwrap(), e.none_or_counts().unwrap()), (&[1, 5, 9][..], &[][..]));
+    assert_eq!(e.fixed_size().unwrap(), 6);
 }

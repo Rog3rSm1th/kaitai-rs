@@ -118,7 +118,9 @@ The official format gallery and test suite are git submodules: clone with
 
 `cargo test` runs the compiler, runtime and conformance tests (about a minute
 from scratch). `cargo test --workspace` also compiles the whole gallery, the
-CLI and the WebAssembly module.
+CLI and the WebAssembly module. `scripts/coverage.sh` measures the line coverage of `cargo
+test`, build scripts included (about 92%; needs `rustup component add
+llvm-tools`).
 
 ## Status
 

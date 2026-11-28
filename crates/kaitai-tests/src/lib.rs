@@ -53,7 +53,12 @@ pub mod exprs {
     kaitai_rt::include_ksy!("exprs");
 }
 
-/// Formats from the official gallery (CC0-1.0), copied verbatim.
+/// Compiled with `Options::tree`.
+pub mod tree {
+    kaitai_rt::include_ksy!("tree");
+}
+
+/// Formats from the official gallery (submodule).
 pub mod tcp_segment {
     kaitai_rt::include_ksy!("tcp_segment");
 }

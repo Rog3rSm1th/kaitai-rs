@@ -1,31 +1,22 @@
-//! `ksc-rs file.ksy [-o output.rs] [-I dir]...`
+//! `ksc-rs file.ksy [-o output.rs] [-I dir]... [--tree]`
 
-use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: ksc-rs <file.ksy> [-o <output.rs>] [-I <import dir>]... [--tree]";
 
 fn main() -> ExitCode {
+    let (mut input, mut output, mut opts) = (None, None, kaitai_codegen::Options::default());
     let mut args = std::env::args().skip(1);
-    let mut input = None;
-    let mut output = None;
-    let mut opts = kaitai_codegen::Options::default();
     while let Some(a) = args.next() {
         match a.as_str() {
-            "-o" | "--output" => output = args.next(),
+            "-o" | "--output" if output.is_none() => output = args.next(),
+            "-I" | "--import-path" => opts.import_paths.extend(args.next().map(Into::into)),
             "--tree" => opts.tree = true,
-            "-I" | "--import-path" => match args.next() {
-                Some(p) => opts.import_paths.push(PathBuf::from(p)),
-                None => {
-                    eprintln!("{USAGE}");
-                    return ExitCode::from(2);
-                }
-            },
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return ExitCode::SUCCESS;
             }
-            _ if input.is_none() => input = Some(a),
+            _ if input.is_none() && !a.starts_with('-') => input = Some(a),
             _ => {
                 eprintln!("unexpected argument: {a}\n{USAGE}");
                 return ExitCode::from(2);
@@ -36,25 +27,24 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
-    match kaitai_codegen::compile_file_with(&input, &opts) {
-        Ok(out) => {
-            for w in &out.warnings {
-                eprintln!("warning: {w}");
-            }
-            match output {
-                Some(path) => {
-                    if let Err(e) = std::fs::write(&path, out.code) {
-                        eprintln!("cannot write {path}: {e}");
-                        return ExitCode::FAILURE;
-                    }
-                }
-                None => print!("{}", out.code),
-            }
-            ExitCode::SUCCESS
-        }
+    let out = match kaitai_codegen::compile_file_with(&input, &opts) {
+        Ok(out) => out,
         Err(e) => {
             eprintln!("error: {e}");
-            ExitCode::FAILURE
+            return ExitCode::FAILURE;
+        }
+    };
+    for w in &out.warnings {
+        eprintln!("warning: {w}");
+    }
+    match output {
+        None => print!("{}", out.code),
+        Some(path) => {
+            if let Err(e) = std::fs::write(&path, out.code) {
+                eprintln!("cannot write {path}: {e}");
+                return ExitCode::FAILURE;
+            }
         }
     }
+    ExitCode::SUCCESS
 }

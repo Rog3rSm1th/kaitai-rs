@@ -29,7 +29,26 @@ seq:
     if: idx.last == 2 and arr[0] == 7 and not (a == 0)
   - id: neg
     size: -(-2)
+instances:
+  bit_not:
+    value: ~a
+  greeting:
+    value: '"x" + a.to_s + "y" + b.to_s'
+  pick:
+    value: 'a > 10 ? "big" + "!" : "small"'
+  counts_or_none:
+    value: 'a > 10 ? hdr.counts : []'
+  none_or_counts:
+    value: 'a > 10 ? [] : hdr.counts'
+  fixed_size:
+    value: sizeof<fixed>
 types:
+  fixed:
+    seq:
+      - id: three
+        type: u2
+        repeat: expr
+        repeat-expr: 3
   hdr:
     seq:
       - id: n

@@ -364,7 +364,10 @@ impl Compiler<'_> {
             // which keeps track of where the struct comes from.
             (InstKind::Value { expr, cond, enum_id: None }, Some(r))
                 if r.to_string() == "self"
-                    && matches!(self.value_result(expr, cx)?.1, ETy::User(_) | ETy::Array(_)) =>
+                    && matches!(
+                        self.value_result(expr, &Cx { depth: cx.depth + 1, ..*cx })?.1,
+                        ETy::User(_) | ETy::Array(_)
+                    ) =>
             {
                 let icx = Cx { underscore: None, in_repeat: false, depth: cx.depth + 1, ..*cx };
                 let (t, ety) = self.expr(expr, &icx)?;
