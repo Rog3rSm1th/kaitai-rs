@@ -1,7 +1,7 @@
 # AGENTS.md
 
-Guide for AI coding agents working on kaitai-rs. Read it before changing
-code; `README.md` is the user-facing documentation.
+Guide for AI coding agents working on kaitai-rs: read it before changing
+code. To help someone *use* kaitai-rs, read [docs/usage.md](docs/usage.md).
 
 ## What this is
 
@@ -69,61 +69,15 @@ inputs change: `touch crates/<crate>/build.rs` to force it.
 - **Everything in English**: code, comments, docs, error messages, commit
   messages. One commit per stable step; message = what and why.
 
-## How the compiler works (`crates/kaitai-codegen`)
+## Where to read more
 
-1. **Load** (`lib.rs`): parse YAML (`kaitai-ksy`), `load_imports` (relative
-   to the file, then `Options::import_paths`; `Options::files` is an
-   in-memory file system checked first).
-2. **Resolve**: `Compiler::new` collects types, enums and names;
-   `resolve_fields` turns each `seq`/`instances`/`params` entry into a
-   `Field` with an `ElemTy` (`Prim`, `Bits`, `Bytes`, `Str`, `User`, `Enum`,
-   `Switch`, `Stream`), `Repeat`, `cond`, `process`, `valid`;
-   `resolve_struct_params`, `box_recursion` (recursive types get `Box`),
-   `compute_parents`.
-3. **Emit** (`run`): a fixed point. Emitting expressions discovers what each
-   type needs from its context, which changes signatures, so `emit()` runs
-   again until nothing changes:
-   - `ctx_params`: implicit parameters for `_parent.x` / `_root.x`, as
-     `CtxKind::Stored` (scalar copied into the struct), `Ref` (borrowed
-     while parsing) or `MethodArg` (`lazy_args`: passed to instance methods);
-   - `io_needed` / `stores_io`: a type keeps `_io`/`_root_io` only if a
-     method or an expression uses them;
-   - `inst_uses`, `cached` (instances computed while parsing).
-   Then `syn` + `prettyplease` format the output.
-4. **Expressions** (`expr.rs`): `Compiler::expr(&Expr, &Cx) -> (TokenStream, ETy)`.
-   `ETy` is the static type of an expression (`Int`, `Float`, `Bool`, `Str`,
-   `Bytes`, `Enum`, `User`, `Array`, `Io`, …); `Cx` is the context (current
-   type, fields read so far, `self_mode` inside instance methods, …).
-   Integers are `i64` with Kaitai semantics (`kaitai_rt::ops::div/modulo`).
-
-Options: `tree` adds `_tree(&self, ctx, root) -> tree::Value` (with byte
-spans) to every type; `kst` (hidden) adds what the conformance harness
-compares.
-
-## The interpreter (`crates/kaitai-codegen/src/interp.rs`)
-
-`interpret(src, path, data, &options, &mut tree::Ctx)` runs steps 1–2 above,
-then executes the resolved model: objects in an arena (`Obj` with `parent`,
-`root`, fields, lazily evaluated instances), streams as windows on shared
-buffers, values as `V`. It must build **exactly the same `tree::Value`** as
-compiled `_tree` methods (field order, processed fields as bytes + parsed,
-spans); `kaitai_formats::tree_diff` is the comparison. When changing a
-semantic in one engine, change the other and check both conformance tests
-and `KAITAI_INTERP=1 real_files`.
-
-## Common tasks
-
-- **Support a new `.ksy` feature**: resolve it in `lib.rs`, emit it in
-  `emit.rs`/`expr.rs`, interpret it in `interp.rs`; add a format in
-  `crates/kaitai-tests/formats/` + a test; error cases go in
-  `crates/kaitai-codegen/tests/errors.rs`. Then run the gallery and
-  conformance checks above.
-- **Runtime helper**: `crates/kaitai-rt/src/lib.rs`; anything called per
-  field by generated code is `#[inline]` (no cross-crate inlining otherwise).
-- **Web IDE**: `web/app.js` (UI), `web/worker.js` (calls into wasm),
-  `crates/kaitai-wasm/src/lib.rs` (exports; results are JSON strings read via
-  `kaitai_result_ptr/len`). Rebuild with `web/build.sh`.
-- **Performance**: measure with `examples/bench.rs` before and after.
+- [docs/contributing.md](docs/contributing.md): design decisions (what not
+  to "fix"), the compiler pipeline and fixed point, context values
+  (`_parent`/`_root`), a **feature → function map** (resolution, code
+  generation, interpreter), test layers, debugging recipes, adding a feature.
+- [docs/usage.md](docs/usage.md): what users get: the generated API
+  (`.ksy` → Rust types), errors, trees, the interpreter API, the CLIs, the
+  Web IDE. Update it when a change is visible to users.
 
 ## Gotchas
 

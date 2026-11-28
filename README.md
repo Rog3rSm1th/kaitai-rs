@@ -4,6 +4,15 @@ A Rust rewrite of [Kaitai Struct](https://kaitai.io/): a `.ksy` -> Rust
 compiler that runs straight from `build.rs` (no Java), generating **zero-copy**
 parsers (`&'a [u8]`, `&'a str`, no `Rc`/`RefCell`).
 
+## Documentation
+
+- [docs/usage.md](docs/usage.md): using kaitai-rs (setup, the generated API,
+  errors, interpreter, CLIs, Web IDE)
+- [docs/contributing.md](docs/contributing.md): how it works inside, where
+  each feature lives, tests, debugging
+- [AGENTS.md](AGENTS.md) and [llms.txt](llms.txt): entry points for AI
+  assistants
+
 ## Usage
 
 ```toml
@@ -134,9 +143,6 @@ The official format gallery and test suite are git submodules: clone with
 | `kaitai-wasm` | WebAssembly interface of `kaitai-formats` and of the interpreter, for the Web IDE (`web/`) |
 | `kaitai-tests` | End-to-end tests (`formats/*.ksy` compiled by `build.rs`) |
 | `kaitai-conformance` | Runs the official test specs of `vendor/kaitai_struct_tests` (submodule) |
-
-Contributors and AI agents: see `AGENTS.md` (architecture, invariants,
-commands).
 
 `cargo test` runs the compiler, runtime and conformance tests (about a minute
 from scratch). `cargo test --workspace` also compiles the whole gallery, the
