@@ -169,7 +169,7 @@ fn show(args: &Args, file: &str, f: &Format, tree: &Value) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if args.json {
-        let _ = writeln!(out, "{}", render::json(tree));
+        let _ = writeln!(out, "{}", tree.to_json());
         return ExitCode::SUCCESS;
     }
     let color = args.color.unwrap_or_else(|| std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none());

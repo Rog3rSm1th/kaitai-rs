@@ -6,9 +6,8 @@
 //! [`kaitai_result_len`].
 
 use std::cell::RefCell;
-use std::fmt::Write as _;
 
-use kaitai_rt::tree::{Ctx, FieldKind, Value};
+use kaitai_rt::tree::{json_str, Ctx};
 
 thread_local! {
     static RESULT: RefCell<String> = const { RefCell::new(String::new()) };
@@ -104,14 +103,9 @@ pub fn formats_json() -> String {
 }
 
 /// Parses `data` with `format` (detected from the file name and the data
-/// when empty). Result: `{"format": {...}, "tree": node}` or
-/// `{"error": "...", "tried": [{"id", "error"}]}`.
-///
-/// A node is `{"k": kind, "v": value, "s": [start, end] | null}`, kinds being
-/// `int`, `float`, `bool`, `str`, `bytes` (`v`: hex, `len`), `enum` (`v`:
-/// name, `n`: value), `struct` (`t`: type, `f`: fields `{"name", "kind",
-/// ...node}`), `list` (`v`: nodes), `null`, `error`, `truncated`,
-/// `context`, `more` (`v`: count left out).
+/// when empty). Result: `{"format": {...}, "tree": node}` (see
+/// `kaitai_rt::tree::Value::to_json`) or `{"error": "...", "tried": [{"id",
+/// "error"}]}`.
 pub fn parse_json(data: &[u8], name: &str, format: &str, instances: bool) -> String {
     let tried = if format.is_empty() {
         let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
@@ -137,7 +131,7 @@ pub fn parse_json(data: &[u8], name: &str, format: &str, instances: bool) -> Str
                 out.push_str(",\"path\":");
                 json_str(f.path, &mut out);
                 out.push_str("},\"tree\":");
-                node(&tree, None, &mut out);
+                out.push_str(&tree.to_json());
                 out.push('}');
                 return out;
             }
@@ -155,114 +149,6 @@ pub fn parse_json(data: &[u8], name: &str, format: &str, instances: bool) -> Str
     }
     let msg = if tried.is_empty() { "no format matches the file name or signature" } else { "not recognized" };
     format!("{{\"error\":\"{msg}\",\"tried\":[{errors}]}}")
-}
-
-fn json_str(s: &str, out: &mut String) {
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
-
-fn span(s: Option<(usize, usize)>, out: &mut String) {
-    match s {
-        Some((a, b)) => {
-            let _ = write!(out, "[{a},{b}]");
-        }
-        None => out.push_str("null"),
-    }
-}
-
-/// Writes a node; `s` is the span known from the enclosing field.
-fn node(v: &Value, s: Option<(usize, usize)>, out: &mut String) {
-    let s = match v {
-        Value::Struct(st) => st.span.or(s),
-        _ => s,
-    };
-    out.push_str("{\"s\":");
-    span(s, out);
-    out.push_str(",\"k\":");
-    match v {
-        Value::Int(i) => {
-            let _ = write!(out, "\"int\",\"v\":\"{i}\"");
-        }
-        Value::Float(f) => {
-            let _ = write!(out, "\"float\",\"v\":\"{f}\"");
-        }
-        Value::Bool(b) => {
-            let _ = write!(out, "\"bool\",\"v\":{b}");
-        }
-        Value::Str(st) => {
-            out.push_str("\"str\",\"v\":");
-            json_str(st, out);
-        }
-        Value::Bytes { len, head } => {
-            let hex: String = head.iter().map(|b| format!("{b:02x}")).collect();
-            let _ = write!(out, "\"bytes\",\"v\":\"{hex}\",\"len\":{len}");
-        }
-        Value::Enum { name, value } => {
-            out.push_str("\"enum\",\"v\":");
-            match name {
-                Some(n) => json_str(n, out),
-                None => out.push_str("null"),
-            }
-            let _ = write!(out, ",\"n\":\"{value}\"");
-        }
-        Value::Struct(st) => {
-            out.push_str("\"struct\",\"t\":");
-            json_str(st.type_name, out);
-            out.push_str(",\"f\":[");
-            for (i, f) in st.fields.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                out.push_str("{\"name\":");
-                json_str(f.name, out);
-                let kind = match f.kind {
-                    FieldKind::Seq => "seq",
-                    FieldKind::Param => "param",
-                    FieldKind::Instance => "instance",
-                    FieldKind::Processed => "processed",
-                };
-                let _ = write!(out, ",\"kind\":\"{kind}\",\"node\":");
-                node(&f.value, f.span, out);
-                out.push('}');
-            }
-            out.push(']');
-        }
-        Value::List(items) => {
-            out.push_str("\"list\",\"v\":[");
-            for (i, it) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                node(it, None, out);
-            }
-            out.push(']');
-        }
-        Value::Null => out.push_str("\"null\""),
-        Value::Error(e) => {
-            out.push_str("\"error\",\"v\":");
-            json_str(e, out);
-        }
-        Value::Truncated => out.push_str("\"truncated\""),
-        Value::NeedsContext => out.push_str("\"context\""),
-        Value::More(n) => {
-            let _ = write!(out, "\"more\",\"v\":{n}");
-        }
-    }
-    out.push('}');
 }
 
 #[cfg(test)]

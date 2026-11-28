@@ -752,6 +752,128 @@ pub mod tree {
         pub fn or_error(r: crate::Result<Value>) -> Value {
             r.unwrap_or_else(|e| Value::Error(e.to_string()))
         }
+
+        /// The tree as JSON. A node is `{"s": [start, end] | null, "k":
+        /// kind, ...}`, kinds being `int`, `float` (`v`: the number as a
+        /// string), `bool`, `str`, `bytes` (`v`: hex, `len`), `enum` (`v`:
+        /// name, `n`: value), `struct` (`t`: type, `f`: `[{"name", "kind",
+        /// "node"}]`), `list` (`v`: nodes), `null`, `error` (`v`),
+        /// `truncated`, `context` and `more` (`v`: elements left out).
+        pub fn to_json(&self) -> String {
+            let mut out = String::new();
+            json_node(self, None, &mut out);
+            out
+        }
+    }
+
+    use std::fmt::Write as _;
+
+    /// Writes `s` as a JSON string.
+        pub fn json_str(s: &str, out: &mut String) {
+        out.push('"');
+        for c in s.chars() {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c if (c as u32) < 0x20 => {
+                    let _ = write!(out, "\\u{:04x}", c as u32);
+                }
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+    }
+
+    fn json_span(s: Option<(usize, usize)>, out: &mut String) {
+        match s {
+            Some((a, b)) => {
+                let _ = write!(out, "[{a},{b}]");
+            }
+            None => out.push_str("null"),
+        }
+    }
+
+    fn json_node(v: &Value, s: Option<(usize, usize)>, out: &mut String) {
+        let s = match v {
+            Value::Struct(st) => st.span.or(s),
+            _ => s,
+        };
+        out.push_str("{\"s\":");
+        json_span(s, out);
+        out.push_str(",\"k\":");
+        match v {
+            Value::Int(i) => {
+                let _ = write!(out, "\"int\",\"v\":\"{i}\"");
+            }
+            Value::Float(f) => {
+                let _ = write!(out, "\"float\",\"v\":\"{f}\"");
+            }
+            Value::Bool(b) => {
+                let _ = write!(out, "\"bool\",\"v\":{b}");
+            }
+            Value::Str(st) => {
+                out.push_str("\"str\",\"v\":");
+                json_str(st, out);
+            }
+            Value::Bytes { len, head } => {
+                let hex: String = head.iter().map(|b| format!("{b:02x}")).collect();
+                let _ = write!(out, "\"bytes\",\"v\":\"{hex}\",\"len\":{len}");
+            }
+            Value::Enum { name, value } => {
+                out.push_str("\"enum\",\"v\":");
+                match name {
+                    Some(n) => json_str(n, out),
+                    None => out.push_str("null"),
+                }
+                let _ = write!(out, ",\"n\":\"{value}\"");
+            }
+            Value::Struct(st) => {
+                out.push_str("\"struct\",\"t\":");
+                json_str(st.type_name, out);
+                out.push_str(",\"f\":[");
+                for (i, f) in st.fields.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    out.push_str("{\"name\":");
+                    json_str(f.name, out);
+                    let kind = match f.kind {
+                        FieldKind::Seq => "seq",
+                        FieldKind::Param => "param",
+                        FieldKind::Instance => "instance",
+                        FieldKind::Processed => "processed",
+                    };
+                    let _ = write!(out, ",\"kind\":\"{kind}\",\"node\":");
+                    json_node(&f.value, f.span, out);
+                    out.push('}');
+                }
+                out.push(']');
+            }
+            Value::List(items) => {
+                out.push_str("\"list\",\"v\":[");
+                for (i, it) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    json_node(it, None, out);
+                }
+                out.push(']');
+            }
+            Value::Null => out.push_str("\"null\""),
+            Value::Error(e) => {
+                out.push_str("\"error\",\"v\":");
+                json_str(e, out);
+            }
+            Value::Truncated => out.push_str("\"truncated\""),
+            Value::NeedsContext => out.push_str("\"context\""),
+            Value::More(n) => {
+                let _ = write!(out, "\"more\",\"v\":{n}");
+            }
+        }
+        out.push('}');
     }
 }
 
