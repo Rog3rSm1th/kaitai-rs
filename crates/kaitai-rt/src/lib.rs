@@ -435,6 +435,8 @@ macro_rules! write_prim {
 #[derive(Debug, Default, Clone)]
 pub struct Writer {
     buf: Vec<u8>,
+    /// Where the next bytes go (`seek` moves it, as instances do when read).
+    pos: usize,
     /// Bits not written yet (bit fields) and their count (< 8).
     bits: u8,
     bits_left: u8,
@@ -443,6 +445,9 @@ pub struct Writer {
     /// A terminator left in the stream (`consume: false`): written before
     /// the next bytes, unless they start with it (the next field reads it).
     pending: Vec<u8>,
+    /// Instances already written, by position (an instance may read its own
+    /// type again: writing it once is enough, and ends the recursion).
+    instances: alloc::collections::BTreeSet<(usize, &'static str)>,
 }
 
 impl Writer {
@@ -455,9 +460,28 @@ impl Writer {
         Writer { limit: Some(size), ..Writer::default() }
     }
 
-    /// Bytes written so far (pending bits excluded).
+    /// Position of the next bytes, pending terminator included.
     pub fn len(&self) -> usize {
-        self.buf.len() + self.pending.len()
+        self.pos + self.pending.len()
+    }
+
+    /// Position of the next bytes.
+    pub fn pos(&self) -> usize {
+        self.pos
+    }
+
+    /// Whether instance `key` (type and name) still has to be written at
+    /// `pos`; records it.
+    pub fn claim_instance(&mut self, pos: usize, key: &'static str) -> bool {
+        self.instances.insert((pos, key))
+    }
+
+    /// Moves to `pos` (an instance's `pos:`): later bytes overwrite or extend
+    /// the output, with zeros in any gap.
+    pub fn seek(&mut self, pos: usize) {
+        self.align_to_byte();
+        self.flush();
+        self.pos = pos;
     }
 
     pub fn is_empty(&self) -> bool {
@@ -473,7 +497,19 @@ impl Writer {
 
     fn flush(&mut self) {
         let p = core::mem::take(&mut self.pending);
-        self.buf.extend_from_slice(&p);
+        self.raw(&p);
+    }
+
+    /// Writes at the current position (overwriting, or extending).
+    fn raw(&mut self, b: &[u8]) {
+        if self.pos > self.buf.len() {
+            self.buf.resize(self.pos, 0);
+        }
+        let end = self.pos + b.len();
+        let overlap = end.min(self.buf.len()) - self.pos;
+        self.buf[self.pos..self.pos + overlap].copy_from_slice(&b[..overlap]);
+        self.buf.extend_from_slice(&b[overlap..]);
+        self.pos = end;
     }
 
     /// Appends whole bytes, after any pending bits or terminator.
@@ -486,7 +522,7 @@ impl Writer {
             self.flush();
         }
         self.pending.clear();
-        self.buf.extend_from_slice(b);
+        self.raw(b);
     }
 
     /// Writes pending bits, padded with zeros.
@@ -497,7 +533,7 @@ impl Writer {
             self.bits = 0;
             self.bits_left = 0;
             self.flush();
-            self.buf.push(b);
+            self.raw(&[b]);
         }
     }
 
@@ -537,9 +573,10 @@ impl Writer {
         self.bits |= if msb_first { bit << (7 - self.bits_left) } else { bit << self.bits_left };
         self.bits_left += 1;
         if self.bits_left == 8 {
-            self.buf.push(self.bits);
+            let b = self.bits;
             self.bits = 0;
             self.bits_left = 0;
+            self.raw(&[b]);
         }
     }
 
@@ -1465,6 +1502,16 @@ mod tests {
             assert_eq!(decode(&encode(text, enc).unwrap(), enc).unwrap(), text, "{enc:?}");
         }
         assert!(encode("€", Encoding::Latin1).is_err());
+        // Writing at a position (instances): gaps are zeros, bytes are overwritten.
+        let mut w = Writer::new();
+        w.write_bytes(b"abcd");
+        w.seek(6);
+        w.write_bytes(b"xy");
+        w.seek(1);
+        w.write_u1(b'B');
+        w.seek(8);
+        w.write_u1(b'!');
+        assert_eq!(w.finish(), b"aBcd\0\0xy!");
         assert_eq!(process_zlib(&unprocess_zlib(b"hello hello hello").unwrap()).unwrap(), b"hello hello hello");
     }
 

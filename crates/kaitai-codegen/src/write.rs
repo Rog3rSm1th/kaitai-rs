@@ -55,20 +55,47 @@ impl Compiler<'_> {
     fn write_body(&self, tid: usize) -> Result<TokenStream> {
         let ti = &self.types[tid];
         let what = format!("{}: write", self.label(tid));
-        if let Some(inst) = ti.instances.iter().find(|i| matches!(i.kind, InstKind::Parse { .. })) {
-            bail!("instance `{}` is read from the stream, and not stored", inst.ks_id);
-        }
         let cx = Cx { writing: true, ..Cx::for_self(tid, &ti.fields, &what, 0) };
         let mut out = Vec::new();
         for f in ti.fields.iter().filter(|f| !f.param) {
-            out.push(self.write_field(f, &cx)?);
+            let fid = names::field(&f.ks_id);
+            out.push(self.write_value(f, quote!((&self.#fid)), &cx)?);
+        }
+        // Instances read from the type's own stream at `pos:` are written
+        // back there, as read (the writer moves like the reader does).
+        for inst in &ti.instances {
+            let InstKind::Parse { field, pos, io } = &inst.kind else { continue };
+            let id = &inst.ks_id;
+            if io.is_some() {
+                bail!("instance `{id}` reads another stream (`io`)");
+            }
+            let Some(pos) = pos else { bail!("instance `{id}` has no `pos`") };
+            if !self.lazy_args_of(tid, id).is_empty() {
+                bail!("instance `{id}` needs context values");
+            }
+            let m = names::method(id);
+            let p = self.int_expr(pos, &cx)?;
+            // Cached instances return a reference already.
+            let value = if self.caches(tid, inst) { quote!(self.#m()?) } else { quote!(&self.#m()?) };
+            let write = self.write_value(field, quote!(_inst), &cx)?;
+            let key = format!("{}.{id}", self.label(tid));
+            out.push(quote!({
+                let _at = ::kaitai_rt::to_usize(#p)?;
+                if io.claim_instance(_at, #key) {
+                    let _inst = #value;
+                    let _back = io.pos();
+                    io.seek(_at);
+                    #write
+                    io.seek(_back);
+                }
+            }));
         }
         Ok(quote!(#(#out)*))
     }
 
-    /// Writes field `f` (condition, repetition, processing).
-    fn write_field(&self, f: &Field, cx: &Cx) -> Result<TokenStream> {
-        let fid = names::field(&f.ks_id);
+    /// Writes field `f` from a reference `base` to its value (condition,
+    /// repetition, processing).
+    fn write_value(&self, f: &Field, base: TokenStream, cx: &Cx) -> Result<TokenStream> {
         let repeated = !matches!(f.repeat, Repeat::None);
         // In a repetition, `_index` is the number of elements before (`_v`).
         let one = self.write_one(f, quote!(x), &Cx { in_repeat: repeated, ..*cx })?;
@@ -84,9 +111,9 @@ impl Compiler<'_> {
         };
         Ok(if f.cond.is_some() {
             let inner = body(quote!(x));
-            quote!(if let ::core::option::Option::Some(x) = &self.#fid { #inner })
+            quote!(if let ::core::option::Option::Some(x) = #base { #inner })
         } else {
-            body(quote!(&self.#fid))
+            body(base)
         })
     }
 
@@ -169,6 +196,7 @@ impl Compiler<'_> {
             }
             ElemTy::User { size, .. } => match size {
                 None => quote!((#x)._write(io)?;),
+                Some(UserSize::Size(e)) if uses_io(e) => quote!((#x)._write(io)?;),
                 Some(UserSize::Size(e)) => {
                     // The substream's size bounds what the type writes.
                     let n = self.int_expr(e, cx)?;
@@ -254,6 +282,11 @@ impl Compiler<'_> {
                 let pad = spec.pad_right.map(|p| quote!(io.pad_to_limit(#p);));
                 quote!(io.write_bytes(#b); #term #pad)
             }
+            // A size computed from the stream (`_io.size - _io.pos`): the
+            // value's length gives it back.
+            BytesSource::Size(e) if uses_io(e) && spec.terminate.is_none() && spec.pad_right.is_none() => {
+                quote!(io.write_bytes(#b);)
+            }
             BytesSource::Size(e) => {
                 let n = self.int_expr(e, cx)?;
                 let term = match spec.terminate {
@@ -296,6 +329,22 @@ impl Compiler<'_> {
             (false, true, false) => quote!(io.write_term_if_room(&[#(#term),*]);),
         };
         quote!(io.write_bytes(#b); #t)
+    }
+}
+
+/// Whether an expression reads the stream (`_io`).
+fn uses_io(e: &kaitai_expr::Expr) -> bool {
+    use kaitai_expr::{Expr, FPart};
+    match e {
+        Expr::Name(n) => n == "_io",
+        Expr::Unary { e, .. } | Expr::Attr { e, .. } | Expr::Cast { e, .. } => uses_io(e),
+        Expr::Binary { l, r, .. } => uses_io(l) || uses_io(r),
+        Expr::Ternary { cond, then, else_ } => uses_io(cond) || uses_io(then) || uses_io(else_),
+        Expr::Call { e, args, .. } => uses_io(e) || args.iter().any(uses_io),
+        Expr::Index { e, idx } => uses_io(e) || uses_io(idx),
+        Expr::Array(items) => items.iter().any(uses_io),
+        Expr::FString(parts) => parts.iter().any(|p| matches!(p, FPart::Expr(e) if uses_io(e))),
+        _ => false,
     }
 }
 

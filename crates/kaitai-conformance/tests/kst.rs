@@ -28,4 +28,15 @@ mod custom_processors {
     }
 }
 
+/// Whether a tree holds a value that could not be read (an instance).
+fn has_error(v: &kaitai_rt::tree::Value) -> bool {
+    use kaitai_rt::tree::Value;
+    match v {
+        Value::Error(_) => true,
+        Value::Struct(s) => s.fields.iter().any(|f| has_error(&f.value)),
+        Value::List(l) => l.iter().any(has_error),
+        _ => false,
+    }
+}
+
 include!(concat!(env!("OUT_DIR"), "/kst_tests.rs"));

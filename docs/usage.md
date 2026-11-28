@@ -286,15 +286,18 @@ std::fs::write("out.png", img._to_bytes()?)?;
   bytes after a terminator inside a fixed size (written as padding), the
   end of a sized substream its type does not read (zeros, or nothing for
   `size-eos`). Parsing the written bytes always gives the same object.
+- Instances read at `pos:` from the type's own stream are written back
+  there, as they were read (the writer moves like the reader). A size
+  computed from the stream (`_io.size - _io.pos`) is given by the value.
 - Not supported (the type's `_write` returns `Error::WriteUnsupported`, and
-  the compiler warns): data read by `pos:`/`io:` instances (not stored in the
-  struct), custom processors, sizes that depend on the stream or on context
-  values only known while parsing.
+  the compiler warns): instances reading another stream (`io:`), custom
+  processors, sizes depending on context values only known while parsing.
 
-On the official test suite, 241 of the 280 parsable specs can be written:
-207 give back identical bytes, all give back the same object. On real
-files, PNG, GIF, JPEG, OGG, Java class and WebP files are rewritten
-byte for byte.
+On the official test suite, 262 of the 280 parsable specs can be written:
+217 give back identical bytes, all give back the same object. On real
+files, PNG, GIF, JPEG, ZIP, gzip, OGG, Java class and WebP files are
+rewritten byte for byte; BMP, ICO and ICC profiles give back the same
+object (bytes the format does not describe are not kept).
 
 ## Errors
 
