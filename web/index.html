@@ -323,6 +323,15 @@ button.link { border: 0; background: none; color: var(--accent); font: inherit; 
 #hex:focus { outline: none; }
 .edited { box-shadow: inset 0 -2px var(--ok); }
 .gapb { background: var(--error-soft); }
+.foundb { background: var(--band-4); }
+#found { max-height: 132px; overflow: auto; margin: 2px 0 4px; border: 1px solid var(--border); background: var(--panel); font: 11.5px/22px var(--mono); }
+#found .item { display: flex; gap: 10px; padding: 0 8px; cursor: pointer; white-space: nowrap; }
+#found .item:hover { background: var(--row-hover); }
+#found .item.on { background: var(--accent-soft); color: var(--accent-text); }
+#found .off { margin: 0; min-width: 76px; }
+#found .id { color: var(--name); min-width: 110px; }
+#found .what { color: var(--muted); flex: 1; overflow: hidden; text-overflow: ellipsis; }
+#found button { font: 11px system-ui, sans-serif; padding: 0 8px; line-height: 18px; margin: 2px 0; }
 footer form { display: inline-flex; gap: 6px; margin-left: 10px; align-items: center; }
 footer input { font: 12px var(--mono); padding: 2px 6px; width: 220px; border: 1px solid var(--border-strong); border-radius: 2px; background: var(--panel); color: var(--text); }
 footer button { font: 11.5px system-ui, sans-serif; padding: 2px 9px; border: 1px solid var(--border-strong); border-radius: 2px; background: var(--panel); color: var(--text); cursor: pointer; }
@@ -395,7 +404,7 @@ body.dragging main { outline: 2px dashed var(--accent); outline-offset: -6px; bo
   </section>
   <div class="split" data-split="2"></div>
   <section class="panel">
-    <h2>Hex <span class="grow" id="hex-name"></span>
+    <h2>Hex <button class="ghost" id="back" title="Back to the file this one was found in" hidden>‹ Back</button><span class="grow" id="hex-name"></span>
       <input id="search" type="search" placeholder="Find: 89 50 4e or text" aria-label="Find bytes or text" spellcheck="false">
       <button class="ghost" id="undo" title="Undo the last edit (Ctrl+Z)" hidden>Undo</button>
       <button class="ghost" id="save-file" title="Download the edited file" hidden>Download</button>
@@ -406,7 +415,9 @@ body.dragging main { outline: 2px dashed var(--accent); outline-offset: -6px; bo
         <div id="ov-view"></div>
       </div>
       <div class="ov-info"><span id="ov-cov"></span><button class="link" id="ov-next" hidden>next gap ›</button>
+        <button class="link" id="found-toggle" hidden></button>
         <span class="grow"></span><span class="ov-key"><i class="k-cov"></i>fields <i class="k-gap"></i>undescribed <i class="k-ent"></i>entropy</span></div>
+      <div id="found" hidden></div>
     </div>
     <div class="body" id="hex" tabindex="0" title="Click a byte; type hex digits to overwrite it, arrows to move">
       <div class="hexhead" id="hexhead"></div>

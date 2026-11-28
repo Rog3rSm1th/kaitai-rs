@@ -64,7 +64,8 @@ mapping, errors, options and the supported features.
 ## Tools
 
 **`kaitai`** detects the format of a file among the 182 standalone gallery
-formats and prints its tree; `--ksy` parses with your own spec instead.
+formats and prints its tree; `--ksy` parses with your own spec instead;
+`--scan` finds the files and zlib/gzip streams hidden inside a file.
 
 ```console
 $ cargo install --path crates/kaitai-cli
@@ -83,7 +84,7 @@ png
 detected and its spec opens in an editor; edit the spec and the file is
 parsed again as you type; the structure and the hex view are linked both
 ways; a coverage map shows the bytes no field describes, next to an
-entropy graph; values can be edited in the tree or the hex view and the
+entropy graph and the files found inside; values can be edited in the tree or the hex view and the
 file downloaded. Nothing is uploaded.
 
 ```console

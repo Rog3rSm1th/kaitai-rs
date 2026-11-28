@@ -128,6 +128,7 @@ version = "0.1.0"
 dependencies = [
  "kaitai-codegen",
  "kaitai-rt",
+ "miniz_oxide",
  "serde",
 ]
 

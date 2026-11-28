@@ -110,8 +110,14 @@ function setStatus(text, link) {
 
 // ---------- files ----------
 
-async function loadFile(name, bytes) {
+async function loadFile(name, bytes, format, parent) {
+  // Files opened from a scan result keep the way back.
+  state.stack = parent ? [...(state.stack || []), parent] : [];
+  $('back').hidden = !state.stack.length;
   state.file = { name, bytes };
+  state.found = [];
+  state.foundSel = null;
+  showFound();
   state.undo = [];
   state.edited = new Uint8Array(bytes.length);
   state.nibble = null;
@@ -123,8 +129,9 @@ async function loadFile(name, bytes) {
   $('hex-name').textContent = `${name} · ${bytes.length.toLocaleString()} bytes`;
   await call({ type: 'data', data: bytes, name });
   renderHex(true);
-  if (state.ksy.original === null && $('ksy').value.trim()) runSpec();
-  else detect();
+  scanFile();
+  if (!format && state.ksy.original === null && $('ksy').value.trim()) runSpec();
+  else detect(format);
 }
 
 /// Parses with the compiled gallery parsers (format from the list, or detected).
@@ -536,6 +543,7 @@ function pathOf(node) {
 
 function select(node, scrollTree) {
   state.gap = null;
+  state.foundRange = null;
   if (node.s) {
     state.cursor = node.s[0];
     inspect();
@@ -669,12 +677,14 @@ function renderHex(reset) {
   const bs = bands();
   const hit = state.hit;
   const gap = state.gap;
+  const fr = state.foundRange;
   const cls = (i) => {
     if (i === state.cursor) return state.errorAt === i ? ' bad cur' : ' cur';
     if (state.edited?.[i]) return ' edited';
     if (i === state.errorAt) return ' bad';
     if (hit && hit[0] <= i && i < hit[1]) return ' hit';
     if (gap && gap[0] <= i && i < gap[1]) return ' gapb';
+    if (fr && fr[0] <= i && i < fr[1]) return ' foundb';
     if (sel && sel[0] <= i && i < sel[1] && !bs.length) return ' sel';
     if (hov && hov[0] <= i && i < hov[1]) return ' hov';
     for (let k = 0; k < bs.length; k++) if (bs[k][0] <= i && i < bs[k][1]) return ` bd${(k % 6) + 1}`;
@@ -883,6 +893,99 @@ function encodeValue(ty, text, node) {
   throw new Error(`cannot edit ${ty}`);
 }
 
+// ---------- files inside the file ----------
+
+async function scanFile() {
+  const file = state.file;
+  const found = await call({ type: 'scan' });
+  if (state.file !== file) return;
+  // The file itself is not news.
+  state.found = found.filter((f) => !(f.offset === 0 && f.len === file.bytes.length));
+  showFound();
+  drawOverview();
+}
+
+const size = (n) => (n < 1024 ? `${n} B` : n < 1 << 20 ? `${(n / 1024).toFixed(1)} KB` : `${(n / (1 << 20)).toFixed(1)} MB`);
+
+function showFound() {
+  const list = $('found');
+  const toggle = $('found-toggle');
+  const n = state.found?.length || 0;
+  toggle.hidden = !n;
+  toggle.textContent = `${n} embedded ${n === 1 ? 'file' : 'files'} ${list.hidden ? '▸' : '▾'}`;
+  if (!n) list.hidden = true;
+  list.textContent = '';
+  for (const f of state.found || []) {
+    const item = el('div', 'item' + (f === state.foundSel ? ' on' : ''));
+    const what =
+      f.id === 'zlib'
+        ? `zlib stream → ${size(f.inflated)}`
+        : (f.title || `${f.id} stream`) + (f.inflated != null ? ` → ${size(f.inflated)}` : '');
+    item.append(el('span', 'off', '0x' + f.offset.toString(16)), el('span', 'id', f.id), el('span', 'what', `${size(f.len)} · ${what}`));
+    const open = el('button', '', 'Open');
+    open.title = f.inflated != null ? 'Open the inflated data' : 'Open these bytes as a file';
+    open.onclick = (e) => {
+      e.stopPropagation();
+      openFound(f);
+    };
+    item.append(open);
+    item.onclick = () => showFoundAt(f);
+    list.append(item);
+  }
+}
+
+function showFoundAt(f) {
+  state.foundSel = f;
+  state.gap = null;
+  state.foundRange = [f.offset, f.offset + f.len];
+  state.cursor = f.offset;
+  scrollHexTo(f.offset);
+  inspect();
+  renderHex(false);
+  showFound();
+  const d = $('details');
+  d.textContent = '';
+  d.append(el('b', '', f.id), `  ·  0x${f.offset.toString(16)}–0x${(f.offset + f.len).toString(16)}  ·  ${f.len.toLocaleString()} bytes`);
+}
+
+/// Opens what was found as a file of its own (inflated, for streams).
+async function openFound(f) {
+  let bytes = state.file.bytes.slice(f.offset, f.offset + f.len);
+  let format = f.path ? f.id : undefined;
+  let ext = f.id;
+  if (f.id === 'zlib' || (f.id === 'gzip' && f.inflated != null)) {
+    try {
+      const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(f.id === 'zlib' ? 'deflate' : 'gzip'));
+      bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+    } catch (e) {
+      toast(`Cannot inflate: ${e.message}`);
+      return;
+    }
+    format = undefined;
+    ext = 'bin';
+  }
+  const base = state.file.name.replace(/@0x[0-9a-f]+\.[a-z0-9_]+$/, '');
+  const name = `${base}@0x${f.offset.toString(16)}.${ext}`;
+  const parent = { name: state.file.name, bytes: state.file.bytes, format: state.format?.id };
+  $('format').value = '';
+  await loadFile(name, bytes, format, parent);
+}
+
+$('found-toggle').addEventListener('click', () => {
+  $('found').hidden = !$('found').hidden;
+  showFound();
+});
+$('back').addEventListener('click', () => {
+  const stack = state.stack;
+  const parent = stack.pop();
+  if (!parent) return;
+  const rest = stack.slice();
+  loadFile(parent.name, parent.bytes, parent.format).then(() => {
+    state.stack = rest;
+    $('back').hidden = !rest.length;
+  });
+});
+
 // ---------- overview: coverage and entropy ----------
 
 const ov = $('ov');
@@ -981,6 +1084,14 @@ function drawOverview() {
       g.fillStyle = gap ? color('--error') : bands[band - 1];
       g.fillRect(x, 0, 1, covH);
     }
+  }
+  // Files found inside: a tick at their start, a line under their bytes.
+  g.fillStyle = color('--text');
+  for (const f of state.found || []) {
+    const x0 = Math.floor((f.offset / n) * w);
+    const x1 = Math.max(x0 + 1, Math.floor(((f.offset + f.len) / n) * w));
+    g.fillRect(x0, 0, Math.max(1, Math.round(dpr)), covH);
+    g.fillRect(x0, covH - Math.max(1, Math.round(1.5 * dpr)), x1 - x0, Math.max(1, Math.round(1.5 * dpr)));
   }
   // Entropy lane: 0 to 8 bits per byte.
   const top = covH + Math.round(3 * dpr);

@@ -116,7 +116,7 @@ fn json() {
     let j = tree(&data, &mut Ctx { instances: true, ..Ctx::default() }).to_json();
     for part in [
         r#"{"s":[0,26],"k":"struct","t":"tree","f":["#,
-        r#"{"name":"num","kind":"seq","node":{"s":[2,4],"k":"int","v":"5"}}"#,
+        r#"{"name":"num","kind":"seq","ty":"u2le","node":{"s":[2,4],"k":"int","v":"5"}}"#,
         r#""k":"float","v":"1.5""#,
         r#""k":"bool","v":true"#,
         r#""k":"str","v":"ab""#,

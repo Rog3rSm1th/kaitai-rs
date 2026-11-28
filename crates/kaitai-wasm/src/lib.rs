@@ -7,6 +7,8 @@
 
 use std::cell::RefCell;
 
+use std::fmt::Write as _;
+
 use kaitai_rt::tree::{json_str, Ctx};
 
 thread_local! {
@@ -71,6 +73,46 @@ pub unsafe extern "C" fn kaitai_parse(
     let name = String::from_utf8_lossy(unsafe { slice(name, name_len) });
     let format = String::from_utf8_lossy(unsafe { slice(format, format_len) });
     set_result(parse_json(data, &name, &format, instances != 0));
+}
+
+/// What is inside the data (`kaitai_formats::scan`): a JSON array of
+/// `{"offset", "len", "id", "title", "path", "inflated"}` (`path`: of the
+/// gallery spec, or null for zlib streams; `inflated` for compressed ones).
+///
+/// # Safety
+/// The pointer must be valid for its length.
+#[no_mangle]
+pub unsafe extern "C" fn kaitai_scan(data: *const u8, data_len: usize) {
+    set_result(scan_json(unsafe { slice(data, data_len) }));
+}
+
+fn scan_json(data: &[u8]) -> String {
+    let mut out = String::from("[");
+    for (i, e) in kaitai_formats::scan(data).iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "{{\"offset\":{},\"len\":{},\"id\":", e.offset, e.len);
+        json_str(e.id, &mut out);
+        out.push_str(",\"title\":");
+        match e.format.and_then(|f| f.title) {
+            Some(t) => json_str(t, &mut out),
+            None => out.push_str("null"),
+        }
+        out.push_str(",\"path\":");
+        match e.format {
+            Some(f) => json_str(f.path, &mut out),
+            None => out.push_str("null"),
+        }
+        match e.inflated {
+            Some(n) => {
+                let _ = write!(out, ",\"inflated\":{n}}}");
+            }
+            None => out.push_str(",\"inflated\":null}"),
+        }
+    }
+    out.push(']');
+    out
 }
 
 /// The `.ksy` source of a gallery file (`image/png.ksy`), or nothing.
@@ -242,6 +284,16 @@ pub fn parse_json(data: &[u8], name: &str, format: &str, instances: bool) -> Str
 #[cfg(test)]
 mod tests {
     #[test]
+    fn scan_json() {
+        let mut data = vec![0u8; 64];
+        data.extend_from_slice(b"GIF89a\x01\x00\x01\x00\x00\x00\x00\x3b");
+        assert_eq!(
+            super::scan_json(&data),
+            r#"[{"offset":64,"len":14,"id":"gif","title":"GIF (Graphics Interchange Format) image file","path":"image/gif.ksy","inflated":null}]"#
+        );
+    }
+
+    #[test]
     fn png_json() {
         let mut png = vec![0x89, b'P', b'N', b'G', 13, 10, 26, 10, 0, 0, 0, 13];
         png.extend_from_slice(b"IHDR");
@@ -253,7 +305,7 @@ mod tests {
         let j = super::parse_json(&png, "a.png", "", false);
         assert!(j.starts_with("{\"format\":{\"id\":\"png\""), "{j}");
         assert!(
-            j.contains("{\"name\":\"width\",\"kind\":\"seq\",\"node\":{\"s\":[16,20],\"k\":\"int\",\"v\":\"1\"}}"),
+            j.contains("{\"name\":\"width\",\"kind\":\"seq\",\"ty\":\"u4be\",\"node\":{\"s\":[16,20],\"k\":\"int\",\"v\":\"1\"}}"),
             "{j}"
         );
         let j = super::parse_json(b"nothing", "a.xyz", "", false);

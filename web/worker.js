@@ -3,7 +3,8 @@
 // Messages: {type: 'formats'}, {type: 'source', path},
 // {type: 'data', data, name} (kept for the next calls),
 // {type: 'parse', format, instances} (compiled gallery parsers),
-// {type: 'interpret', ksy, path, instances} (.ksy interpreter).
+// {type: 'interpret', ksy, path, instances} (.ksy interpreter),
+// {type: 'scan'} (files and compressed streams inside the data).
 // Replies carry JSON; {crash: message} when the module trapped.
 let wasm = null;
 let file = null; // {data, name}
@@ -64,6 +65,8 @@ function handle(msg) {
       return 'null';
     case 'parse':
       return withStrings([file.name, msg.format], (a, b, c, d) => wasm.kaitai_parse(...data, a, b, c, d, inst));
+    case 'scan':
+      return withStrings([], () => wasm.kaitai_scan(...data));
     case 'interpret':
       return withStrings([msg.ksy, msg.path], (a, b, c, d) => wasm.kaitai_interpret(a, b, c, d, ...data, inst));
   }

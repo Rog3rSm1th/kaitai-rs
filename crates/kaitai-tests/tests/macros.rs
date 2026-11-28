@@ -18,5 +18,7 @@ fn ksy_macro() {
     assert!(t.flags.syn && !t.flags.ack);
     assert_eq!(t.body, b"hi");
     let tree = tcp_tree::TcpSegment::parse(SYN).unwrap()._tree(&mut kaitai_rt::tree::Ctx::default(), None);
-    assert!(tree.to_json().contains(r#""name":"src_port","kind":"seq","ty":"u2be","node":{"s":null,"k":"int","v":"50000"}"#));
+    assert!(tree
+        .to_json()
+        .contains(r#""name":"src_port","kind":"seq","ty":"u2be","node":{"s":null,"k":"int","v":"50000"}"#));
 }

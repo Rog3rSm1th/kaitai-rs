@@ -11,6 +11,7 @@ to change kaitai-rs itself, see [contributing.md](contributing.md).
 | Parse a format from a Rust program, fast and zero-copy | the library: `kaitai-codegen` in `build.rs` + `kaitai-rt` ([below](#in-a-rust-project)) |
 | See the Rust generated for a spec | `ksc-rs spec.ksy` ([CLI](#ksc-rs-the-compiler)) |
 | Inspect a file (any gallery format, or your own spec) from a terminal | `kaitai file` / `kaitai --ksy spec.ksy file` ([CLI](#kaitai-the-viewer)) |
+| Find files hidden inside a file (firmware, documents…) | `kaitai --scan file`, or the Web IDE ([scanning](#scanning-for-embedded-files)) |
 | Write or debug a spec interactively | the Web IDE ([`web/`](#the-web-ide)) |
 | Parse with a spec only known at run time | the interpreter: `kaitai_codegen::interpret` ([API](#the-interpreter)) |
 | Get errors, hover and completion while writing a spec in your editor | `kaitai-lsp` ([setup](../crates/kaitai-lsp/README.md)) |
@@ -405,9 +406,36 @@ kaitai --ksy my.ksy file.bin    # with your own spec (interpreted)
 kaitai -f zip file.jar          # force a gallery format; --list lists them
 kaitai --json file.png          # JSON (same format as Value::to_json)
 kaitai --check file.png         # only validate
+kaitai --scan firmware.bin      # what is inside (see below)
+kaitai -x out/ firmware.bin     # ... and extract it to out/
 ```
 
 Exit codes: 0 ok, 1 not recognized / parse error, 2 usage error.
+
+### Scanning for embedded files
+
+`kaitai --scan` (and `kaitai_formats::scan`, the Web IDE) looks for files
+inside a file, like binwalk:
+
+```console
+$ kaitai --scan document.odt
+offset       bytes  what
+0x14df        3761  png - PNG (Portable Network Graphics) file
+```
+
+- gallery formats, at each offset where their signature is (signatures of
+  at least 4 bytes, 3 of them non-zero, plus ZIP, JPEG, GIF, OGG and ID3
+  headers), kept only when they **parse**, their instances included near
+  the root (a header pointing at nothing is not a file); the length is up
+  to the farthest bytes their parser reads;
+- zlib and gzip streams, kept when they **inflate**, with their inflated
+  size; zlib streams of PNG data are left out, as are occurrences of a
+  format inside a larger one of the same format (zip entries).
+
+`-x <dir>` writes each one to `<dir>/<offset>.<extension>`; `--json` prints
+`[{"offset", "len", "id", "inflated"}]`. A 300 MB binary takes about a
+second. Formats the gallery spec cannot parse from their start are not
+found (zips whose entries use data descriptors, for instance).
 
 ## The Web IDE
 
@@ -445,6 +473,11 @@ file. A value that changes the size of something (a longer string, a
 length field) is not rewritten around: the following fields are read from
 where they are. Trees carry the type of scalar fields for this
 (`tree::Field::ty`, `"ty"` in JSON).
+
+Files found inside the file (see [scanning](#scanning-for-embedded-files))
+are marked on the coverage strip and listed under it (*N embedded files*):
+click one to see its bytes, *Open* to open it as a file of its own (zlib
+and gzip streams inflated first), *Back* to return.
 
 *Save* downloads the spec, *JSON* the tree. *Share* puts a link to the spec
 in the address bar (and the clipboard): the spec is compressed in the part

@@ -27,6 +27,9 @@ options:
   -o, --offsets       show the byte range of each field
       --json          print the tree as JSON
       --check         only detect and validate the file
+  -s, --scan          find the files and compressed streams inside <file>
+                      (gallery formats by signature, zlib, gzip)
+  -x, --extract <dir> with --scan: write what is found to <dir>
       --color <when>  auto (default), always or never
   -l, --list          list the supported formats
       --licenses      show the licenses of the built-in gallery formats
@@ -45,6 +48,8 @@ struct Args {
     list: bool,
     licenses: bool,
     color: Option<bool>,
+    scan: bool,
+    extract: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -61,6 +66,8 @@ fn parse_args() -> Result<Args, String> {
         list: false,
         licenses: false,
         color: None,
+        scan: false,
+        extract: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -79,6 +86,11 @@ fn parse_args() -> Result<Args, String> {
             "-o" | "--offsets" => a.offsets = true,
             "--json" => a.json = true,
             "--check" => a.check = true,
+            "-s" | "--scan" => a.scan = true,
+            "-x" | "--extract" => {
+                a.scan = true;
+                a.extract = Some(value(&arg)?);
+            }
             "-l" | "--list" => a.list = true,
             "--licenses" => a.licenses = true,
             "--color" => {
@@ -143,6 +155,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if args.scan {
+        return scan(&args, file, &data);
+    }
     let mut ctx = Ctx {
         instances: args.instances,
         depth: args.depth,
@@ -180,6 +195,58 @@ fn main() -> ExitCode {
         eprintln!("  {id}: {e}");
     }
     ExitCode::FAILURE
+}
+
+/// `--scan`: what is inside the file.
+fn scan(args: &Args, file: &str, data: &[u8]) -> ExitCode {
+    let found = kaitai_formats::scan(data);
+    // Writes fail when the reader is gone (`| head`): stop quietly.
+    let mut out = std::io::stdout().lock();
+    if args.json {
+        let items: Vec<String> = found
+            .iter()
+            .map(|e| {
+                let inflated = e.inflated.map_or("null".to_string(), |n| n.to_string());
+                format!(r#"{{"offset":{},"len":{},"id":"{}","inflated":{inflated}}}"#, e.offset, e.len, e.id)
+            })
+            .collect();
+        let _ = writeln!(out, "[{}]", items.join(","));
+    } else if found.is_empty() {
+        let _ = writeln!(out, "{file}: nothing found");
+    } else {
+        let w = format!("{:x}", data.len()).len().max(4);
+        let _ = writeln!(out, "{:<w2$}  {:>10}  what", "offset", "bytes", w2 = w + 2);
+        for e in &found {
+            let name = match e.format.and_then(|f| f.title) {
+                Some(t) => format!("{} - {t}", e.id),
+                None if e.id == "zlib" => "zlib stream".to_string(),
+                None => e.id.to_string(),
+            };
+            let what = match e.inflated {
+                Some(n) => format!("{name}, {n} bytes inflated"),
+                None => name,
+            };
+            if writeln!(out, "0x{:0w$x}  {:>10}  {what}", e.offset, e.len).is_err() {
+                break;
+            }
+        }
+    }
+    if let Some(dir) = &args.extract {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            eprintln!("kaitai: cannot create {dir}: {e}");
+            return ExitCode::FAILURE;
+        }
+        for e in &found {
+            let ext = e.format.and_then(|f| f.extensions.first().copied()).unwrap_or(e.id);
+            let path = Path::new(dir).join(format!("{:x}.{ext}", e.offset));
+            if let Err(err) = std::fs::write(&path, &data[e.offset..e.offset + e.len]) {
+                eprintln!("kaitai: cannot write {}: {err}", path.display());
+                return ExitCode::FAILURE;
+            }
+        }
+        eprintln!("{} file{} written to {dir}", found.len(), if found.len() == 1 { "" } else { "s" });
+    }
+    ExitCode::SUCCESS
 }
 
 /// Parses with a `.ksy` file through the interpreter.
