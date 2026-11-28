@@ -287,11 +287,78 @@ runs in the browser.
 
 ## What is supported
 
-Most of Kaitai Struct: every format of the official gallery compiles, and
-314 of the 320 official test specs pass with compiled parsers (316 with the
-interpreter). The README's *Status* section lists the features. Not
-supported by compiled parsers, by design (no back-pointers, one static type
-per value): reading `_parent` as a value, `parent: false`, runtime casts of
-an ambiguous `_parent`, arrays of structs of different types. kaitai-rs
-never generates a silently wrong parser: anything unsupported is a compile
-error.
+- `seq`; nested types (Kaitai scoping rules, `a::b` paths)
+- integers `u1`…`s8`, floats `f4`/`f8`, `le`/`be` (suffix or `meta/endian`)
+- bit fields `b1`…`b64` (`b1` -> `bool`), big- or little-endian
+  (`meta/bit-endian`, `b12le`/`b12be`)
+- bytes and strings (`str`, `strz`): `size`, `size-eos`, `terminator`,
+  `include`, `consume`, `eos-error`, `pad-right`, `contents`
+- encodings: UTF-8 / ASCII strings are borrowed `&'a str`; ISO-8859-1,
+  windows-1252, windows-1251, CP437 and UTF-16 LE/BE strings are
+  `Cow<'a, str>` (borrowed when the text is pure ASCII); any other encoding
+  known to `encoding_rs` (Shift_JIS, EUC-JP, GBK...) is decoded through it
+  (default `encodings` feature of `kaitai-rt`); an unknown encoding compiles
+  with a warning and fails with `Error::UnknownEncoding` when decoded, as with
+  the official compiler
+- computed endianness (`meta/endian: {switch-on, cases}`), inherited by
+  nested types
+- `.as<type>` casts (integers, switch-on variants); switch-on values whose
+  cases are all numbers are usable as numbers
+- computed strings (`.to_s`, `+`, `.reverse`, `.substring`) and literal arrays
+  of any shape; `value` instances return owned copies (`String`, `Vec<u8>`, a
+  clone) when their result borrows a temporary
+- `sizeof<type>`, `bitsizeof<type>` and `field._sizeof`, computed at compile
+  time (an error is reported when the size depends on the data)
+- `repeat: expr | eos | until` (`_`, `_index`)
+- `if`
+- `enum` (an `Unknown(i64)` variant catches unlisted values)
+- `type: { switch-on, cases }` -> one Rust enum per field (`Raw(&[u8])` or
+  `Unmatched` when no case matches and there is no `_`)
+- user types with `size` / `size-eos` (substreams)
+- `instances`:
+  - `value:` -> a method `fn x(&self) -> Result<T>`; when referenced from
+    `seq`, the expression is inlined into the parsing code (nothing is stored)
+  - `pos:` -> a method that re-reads the stream on demand from a clone of the
+    `Reader` (no cache, hence no `RefCell`: call it once and keep the result
+    if it is expensive)
+- `meta/imports`: imported types are compiled into the same output, prefixed
+  with the imported file's id (`Vec2`, `Vec2Unit`...)
+- `params` (integers, floats, `bool`, `str`, `bytes`, enums) and
+  `type: name(args)`; they become arguments of `read`/`parse` and struct fields
+- `_parent.x` / `_root.x` without back-pointers: the caller evaluates the
+  value in its own context and passes it down.
+  - scalars and streams are **implicit parameters** of `read`/`parse`, stored
+    in the struct (sorted by name, after the explicit parameters);
+  - structs and arrays read while parsing are passed to `_read` by reference;
+  - in instances, structs, arrays and values not parsed yet when the child is
+    read become **method arguments**: `entry.name(&file.names)`. Each method
+    only takes the values it uses.
+  The receiver of a method call knows its `_parent` (the struct it was read
+  from); `parent:` overrides it. `_parent` must be unambiguous.
+- `io:` on instances (`_root._io`, `_io`, `field._io`), instances without `pos`
+- `repeat: eos` stops with `Error::NoProgress` when an element consumes
+  nothing, instead of looping forever
+- every struct that keeps its stream exposes it as `_io()`
+- recursive types (fields closing a containment cycle are boxed); a type that
+  contains itself unconditionally (a format bug) fails with
+  `Error::InfiniteRecursion` instead of overflowing the stack
+- `process: zlib | xor(key) | rol(n) | ror(n)`: the field stores the processed
+  bytes as `Vec<u8>` (`Vec<Vec<u8>>` when repeated); for a user type or a
+  switch-on, a method of the same name parses them on demand (`chunk.text` is
+  the decompressed data, `chunk.text()` the parsed struct borrowing it). zlib
+  uses `miniz_oxide` behind the default `zlib` feature of `kaitai-rt`
+- custom processors (`process: my_fx(7, true)`, `process: a.b.fx`): the
+  generated code calls `my_fx(data: &[u8], 7, true) -> kaitai_rt::Result<Vec<u8>>`
+  (`a::b::fx(...)`), which you provide in the module including the format;
+  integers are `i64`, booleans `bool`, byte arrays `&[u8]`
+- `valid` (`eq`, `min`, `max`, `any-of`, `expr`, `in-enum`), checked right
+  after the field is read, on each element of repeated fields
+- expressions: arithmetic, bitwise, comparisons, `and`/`or`/`not`, ternary,
+  `a.b`, `a[i]`, `.size`, `.length`, `.first`, `.last`, `.to_i`, `.to_s`,
+  `enum::value`, `_io.pos`/`.size`/`.eof`, literal byte arrays
+
+Not supported by compiled parsers, by design (no back-pointers, one static
+type per value): reading `_parent` as a value, `parent: false`, runtime
+casts of an ambiguous `_parent`, arrays of structs of different types (the
+interpreter handles them). kaitai-rs never generates a silently wrong
+parser: anything unsupported is a compile error.

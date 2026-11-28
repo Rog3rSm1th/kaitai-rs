@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 262" width="880" height="262" role="img" aria-labelledby="title desc">
+  <title id="title">kaitai-rs architecture</title>
+  <desc id="desc">A .ksy spec is resolved by kaitai-codegen, then either turned into Rust code (build.rs or ksc-rs) giving a zero-copy parser used by your program, or interpreted at run time. Both produce the same tree, used by the kaitai CLI and the Web IDE.</desc>
+  <defs>
+    <marker id="h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z"/>
+    </marker>
+  </defs>
+  <style>
+    .box { fill: #eef3fc; stroke: #8fa9d6; stroke-width: 1.2; }
+    .alt { fill: #f3f1ec; stroke: #bdb5a3; stroke-width: 1.2; }
+    .end { fill: #ffffff; stroke: #c4c8ce; stroke-width: 1.2; }
+    .t { font: 600 14px system-ui, -apple-system, "Segoe UI", sans-serif; fill: #1f2328; }
+    .s { font: 12px ui-monospace, "SF Mono", Menlo, Consolas, monospace; fill: #57606a; }
+    .a { stroke: #6e7781; stroke-width: 1.6; fill: none; }
+    marker path { fill: #6e7781; }
+    .l { font: 12px ui-monospace, "SF Mono", Menlo, Consolas, monospace; fill: #6e7781; }
+    .row { font: 600 11px system-ui, -apple-system, "Segoe UI", sans-serif; fill: #8c959f; letter-spacing: 0.06em; }
+    @media (prefers-color-scheme: dark) {
+      .box { fill: #172440; stroke: #3f5f99; }
+      .alt { fill: #262420; stroke: #5c5546; }
+      .end { fill: #0d1117; stroke: #3d444d; }
+      .t { fill: #e6edf3; }
+      .s, .l { fill: #9da7b1; }
+      .a { stroke: #9da7b1; }
+      marker path { fill: #9da7b1; }
+      .row { fill: #6e7681; }
+    }
+  </style>
+
+  <text class="row" x="350" y="18">COMPILED (build.rs)</text>
+  <text class="row" x="350" y="158">INTERPRETED (run time)</text>
+
+  <!-- row 1 -->
+  <rect class="alt" x="10" y="30" width="120" height="56" rx="9"/>
+  <text class="t" x="70" y="54" text-anchor="middle">.ksy spec</text>
+  <text class="s" x="70" y="73" text-anchor="middle">YAML</text>
+
+  <rect class="box" x="160" y="30" width="160" height="56" rx="9"/>
+  <text class="t" x="240" y="54" text-anchor="middle">resolve</text>
+  <text class="s" x="240" y="73" text-anchor="middle">kaitai-codegen</text>
+
+  <rect class="box" x="350" y="30" width="160" height="56" rx="9"/>
+  <text class="t" x="430" y="54" text-anchor="middle">generate Rust</text>
+  <text class="s" x="430" y="73" text-anchor="middle">build.rs · ksc-rs</text>
+
+  <rect class="box" x="540" y="30" width="160" height="56" rx="9"/>
+  <text class="t" x="620" y="54" text-anchor="middle">zero-copy parser</text>
+  <text class="s" x="620" y="73" text-anchor="middle">+ kaitai-rt</text>
+
+  <rect class="end" x="730" y="30" width="140" height="56" rx="9"/>
+  <text class="t" x="800" y="54" text-anchor="middle">your program</text>
+  <text class="s" x="800" y="73" text-anchor="middle">X::parse(&amp;data)</text>
+
+  <!-- row 2 -->
+  <rect class="box" x="350" y="170" width="160" height="56" rx="9"/>
+  <text class="t" x="430" y="194" text-anchor="middle">interpret</text>
+  <text class="s" x="430" y="213" text-anchor="middle">no code generation</text>
+
+  <rect class="box" x="540" y="170" width="160" height="56" rx="9"/>
+  <text class="t" x="620" y="194" text-anchor="middle">tree::Value</text>
+  <text class="s" x="620" y="213" text-anchor="middle">byte ranges · JSON</text>
+
+  <rect class="end" x="730" y="170" width="140" height="56" rx="9"/>
+  <text class="t" x="800" y="194" text-anchor="middle">kaitai CLI</text>
+  <text class="s" x="800" y="213" text-anchor="middle">Web IDE (wasm)</text>
+
+  <!-- arrows -->
+  <path class="a" d="M130 58 H156" marker-end="url(#h)"/>
+  <path class="a" d="M320 58 H346" marker-end="url(#h)"/>
+  <path class="a" d="M510 58 H536" marker-end="url(#h)"/>
+  <path class="a" d="M700 58 H726" marker-end="url(#h)"/>
+  <path class="a" d="M240 86 V198 H346" marker-end="url(#h)"/>
+  <path class="a" d="M510 198 H536" marker-end="url(#h)"/>
+  <path class="a" d="M700 198 H726" marker-end="url(#h)"/>
+  <path class="a" d="M620 86 V166" marker-end="url(#h)"/>
+  <text class="l" x="630" y="132">_tree()</text>
+  <text class="l" x="630" y="148">same tree</text>
+</svg>

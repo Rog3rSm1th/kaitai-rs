@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 236" width="880" height="236" role="img" aria-labelledby="title desc">
+  <title id="title">Zero-copy parsing</title>
+  <desc id="desc">The parsed PNG header struct: byte fields such as magic and ihdr_type borrow ranges of the input buffer; integers such as ihdr_len and width are decoded values.</desc>
+  <defs>
+    <marker id="h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z"/>
+    </marker>
+  </defs>
+  <style>
+    .field { fill: #ffffff; stroke: #c4c8ce; stroke-width: 1.2; }
+    .field.borrow { fill: #eef3fc; stroke: #8fa9d6; }
+    .t { font: 600 13px system-ui, -apple-system, "Segoe UI", sans-serif; fill: #1f2328; }
+    .s, .hx, .o, .cap { font: 12px ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+    .s { fill: #57606a; }
+    .hx { fill: #1f2328; font-size: 13px; }
+    .o { fill: #8c959f; font-size: 11px; }
+    .cap { fill: #57606a; }
+    .head { font: 600 13px ui-monospace, "SF Mono", Menlo, Consolas, monospace; fill: #1f2328; }
+    .cell { stroke: #ffffff; stroke-width: 2; }
+    .b1 { fill: #dbe7fb; } .b2 { fill: #eceef1; } .b3 { fill: #dcf1e2; }
+    .ref { stroke: #2f6fd6; stroke-width: 1.6; fill: none; }
+    .val { stroke: #8c959f; stroke-width: 1.4; fill: none; stroke-dasharray: 4 3; }
+    marker path { fill: #8c959f; }
+    .key-ref { stroke: #2f6fd6; stroke-width: 2; }
+    .key-val { stroke: #8c959f; stroke-width: 2; stroke-dasharray: 4 3; }
+    @media (prefers-color-scheme: dark) {
+      .field { fill: #0d1117; stroke: #3d444d; }
+      .field.borrow { fill: #172440; stroke: #3f5f99; }
+      .t, .hx, .head { fill: #e6edf3; }
+      .s, .cap { fill: #9da7b1; }
+      .o { fill: #6e7681; }
+      .cell { stroke: #0d1117; }
+      .b1 { fill: #1d3354; } .b2 { fill: #262c36; } .b3 { fill: #1b3a28; }
+      .ref, .key-ref { stroke: #6ea2ff; }
+    }
+  </style>
+  <text class="head" x="40" y="26">png::Png&lt;'a&gt;</text>
+  <line class="key-ref" x1="560" y1="22" x2="586" y2="22"/><text class="cap" x="594" y="26">borrows the input</text>
+  <line class="key-val" x1="730" y1="22" x2="756" y2="22"/><text class="cap" x="764" y="26">decoded value</text>
+  <rect class="field borrow" x="48" y="44" width="304" height="46" rx="8"/>
+  <text class="t" x="200.0" y="63" text-anchor="middle">magic</text>
+  <text class="s" x="200.0" y="80" text-anchor="middle">&amp;'a [u8]</text>
+  <path class="ref" d="M200.0 90 V140"/><path class="ref" d="M43 146 V140 H357 V146"/>
+  <rect class="cell b1" x="40" y="150" width="40" height="34"/>
+  <rect class="cell b1" x="80" y="150" width="40" height="34"/>
+  <rect class="cell b1" x="120" y="150" width="40" height="34"/>
+  <rect class="cell b1" x="160" y="150" width="40" height="34"/>
+  <rect class="cell b1" x="200" y="150" width="40" height="34"/>
+  <rect class="cell b1" x="240" y="150" width="40" height="34"/>
+  <rect class="cell b1" x="280" y="150" width="40" height="34"/>
+  <rect class="cell b1" x="320" y="150" width="40" height="34"/>
+  <rect class="field" x="368" y="44" width="144" height="46" rx="8"/>
+  <text class="t" x="440.0" y="63" text-anchor="middle">ihdr_len</text>
+  <text class="s" x="440.0" y="80" text-anchor="middle">u32 = 13</text>
+  <path class="val" d="M440.0 140 V96" marker-end="url(#h)"/><path class="val" d="M363 146 V140 H517 V146"/>
+  <rect class="cell b2" x="360" y="150" width="40" height="34"/>
+  <rect class="cell b2" x="400" y="150" width="40" height="34"/>
+  <rect class="cell b2" x="440" y="150" width="40" height="34"/>
+  <rect class="cell b2" x="480" y="150" width="40" height="34"/>
+  <rect class="field borrow" x="528" y="44" width="144" height="46" rx="8"/>
+  <text class="t" x="600.0" y="63" text-anchor="middle">ihdr_type</text>
+  <text class="s" x="600.0" y="80" text-anchor="middle">&amp;'a [u8]</text>
+  <path class="ref" d="M600.0 90 V140"/><path class="ref" d="M523 146 V140 H677 V146"/>
+  <rect class="cell b3" x="520" y="150" width="40" height="34"/>
+  <rect class="cell b3" x="560" y="150" width="40" height="34"/>
+  <rect class="cell b3" x="600" y="150" width="40" height="34"/>
+  <rect class="cell b3" x="640" y="150" width="40" height="34"/>
+  <rect class="field" x="688" y="44" width="144" height="46" rx="8"/>
+  <text class="t" x="760.0" y="63" text-anchor="middle">ihdr.width</text>
+  <text class="s" x="760.0" y="80" text-anchor="middle">u32 = 16</text>
+  <path class="val" d="M760.0 140 V96" marker-end="url(#h)"/><path class="val" d="M683 146 V140 H837 V146"/>
+  <rect class="cell b2" x="680" y="150" width="40" height="34"/>
+  <rect class="cell b2" x="720" y="150" width="40" height="34"/>
+  <rect class="cell b2" x="760" y="150" width="40" height="34"/>
+  <rect class="cell b2" x="800" y="150" width="40" height="34"/>
+  <text class="hx" x="60.0" y="172" text-anchor="middle">89</text>
+  <text class="hx" x="100.0" y="172" text-anchor="middle">50</text>
+  <text class="hx" x="140.0" y="172" text-anchor="middle">4E</text>
+  <text class="hx" x="180.0" y="172" text-anchor="middle">47</text>
+  <text class="hx" x="220.0" y="172" text-anchor="middle">0D</text>
+  <text class="hx" x="260.0" y="172" text-anchor="middle">0A</text>
+  <text class="hx" x="300.0" y="172" text-anchor="middle">1A</text>
+  <text class="hx" x="340.0" y="172" text-anchor="middle">0A</text>
+  <text class="hx" x="380.0" y="172" text-anchor="middle">00</text>
+  <text class="hx" x="420.0" y="172" text-anchor="middle">00</text>
+  <text class="hx" x="460.0" y="172" text-anchor="middle">00</text>
+  <text class="hx" x="500.0" y="172" text-anchor="middle">0D</text>
+  <text class="hx" x="540.0" y="172" text-anchor="middle">49</text>
+  <text class="hx" x="580.0" y="172" text-anchor="middle">48</text>
+  <text class="hx" x="620.0" y="172" text-anchor="middle">44</text>
+  <text class="hx" x="660.0" y="172" text-anchor="middle">52</text>
+  <text class="hx" x="700.0" y="172" text-anchor="middle">00</text>
+  <text class="hx" x="740.0" y="172" text-anchor="middle">00</text>
+  <text class="hx" x="780.0" y="172" text-anchor="middle">00</text>
+  <text class="hx" x="820.0" y="172" text-anchor="middle">10</text>
+  <text class="o" x="43" y="200">0x00</text>
+  <text class="o" x="363" y="200">0x08</text>
+  <text class="o" x="523" y="200">0x0c</text>
+  <text class="o" x="683" y="200">0x10</text>
+  <text class="cap" x="40" y="226">data: &amp;'a [u8] — the file in memory, never copied</text>
+</svg>
