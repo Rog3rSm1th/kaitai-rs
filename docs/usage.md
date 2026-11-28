@@ -56,6 +56,27 @@ fn main() -> Result<(), kaitai_rt::Error> {
 }
 ```
 
+### Without `build.rs`: the `ksy!` macro
+
+```toml
+[dependencies]
+kaitai-rt = { path = "../kaitai-rs/crates/kaitai-rt" }
+kaitai-macros = { path = "../kaitai-rs/crates/kaitai-macros" }
+```
+
+```rust
+mod png {
+    kaitai_macros::ksy!("formats/png.ksy"); // relative to Cargo.toml
+}
+// options: ksy!("x.ksy", import_paths = ["vendor/formats"], tree = true, cache = true)
+```
+
+The spec and its imports are tracked (editing them recompiles the crate);
+errors point at the path in your code. Compiler warnings are not shown by
+the macro: run `ksc-rs` on the spec to see them. `build.rs` is still the
+better choice for many specs (it compiles them once, not on every change of
+the crate).
+
 `build.rs` fails with an explicit message when a spec is invalid or uses
 something kaitai-rs does not support; warnings (style, deprecated
 encodings…) are printed by cargo. The generated code lands in

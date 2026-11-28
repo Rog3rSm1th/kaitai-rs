@@ -119,6 +119,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "kaitai-macros"
+version = "0.1.0"
+dependencies = [
+ "kaitai-codegen",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "kaitai-rt"
 version = "0.1.0"
 dependencies = [
@@ -131,6 +141,7 @@ name = "kaitai-tests"
 version = "0.1.0"
 dependencies = [
  "kaitai-codegen",
+ "kaitai-macros",
  "kaitai-rt",
 ]
 

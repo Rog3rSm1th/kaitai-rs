@@ -48,6 +48,9 @@ fn main() -> Result<(), kaitai_rt::Error> {
 }
 ```
 
+No `build.rs`? `kaitai_macros::ksy!("formats/png.ksy")` compiles the spec
+in place.
+
 Each `.ksy` type becomes a struct with public fields, `if` becomes `Option`,
 `repeat` becomes `Vec`, enums keep unknown values, `switch-on` becomes an
 enum, instances become methods. [docs/usage.md](docs/usage.md) has the full
@@ -122,6 +125,7 @@ cargo clippy --workspace --all-targets
 | Crate | Role |
 |---|---|
 | `kaitai-codegen` | the compiler (`build.rs` API) and the interpreter |
+| `kaitai-macros` | the `ksy!` macro (compiler without `build.rs`) |
 | `kaitai-rt` | runtime used by generated code |
 | `kaitai-ksy`, `kaitai-expr` | `.ksy` model, expression parser |
 | `ksc-rs`, `kaitai-cli` | the `ksc-rs` and `kaitai` binaries |
