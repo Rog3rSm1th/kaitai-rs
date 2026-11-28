@@ -44,7 +44,7 @@ fn positional_instances() {
 fn positional_out_of_bounds_is_lazy() {
     let mut data = sample();
     data[2] = 200; // name_ofs outside the file
-    // Parsing succeeds: the instance is only read on demand.
+                   // Parsing succeeds: the instance is only read on demand.
     let i = Instances::parse(&data).unwrap();
     assert!(matches!(i.name(), Err(kaitai_rt::Error::SeekOutOfBounds { pos: 200, .. })));
 }

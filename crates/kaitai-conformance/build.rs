@@ -118,9 +118,10 @@ const UNSUPPORTED_FORMATS: &[&str] =
 
 fn main() {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let root = manifest.join("../../vendor/kaitai_struct_tests").canonicalize().expect(
-        "vendor/kaitai_struct_tests is missing: run `git submodule update --init`",
-    );
+    let root = manifest
+        .join("../../vendor/kaitai_struct_tests")
+        .canonicalize()
+        .expect("vendor/kaitai_struct_tests is missing: run `git submodule update --init`");
     let (specs_dir, formats, data_dir) = (root.join("spec/ks"), root.join("formats"), root.join("src"));
     println!("cargo:rerun-if-changed={}", root.display());
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
@@ -129,6 +130,7 @@ fn main() {
     let gallery = manifest.join("../../vendor/kaitai_struct_formats");
     let opts = kaitai_codegen::Options {
         import_paths: vec![formats.join("ks_path"), formats.clone(), gallery],
+        kst: true,
         ..Default::default()
     };
 

@@ -6,7 +6,7 @@ use kaitai_tests::realfile_bugs::*;
 
 const DATA: &[u8] = &[
     9, 10, 11, 12, // pad, sub (3 bytes)
-    2, // num_headers
+    2,  // num_headers
     9, 2, // header 0: names at 9, 2 bytes
     9, 1, // header 1
     b'h', b'i', // names

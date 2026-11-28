@@ -57,14 +57,12 @@ impl fmt::Display for Error {
                 f,
                 "unexpected end of stream at position {pos}: {requested} byte(s) requested, {available} available"
             ),
-            Error::ContentsMismatch { pos, expected, actual } => write!(
-                f,
-                "invalid fixed contents at position {pos}: expected {expected:02x?}, got {actual:02x?}"
-            ),
-            Error::TerminatorNotFound { pos, terminator } => write!(
-                f,
-                "terminator 0x{terminator:02x} not found from position {pos}"
-            ),
+            Error::ContentsMismatch { pos, expected, actual } => {
+                write!(f, "invalid fixed contents at position {pos}: expected {expected:02x?}, got {actual:02x?}")
+            }
+            Error::TerminatorNotFound { pos, terminator } => {
+                write!(f, "terminator 0x{terminator:02x} not found from position {pos}")
+            }
             Error::InvalidUtf8 => write!(f, "invalid UTF-8 string"),
             Error::MissingField(name) => write!(f, "field `{name}` is absent"),
             Error::InvalidSize(v) => write!(f, "invalid size: {v}"),
@@ -321,13 +319,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Reads up to the terminator `term`.
-    pub fn read_bytes_term(
-        &mut self,
-        term: u8,
-        include: bool,
-        consume: bool,
-        eos_error: bool,
-    ) -> Result<&'a [u8]> {
+    pub fn read_bytes_term(&mut self, term: u8, include: bool, consume: bool, eos_error: bool) -> Result<&'a [u8]> {
         self.align_to_byte();
         let rest = &self.data[self.pos..];
         match rest.iter().position(|&b| b == term) {
@@ -544,10 +536,7 @@ pub fn to_usize(v: i64) -> Result<usize> {
 /// `a[i]` in an expression.
 #[inline]
 pub fn index<T>(s: &[T], i: i64) -> Result<&T> {
-    usize::try_from(i)
-        .ok()
-        .and_then(|u| s.get(u))
-        .ok_or(Error::IndexOutOfBounds { index: i, len: s.len() })
+    usize::try_from(i).ok().and_then(|u| s.get(u)).ok_or(Error::IndexOutOfBounds { index: i, len: s.len() })
 }
 
 /// `a.first` in an expression.
@@ -654,9 +643,15 @@ pub mod tree {
         Str(String),
         /// Byte array: its length and its first bytes (at most
         /// [`Ctx::max_bytes`]).
-        Bytes { len: usize, head: Vec<u8> },
+        Bytes {
+            len: usize,
+            head: Vec<u8>,
+        },
         /// Enum value: the Kaitai name of the member, if known.
-        Enum { name: Option<&'static str>, value: i64 },
+        Enum {
+            name: Option<&'static str>,
+            value: i64,
+        },
         Struct(Struct),
         List(Vec<Value>),
         /// Absent (`if:` false, unmatched switch-on).
@@ -748,6 +743,15 @@ pub mod tree {
             Value::Bytes { len: b.len(), head: b[..b.len().min(ctx.max_bytes)].to_vec() }
         }
 
+        /// A list, keeping the first `ctx.max_items` elements.
+        pub fn list<T>(items: &[T], ctx: &mut Ctx, mut f: impl FnMut(&T, &mut Ctx) -> Value) -> Value {
+            let mut l: Vec<Value> = items.iter().take(ctx.max_items).map(|e| f(e, ctx)).collect();
+            if items.len() > ctx.max_items {
+                l.push(Value::More(items.len() - ctx.max_items));
+            }
+            Value::List(l)
+        }
+
         /// The value of an instance or processed type that may fail.
         pub fn or_error(r: crate::Result<Value>) -> Value {
             r.unwrap_or_else(|e| Value::Error(e.to_string()))
@@ -769,7 +773,7 @@ pub mod tree {
     use std::fmt::Write as _;
 
     /// Writes `s` as a JSON string.
-        pub fn json_str(s: &str, out: &mut String) {
+    pub fn json_str(s: &str, out: &mut String) {
         out.push('"');
         for c in s.chars() {
             match c {

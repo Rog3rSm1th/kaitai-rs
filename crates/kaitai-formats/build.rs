@@ -29,7 +29,9 @@ fn main() {
     ksy_files(&gallery, &mut files);
     files.sort();
     let mut modules = String::new();
-    let mut registry = String::from("/// Every gallery format that can be parsed from data alone.\npub static FORMATS: &[Format] = &[\n");
+    let mut registry = String::from(
+        "/// Every gallery format that can be parsed from data alone.\npub static FORMATS: &[Format] = &[\n",
+    );
     for f in &files {
         println!("cargo:rerun-if-changed={}", f.display());
         let rel = f.strip_prefix(&gallery).unwrap_or(f).display().to_string();

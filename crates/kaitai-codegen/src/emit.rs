@@ -5,8 +5,8 @@ use quote::quote;
 
 use crate::names::{self, ident};
 use crate::{
-    bail, BytesSource, BytesSpec, Compiler, CtxKind, ElemTy, Enc, Endian, EnumInfo, Field, Process, TypeEndian, Valid, InstKind, Repeat, Result, SwitchFallback,
-    UserSize,
+    bail, BytesSource, BytesSpec, Compiler, CtxKind, ElemTy, Enc, Endian, EnumInfo, Field, InstKind, Process, Repeat,
+    Result, SwitchFallback, TypeEndian, UserSize, Valid,
 };
 use kaitai_expr::{Expr, UnOp};
 
@@ -54,7 +54,23 @@ pub(crate) struct Cx<'f> {
 impl<'f> Cx<'f> {
     /// Context of an instance method of type `tid`.
     pub fn for_self(tid: usize, all: &'f [Field], what: &'f str, depth: u8) -> Self {
-        Cx { tid, prior: all, all, underscore: None, in_repeat: false, what, self_mode: true, depth, parent_override: None, building: None, lazy_forward: false, cur_inst: None, type_io: false, no_switch_size: false, tree_root: false }
+        Cx {
+            tid,
+            prior: all,
+            all,
+            underscore: None,
+            in_repeat: false,
+            what,
+            self_mode: true,
+            depth,
+            parent_override: None,
+            building: None,
+            lazy_forward: false,
+            cur_inst: None,
+            type_io: false,
+            tree_root: false,
+            no_switch_size: false,
+        }
     }
 }
 
@@ -145,7 +161,6 @@ fn text_code_blocks(doc: &str) -> Vec<String> {
     out
 }
 
-
 fn bits_ty(n: u32) -> TokenStream {
     match n {
         1..=8 => quote!(u8),
@@ -218,15 +233,7 @@ impl Compiler<'_> {
         let name = ident(&sw.rust_name);
         let lt = if sw.needs_lt { quote!(<'a>) } else { quote!() };
         let tree_impl = if self.tree {
-            let root_ty = {
-                let root = self.root_of(sw.owner);
-                let n = ident(&self.types[root].rust_name);
-                match (self.types[root].needs_lt, sw.needs_lt) {
-                    (false, _) => quote!(#n),
-                    (true, true) => quote!(#n<'a>),
-                    (true, false) => quote!(#n<'_>),
-                }
-            };
+            let root_ty = self.tree_root_ty(sw.owner, sw.needs_lt);
             let arms = sw.variants.iter().map(|(v, e)| {
                 let v = ident(v);
                 let conv = self.tree_elem(quote!(x), e, sw.owner);
@@ -290,17 +297,7 @@ impl Compiler<'_> {
             SwitchFallback::Raw => quote!(#name::Raw(b) => ::kaitai_rt::kst::ToKv::to_kv(b),),
             SwitchFallback::Unmatched => quote!(#name::Unmatched => ::kaitai_rt::kst::Kv::Null,),
         };
-        quote! {
-            #[doc = #doc]
-            #[derive(Debug, Clone, PartialEq)]
-            #[allow(clippy::all)]
-            pub enum #name #lt {
-                #(#vars)*
-                #extra
-            }
-
-            #tree_impl
-
+        let kst = quote! {
             #[doc(hidden)]
             impl #lt ::kaitai_rt::kst::ToKv for #name #lt {
                 fn to_kv(&self) -> ::kaitai_rt::kst::Kv {
@@ -317,6 +314,20 @@ impl Compiler<'_> {
                     ::kaitai_rt::kst::ToKv::to_kv(*self)
                 }
             }
+        };
+        let kst = if self.kst { kst } else { quote!() };
+        quote! {
+            #[doc = #doc]
+            #[derive(Debug, Clone, PartialEq)]
+            #[allow(clippy::all)]
+            pub enum #name #lt {
+                #(#vars)*
+                #extra
+            }
+
+            #tree_impl
+
+            #kst
         }
     }
 
@@ -393,23 +404,7 @@ impl Compiler<'_> {
         let mut param_names = Vec::new();
         for (i, f) in fields.iter().enumerate() {
             let what = format!("{}: `{}`", self.label(tid), f.ks_id);
-            let cx = Cx {
-                tid,
-                prior: &fields[..i],
-                all: fields,
-                underscore: None,
-                in_repeat: false,
-                what: &what,
-                self_mode: false,
-                depth: 0,
-                parent_override: None,
-                building: None,
-                lazy_forward: false,
-                cur_inst: None,
-                type_io: false,
-                tree_root: false,
-                no_switch_size: false,
-            };
+            let cx = Cx { prior: &fields[..i], self_mode: false, ..Cx::for_self(tid, fields, &what, 0) };
             let fid = names::field(&f.ks_id);
             let local = names::local(&f.ks_id);
             let ty = self.field_rust_ty(f);
@@ -462,8 +457,9 @@ impl Compiler<'_> {
                 Ok(m) => methods.push(m),
                 // A ternary over different struct types has no Rust type: no
                 // method, but its uses see through it (see `expr`).
-                Err(e) if matches!(&inst.kind, InstKind::Value { expr: Expr::Ternary { .. }, .. })
-                    && e.0.contains("ternary branches have different types") =>
+                Err(e)
+                    if matches!(&inst.kind, InstKind::Value { expr: Expr::Ternary { .. }, .. })
+                        && e.0.contains("ternary branches have different types") =>
                 {
                     self.no_method.borrow_mut().insert((tid, inst.ks_id.clone()));
                     self.late_warning(format!(
@@ -486,23 +482,7 @@ impl Compiler<'_> {
             TypeEndian::Computed { on, cases } => {
                 let what = format!("{}: meta/endian", self.label(tid));
                 let n_params = fields.iter().take_while(|f| f.param).count();
-                let cx = Cx {
-                    tid,
-                    prior: &fields[..n_params],
-                    all: fields,
-                    underscore: None,
-                    in_repeat: false,
-                    what: &what,
-                    self_mode: false,
-                    depth: 0,
-                parent_override: None,
-                building: None,
-                lazy_forward: false,
-                cur_inst: None,
-                type_io: false,
-                tree_root: false,
-                no_switch_size: false,
-                };
+                let cx = Cx { prior: &fields[..n_params], self_mode: false, ..Cx::for_self(tid, fields, &what, 0) };
                 let (on, on_ty) = self.expr(on, &cx)?;
                 let mut arms = Vec::new();
                 let mut default = quote!(_ => return Err(::kaitai_rt::Error::UndecidedEndianness),);
@@ -554,7 +534,9 @@ impl Compiler<'_> {
 
         let (span_start, span_end) = if self.tree {
             let n = fields.len();
-            decls.push(quote!(#[doc(hidden)] pub _spans: [(usize, usize); #n], #[doc(hidden)] pub _span: (usize, usize),));
+            decls.push(
+                quote!(#[doc(hidden)] pub _spans: [(usize, usize); #n], #[doc(hidden)] pub _span: (usize, usize),),
+            );
             inits.push(quote!(_spans));
             inits.push(quote!(_span: (_start, io.addr())));
             (quote!(let _start = io.addr(); let mut _spans = [(0usize, 0usize); #n];), quote!())
@@ -622,7 +604,6 @@ impl Compiler<'_> {
         })
     }
 
-    /// `tree::Value` of an element, from a reference `x` to it.
     /// The `root` argument for the `_tree` of `child`, called from a type of
     /// file `from`: the same root within a file, none across files.
     fn tree_root_arg(&self, from: usize, child: usize) -> TokenStream {
@@ -633,17 +614,19 @@ impl Compiler<'_> {
         }
     }
 
-    /// Type of the `root` parameter of `_tree` in type `tid`.
-    fn tree_root_ty(&self, tid: usize) -> TokenStream {
-        let root = self.root_of(tid);
+    /// Type of the `root` parameter of `_tree` in an item of type `owner`
+    /// (`needs_lt`: the item has a lifetime parameter).
+    fn tree_root_ty(&self, owner: usize, needs_lt: bool) -> TokenStream {
+        let root = self.root_of(owner);
         let n = ident(&self.types[root].rust_name);
-        match (self.types[root].needs_lt, self.types[tid].needs_lt) {
+        match (self.types[root].needs_lt, needs_lt) {
             (false, _) => quote!(#n),
             (true, true) => quote!(#n<'a>),
             (true, false) => quote!(#n<'_>),
         }
     }
 
+    /// `tree::Value` of an element, from a reference `x` to it.
     pub(crate) fn tree_elem(&self, x: TokenStream, elem: &ElemTy, from: usize) -> TokenStream {
         let v = quote!(::kaitai_rt::tree::Value);
         match elem {
@@ -674,17 +657,7 @@ impl Compiler<'_> {
                 self.tree_elem(y, elem, from)
             } else {
                 let one = self.tree_elem(quote!(e), elem, from);
-                quote!({
-                    let _all = &(#y)[..];
-                    let mut _l = ::std::vec::Vec::new();
-                    for e in _all.iter().take(o.max_items) {
-                        _l.push(#one);
-                    }
-                    if _all.len() > o.max_items {
-                        _l.push(#v::More(_all.len() - o.max_items));
-                    }
-                    #v::List(_l)
-                })
+                quote!(#v::list(&(#y)[..], o, |e, o| #one))
             }
         };
         if cond {
@@ -718,17 +691,7 @@ impl Compiler<'_> {
             }
             ETy::Array(el) => {
                 let one = self.tree_elem(quote!(e), el, from);
-                quote!({
-                    let _all = &v[..];
-                    let mut _l = ::std::vec::Vec::new();
-                    for e in _all.iter().take(o.max_items) {
-                        _l.push(#one);
-                    }
-                    if _all.len() > o.max_items {
-                        _l.push(#v::More(_all.len() - o.max_items));
-                    }
-                    #v::List(_l)
-                })
+                quote!(#v::list(&v[..], o, |e, o| #one))
             }
             ETy::LitArray(..) => quote!(#v::Str(::std::format!("{:?}", v))),
             ETy::Io | ETy::Root => quote!(#v::Null),
@@ -771,10 +734,10 @@ impl Compiler<'_> {
             quote!(::kaitai_rt::tree::FieldKind::#k)
         };
         let mut pushes = Vec::new();
-        let field_at = |name: &str, k: TokenStream, value: TokenStream, span: TokenStream| {
-            quote!(_f.push(::kaitai_rt::tree::Field { name: #name, kind: #k, value: #value, span: #span });)
+        let field_at = |name: &str, k: TokenStream, value: TokenStream, span: TokenStream| quote!(_f.push(::kaitai_rt::tree::Field { name: #name, kind: #k, value: #value, span: #span }););
+        let field = |name: &str, k: TokenStream, value: TokenStream| {
+            field_at(name, k, value, quote!(::core::option::Option::None))
         };
-        let field = |name: &str, k: TokenStream, value: TokenStream| field_at(name, k, value, quote!(::core::option::Option::None));
         for (i, f) in ti.fields.iter().enumerate() {
             let fid = names::field(&f.ks_id);
             let k = if f.param { kind("Param") } else { kind("Seq") };
@@ -853,7 +816,7 @@ impl Compiler<'_> {
             instances.push(field(&inst.ks_id, kind("Instance"), value));
         }
         let type_name = self.types[tid].path.last().cloned().unwrap_or_else(|| self.types[tid].ns.clone());
-        let root_ty = self.tree_root_ty(tid);
+        let root_ty = self.tree_root_ty(tid, self.types[tid].needs_lt);
         // The root of the file: given by the caller, or `self` for the root.
         let root_binding = if self.root_of(tid) == tid {
             quote!(let _tree_root: ::core::option::Option<&#root_ty> = ::core::option::Option::Some(root.unwrap_or(self));)
@@ -888,7 +851,9 @@ impl Compiler<'_> {
     /// `&T` for a context value passed by reference; `'a` becomes `'_` when
     /// `tid` itself has no lifetime parameter.
     pub(crate) fn ref_ty(&self, f: &Field, tid: usize) -> TokenStream {
-        let ty = if f.is_scalar() { self.field_rust_ty(f) } else {
+        let ty = if f.is_scalar() {
+            self.field_rust_ty(f)
+        } else {
             let t = self.elem_rust_ty(&f.elem);
             // Arrays as slices: callers may pass a `Vec` or a slice.
             if matches!(f.repeat, Repeat::None) {
@@ -933,7 +898,7 @@ impl Compiler<'_> {
         let what = format!("{}: instance `{}`", self.label(tid), inst.ks_id);
         let cx = Cx { cur_inst: Some(&inst.ks_id), ..Cx::for_self(tid, &self.types[tid].fields, &what, 0) };
         let is_le = if self.types[tid].endian.is_dynamic() { quote!(let _is_le = self._is_le;) } else { quote!() };
-        Ok(match &inst.kind {
+        let (ret, body) = match &inst.kind {
             InstKind::Value { expr, enum_id, cond } => {
                 let (ret, val) = match enum_id {
                     Some(eid) => {
@@ -946,7 +911,7 @@ impl Compiler<'_> {
                     }
                     None => self.value_body(expr, &cx, &what)?.0,
                 };
-                let (ret, val) = match cond {
+                match cond {
                     Some(c) => {
                         let c = self.bool_expr(c, &cx)?;
                         (
@@ -955,21 +920,9 @@ impl Compiler<'_> {
                         )
                     }
                     None => (ret, val),
-                };
-                let (sl, self_ref, mp) = self.method_sig(tid, &inst.ks_id);
-                let ret = name_lifetimes(ret, &sl);
-                quote! {
-                    #doc
-                    pub fn #name #sl (#self_ref #(, #mp)*) -> ::kaitai_rt::Result<#ret> {
-                        let io = &self._io;
-                        let _root_io = &self._root_io;
-                        #is_le
-                        Ok(#val)
-                    }
                 }
             }
             InstKind::Parse { field, pos, io } => {
-                let ret = self.field_rust_ty(field);
                 let body = self.emit_positioned(field, pos.as_ref(), io.as_ref(), &cx)?;
                 let body = if self.cached.borrow().contains(&(tid, inst.ks_id.clone())) {
                     let fid = ident(&format!("_c_{}", inst.ks_id));
@@ -980,17 +933,18 @@ impl Compiler<'_> {
                 } else {
                     body
                 };
-                let (sl, self_ref, mp) = self.method_sig(tid, &inst.ks_id);
-                let ret = name_lifetimes(ret, &sl);
-                quote! {
-                    #doc
-                    pub fn #name #sl (#self_ref #(, #mp)*) -> ::kaitai_rt::Result<#ret> {
-                        let io = &self._io;
-                        let _root_io = &self._root_io;
-                        #is_le
-                        Ok(#body)
-                    }
-                }
+                (self.field_rust_ty(field), body)
+            }
+        };
+        let (sl, self_ref, mp) = self.method_sig(tid, &inst.ks_id);
+        let ret = name_lifetimes(ret, &sl);
+        Ok(quote! {
+            #doc
+            pub fn #name #sl (#self_ref #(, #mp)*) -> ::kaitai_rt::Result<#ret> {
+                let io = &self._io;
+                let _root_io = &self._root_io;
+                #is_le
+                Ok(#body)
             }
         })
     }
@@ -1032,7 +986,11 @@ impl Compiler<'_> {
             ElemTy::Switch(sid) => (ident(&self.switches[*sid].rust_name), self.switches[*sid].needs_lt),
             _ => unreachable!("processed struct"),
         };
-        if lt { quote!(#n<'_>) } else { quote!(#n) }
+        if lt {
+            quote!(#n<'_>)
+        } else {
+            quote!(#n)
+        }
     }
 
     fn emit_processed_method(&self, tid: usize, f: &Field) -> Result<TokenStream> {
@@ -1063,7 +1021,7 @@ impl Compiler<'_> {
         let is_le = if self.types[tid].endian.is_dynamic() { quote!(let _is_le = self._is_le;) } else { quote!() };
         let doc = format!(" Parses `{}` from its processed bytes.", f.ks_id);
         let (sl, self_ref, mp) = self.method_sig(tid, &f.ks_id);
-                let ret = name_lifetimes(ret, &sl);
+        let ret = name_lifetimes(ret, &sl);
         Ok(quote! {
             #[doc = #doc]
             pub fn #method #sl (#self_ref #(, #mp)*) -> ::kaitai_rt::Result<#ret> {
@@ -1460,12 +1418,7 @@ impl Compiler<'_> {
         let what = cx.what;
         let explicit: Vec<&Field> = self.types[id].fields.iter().filter(|f| f.param).collect();
         if explicit.len() != args.len() {
-            bail!(
-                "{what}: `{}` expects {} argument(s), {} given",
-                self.label(id),
-                explicit.len(),
-                args.len()
-            );
+            bail!("{what}: `{}` expects {} argument(s), {} given", self.label(id), explicit.len(), args.len());
         }
         // Implicit `_parent.x` / `_root.x` arguments, evaluated here in the
         // caller's context.
@@ -1558,10 +1511,9 @@ impl Compiler<'_> {
                     let le = *e == Endian::Le;
                     quote!(#le)
                 }
-                TypeEndian::None => bail!(
-                    "{what}: `{}` inherits a computed endianness, but the caller has none",
-                    self.label(id)
-                ),
+                TypeEndian::None => {
+                    bail!("{what}: `{}` inherits a computed endianness, but the caller has none", self.label(id))
+                }
             });
         }
         Ok(out)

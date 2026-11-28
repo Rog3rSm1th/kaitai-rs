@@ -4,7 +4,7 @@ use kaitai_tests::lazyctx::*;
 const DATA: &[u8] = &[
     2, b'a', b'b', 0, b'x', b'y', b'z', 0, // names: "ab", "xyz"
     1, b'1', b'2', b'3', 0x34, 0x12, // entry: idx 1, data "123", num u2
-    0, b'q', b'r', 7, // entry: idx 0, data "qr", num u1
+    0, b'q', b'r', 7,  // entry: idx 0, data "qr", num u1
     40, // footer
 ];
 
@@ -36,8 +36,5 @@ fn numeric_switch_in_expressions() {
 
 #[test]
 fn unconditional_self_containment_fails_cleanly() {
-    assert_eq!(
-        Broken::parse(&[0; 4]).unwrap_err(),
-        Error::InfiniteRecursion { type_name: "lazyctx::broken" }
-    );
+    assert_eq!(Broken::parse(&[0; 4]).unwrap_err(), Error::InfiniteRecursion { type_name: "lazyctx::broken" });
 }

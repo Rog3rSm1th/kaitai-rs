@@ -164,7 +164,10 @@ mod tests {
         png.extend_from_slice(&[0, 0, 0, 0]);
         let j = super::parse_json(&png, "a.png", "", false);
         assert!(j.starts_with("{\"format\":{\"id\":\"png\""), "{j}");
-        assert!(j.contains("{\"name\":\"width\",\"kind\":\"seq\",\"node\":{\"s\":[16,20],\"k\":\"int\",\"v\":\"1\"}}"), "{j}");
+        assert!(
+            j.contains("{\"name\":\"width\",\"kind\":\"seq\",\"node\":{\"s\":[16,20],\"k\":\"int\",\"v\":\"1\"}}"),
+            "{j}"
+        );
         let j = super::parse_json(b"nothing", "a.xyz", "", false);
         assert!(j.starts_with("{\"error\":"), "{j}");
     }

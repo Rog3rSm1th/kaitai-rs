@@ -15,18 +15,48 @@ pub enum Expr {
     /// Identifier: field, `_io`, `_root`, `_parent`, `_`, `_index`...
     Name(String),
     /// `a::b::value`: `path` holds the types, then the enum name.
-    EnumRef { path: Vec<String>, value: String },
-    Unary { op: UnOp, e: Box<Expr> },
-    Binary { op: BinOp, l: Box<Expr>, r: Box<Expr> },
-    Ternary { cond: Box<Expr>, then: Box<Expr>, else_: Box<Expr> },
-    Attr { e: Box<Expr>, name: String },
-    Call { e: Box<Expr>, name: String, args: Vec<Expr> },
-    Index { e: Box<Expr>, idx: Box<Expr> },
+    EnumRef {
+        path: Vec<String>,
+        value: String,
+    },
+    Unary {
+        op: UnOp,
+        e: Box<Expr>,
+    },
+    Binary {
+        op: BinOp,
+        l: Box<Expr>,
+        r: Box<Expr>,
+    },
+    Ternary {
+        cond: Box<Expr>,
+        then: Box<Expr>,
+        else_: Box<Expr>,
+    },
+    Attr {
+        e: Box<Expr>,
+        name: String,
+    },
+    Call {
+        e: Box<Expr>,
+        name: String,
+        args: Vec<Expr>,
+    },
+    Index {
+        e: Box<Expr>,
+        idx: Box<Expr>,
+    },
     Array(Vec<Expr>),
     /// `e.as<type>`: `ty` is the type name as written (`u4`, `a::b`...).
-    Cast { e: Box<Expr>, ty: String },
+    Cast {
+        e: Box<Expr>,
+        ty: String,
+    },
     /// `sizeof<type>` (in bytes) or `bitsizeof<type>` (in bits).
-    SizeOf { ty: String, bits: bool },
+    SizeOf {
+        ty: String,
+        bits: bool,
+    },
     /// `f"abc={x}"`: literal text and interpolated expressions.
     FString(Vec<FPart>),
 }
@@ -100,8 +130,8 @@ enum Tok {
 }
 
 const OPS: &[&str] = &[
-    "::", "<<", ">>", "<=", ">=", "==", "!=", "<", ">", "+", "-", "*", "/", "%", "&", "|", "^",
-    "~", "?", ":", "(", ")", "[", "]", ",", ".",
+    "::", "<<", ">>", "<=", ">=", "==", "!=", "<", ">", "+", "-", "*", "/", "%", "&", "|", "^", "~", "?", ":", "(",
+    ")", "[", "]", ",", ".",
 ];
 
 fn err<T>(pos: usize, msg: impl Into<String>) -> Result<T> {
@@ -165,9 +195,7 @@ fn lex(src: &str) -> Result<Vec<(usize, Tok)>> {
             let tok = if is_float {
                 Tok::Float(text.parse().or_else(|_| err(start, "invalid float"))?)
             } else {
-                Tok::Int(
-                    i128::from_str_radix(&text, radix).or_else(|_| err(start, "invalid integer"))?,
-                )
+                Tok::Int(i128::from_str_radix(&text, radix).or_else(|_| err(start, "invalid integer"))?)
             };
             out.push((start, tok));
             continue;
@@ -575,11 +603,7 @@ mod tests {
         );
         assert_eq!(
             parse("not a and b").unwrap(),
-            Expr::Binary {
-                op: BinOp::And,
-                l: Box::new(Expr::Unary { op: UnOp::Not, e: n("a") }),
-                r: n("b")
-            }
+            Expr::Binary { op: BinOp::And, l: Box::new(Expr::Unary { op: UnOp::Not, e: n("a") }), r: n("b") }
         );
         assert_eq!(
             parse("a - b - c").unwrap(),
@@ -622,10 +646,7 @@ mod tests {
             Expr::Binary {
                 op: BinOp::Eq,
                 l: n("kind"),
-                r: Box::new(Expr::EnumRef {
-                    path: vec!["chunk".into(), "kinds".into()],
-                    value: "ihdr".into()
-                })
+                r: Box::new(Expr::EnumRef { path: vec!["chunk".into(), "kinds".into()], value: "ihdr".into() })
             }
         );
         assert_eq!(

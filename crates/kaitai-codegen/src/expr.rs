@@ -10,8 +10,8 @@ use quote::quote;
 use crate::emit::{int_lit, Cx};
 use crate::names::{self, ident};
 use crate::{
-    bail, check_encoding, parse_prim, BytesSource, BytesSpec, Compiler, CtxKind, CtxParam, ElemTy, Enc, Field, InstKind, Instance,
-    Prim, Repeat, Result,
+    bail, check_encoding, parse_prim, BytesSource, BytesSpec, Compiler, CtxKind, CtxParam, ElemTy, Enc, Field,
+    InstKind, Instance, Prim, Repeat, Result,
 };
 
 /// `a.b.c` where `a` is `_parent` or `_root` -> `["_parent", "b", "c"]`.
@@ -278,13 +278,7 @@ impl Compiler<'_> {
         self.owners.borrow().get(&(cx.tid, value.to_string())).cloned()
     }
 
-    pub(crate) fn method_args(
-        &self,
-        uid: usize,
-        inst: &str,
-        recv: &TokenStream,
-        cx: &Cx,
-    ) -> Result<Vec<TokenStream>> {
+    pub(crate) fn method_args(&self, uid: usize, inst: &str, recv: &TokenStream, cx: &Cx) -> Result<Vec<TokenStream>> {
         let own = recv.to_string() == "self";
         let mut out = Vec::new();
         for p in self.lazy_args_of(uid, inst) {
@@ -298,7 +292,11 @@ impl Compiler<'_> {
                 v
             } else {
                 let arg = if p.root {
-                    if self.root_of(uid) == cx.tid { p.rest.clone() } else { chain_expr("_root", &p.rest) }
+                    if self.root_of(uid) == cx.tid {
+                        p.rest.clone()
+                    } else {
+                        chain_expr("_root", &p.rest)
+                    }
                 } else if own || !self.parents[uid].contains(&cx.tid) {
                     // The receiver's parent is not the caller: forward `_parent`.
                     chain_expr("_parent", &p.rest)
@@ -345,10 +343,7 @@ impl Compiler<'_> {
                     Some(c) => {
                         let c = self.bool_expr(c, &icx)?;
                         let id = &inst.ks_id;
-                        Ok((
-                            quote!((if #c { #t } else { return Err(::kaitai_rt::Error::MissingField(#id)) })),
-                            ety,
-                        ))
+                        Ok((quote!((if #c { #t } else { return Err(::kaitai_rt::Error::MissingField(#id)) })), ety))
                     }
                     None => Ok((t, ety)),
                 }
@@ -549,7 +544,8 @@ impl Compiler<'_> {
                 if is_constant(&value) {
                     return Ok((value, ety));
                 }
-                let unsized_bytes = || BytesSpec { source: BytesSource::Eos, pad_right: None, terminate: None, term_width: 1 };
+                let unsized_bytes =
+                    || BytesSpec { source: BytesSource::Eos, pad_right: None, terminate: None, term_width: 1 };
                 let (elem, repeat) = match ety {
                     ETy::Int => (
                         ElemTy::Prim(Prim { rust: "i64", method: String::new(), float: false, dyn_methods: None }),
@@ -578,7 +574,11 @@ impl Compiler<'_> {
                     ETy::User(id) => (ElemTy::User { id, size: None, args: Vec::new(), boxed: false }, Repeat::None),
                     ETy::Array(el) => (*el, Repeat::Eos),
                     ETy::Opaque(sid) => (ElemTy::Switch(sid), Repeat::None),
-                    other => bail!("{what}: `{}` is a {}, which cannot be read through `{base}`", chain.join("."), other.name()),
+                    other => bail!(
+                        "{what}: `{}` is a {}, which cannot be read through `{base}`",
+                        chain.join("."),
+                        other.name()
+                    ),
                 };
                 // `_parent.a._io.size` -> `ctx_parent_a_io_size`, made unique.
                 let base_name: Vec<&str> = chain.iter().map(|s| s.trim_start_matches('_')).collect();
@@ -592,18 +592,17 @@ impl Compiler<'_> {
                     ks_id = format!("{base_name}_{n}");
                     n += 1;
                 }
-                let field =
-                    Field {
-                        ks_id,
-                        param: true,
-                        process: None,
-                        valid: Vec::new(),
-                        parent: None,
-                        doc: None,
-                        elem,
-                        repeat,
-                        cond: None,
-                    };
+                let field = Field {
+                    ks_id,
+                    param: true,
+                    process: None,
+                    valid: Vec::new(),
+                    parent: None,
+                    doc: None,
+                    elem,
+                    repeat,
+                    cond: None,
+                };
                 // The root type nested in itself: its `_root` is not known
                 // when it is parsed on its own, so instances receive it.
                 let nested_root = root && target == cx.tid;
@@ -770,7 +769,9 @@ impl Compiler<'_> {
                 let e = ident(&self.enums[*eid].rust_name);
                 (quote!(#e), quote!(#e::from_i64(#val)))
             }
-            Owned::No if matches!(ety, ETy::Io) => (self.ety_rust_ty(ety, what)?, quote!(::core::clone::Clone::clone(#val))),
+            Owned::No if matches!(ety, ETy::Io) => {
+                (self.ety_rust_ty(ety, what)?, quote!(::core::clone::Clone::clone(#val)))
+            }
             Owned::No => (self.ety_rust_ty(ety, what)?, val),
             Owned::Bytes => (quote!(::std::vec::Vec<u8>), quote!((#val).to_vec())),
             Owned::Str => (quote!(::std::string::String), quote!((#val).to_string())),
@@ -778,7 +779,11 @@ impl Compiler<'_> {
                 let ty = match ety {
                     ETy::User(id) => {
                         let n = ident(&self.types[*id].rust_name);
-                        if self.types[*id].needs_lt { quote!(#n<'a>) } else { quote!(#n) }
+                        if self.types[*id].needs_lt {
+                            quote!(#n<'a>)
+                        } else {
+                            quote!(#n)
+                        }
                     }
                     ETy::Array(el) => {
                         let t = self.elem_rust_ty(el);
@@ -787,7 +792,11 @@ impl Compiler<'_> {
                     ETy::Opaque(sid) => {
                         let sw = &self.switches[*sid];
                         let n = ident(&sw.rust_name);
-                        if sw.needs_lt { quote!(#n<'a>) } else { quote!(#n) }
+                        if sw.needs_lt {
+                            quote!(#n<'a>)
+                        } else {
+                            quote!(#n)
+                        }
                     }
                     _ => unreachable!("only structs are returned as clones"),
                 };
@@ -1075,13 +1084,16 @@ impl Compiler<'_> {
                         if std::mem::discriminant(&**a) != std::mem::discriminant(&**b)
                             || self.elem_rust_ty(a).to_string() != self.elem_rust_ty(b).to_string() =>
                     {
-                        let int = |e: &ElemTy| matches!(e, ElemTy::Prim(p) if !p.float) || matches!(e, ElemTy::Bits(..));
+                        let int =
+                            |e: &ElemTy| matches!(e, ElemTy::Prim(p) if !p.float) || matches!(e, ElemTy::Bits(..));
                         if !(int(a) && int(b)) {
                             bail!("{what}: ternary branches are arrays of different types");
                         }
                         self.temp_struct.set(true);
-                        let elem = ElemTy::Prim(Prim { rust: "i64", method: String::new(), float: false, dyn_methods: None });
-                        let conv = |v: &TokenStream| quote!((#v).iter().map(|x| *x as i64).collect::<::std::vec::Vec<i64>>());
+                        let elem =
+                            ElemTy::Prim(Prim { rust: "i64", method: String::new(), float: false, dyn_methods: None });
+                        let conv =
+                            |v: &TokenStream| quote!((#v).iter().map(|x| *x as i64).collect::<::std::vec::Vec<i64>>());
                         let (tc, fc) = (conv(&t), conv(&f));
                         (quote!((&(if #c { #tc } else { #fc }))), ETy::Array(Box::new(elem)))
                     }
@@ -1103,8 +1115,10 @@ impl Compiler<'_> {
                     {
                         let el = el.clone();
                         // A literal is promoted to a constant by `&lit as &[_]`.
-                        let slice = |v: &TokenStream, lit: bool| if lit { quote!((&#v as &[_])) } else { quote!(&(#v)[..]) };
-                        let (t, f) = (slice(&t, matches!(tt, ETy::LitArray(..))), slice(&f, matches!(ft, ETy::LitArray(..))));
+                        let slice =
+                            |v: &TokenStream, lit: bool| if lit { quote!((&#v as &[_])) } else { quote!(&(#v)[..]) };
+                        let (t, f) =
+                            (slice(&t, matches!(tt, ETy::LitArray(..))), slice(&f, matches!(ft, ETy::LitArray(..))));
                         (quote!((if #c { #t } else { #f })), ETy::Array(el))
                     }
                     // Streams may be `&mut Reader` or `&Reader`: reborrow both as shared.
@@ -1173,7 +1187,8 @@ impl Compiler<'_> {
                 (quote!((&*::std::format!(#fmt #(, #args)*))), ETy::Str)
             }
             Expr::SizeOf { ty, bits } => {
-                let size = match parse_prim(ty, &crate::TypeEndian::Fixed(crate::Endian::Le), crate::Endian::Be, what)? {
+                let size = match parse_prim(ty, &crate::TypeEndian::Fixed(crate::Endian::Le), crate::Endian::Be, what)?
+                {
                     Some(elem) => self.elem_bits(&elem, what)?,
                     None => {
                         let id = self.resolve_type(cx.tid, ty, what)?;
@@ -1603,9 +1618,8 @@ impl Compiler<'_> {
         let (lt, lty) = self.expr(l, cx)?;
         let (rt, rty) = self.expr(r, cx)?;
         let o = op_tokens(op);
-        let mismatch = || -> Result<Typed> {
-            bail!("{what}: invalid operator {op:?} between {} and {}", lty.name(), rty.name())
-        };
+        let mismatch =
+            || -> Result<Typed> { bail!("{what}: invalid operator {op:?} between {} and {}", lty.name(), rty.name()) };
         Ok(match op {
             BinOp::And | BinOp::Or => match (&lty, &rty) {
                 (ETy::Bool, ETy::Bool) => (quote!((#lt #o #rt)), ETy::Bool),
@@ -1635,27 +1649,23 @@ impl Compiler<'_> {
                 }
                 _ => return mismatch(),
             },
-            BinOp::Shl | BinOp::Shr | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
-                match (&lty, &rty) {
-                    (ETy::Int, ETy::Int) => {
-                        let t = match op {
-                            BinOp::Shl => quote!((#lt).wrapping_shl((#rt) as u32)),
-                            BinOp::Shr => quote!((#lt).wrapping_shr((#rt) as u32)),
-                            _ => quote!((#lt #o #rt)),
-                        };
-                        (t, ETy::Int)
-                    }
-                    _ => return mismatch(),
+            BinOp::Shl | BinOp::Shr | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => match (&lty, &rty) {
+                (ETy::Int, ETy::Int) => {
+                    let t = match op {
+                        BinOp::Shl => quote!((#lt).wrapping_shl((#rt) as u32)),
+                        BinOp::Shr => quote!((#lt).wrapping_shr((#rt) as u32)),
+                        _ => quote!((#lt #o #rt)),
+                    };
+                    (t, ETy::Int)
                 }
-            }
+                _ => return mismatch(),
+            },
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                 match (&lty, &rty) {
                     (ETy::Int, ETy::Int) | (ETy::Str, ETy::Str) | (ETy::Bytes, ETy::Bytes) => {
                         (quote!((#lt #o #rt)), ETy::Bool)
                     }
-                    (ETy::Bool, ETy::Bool) if matches!(op, BinOp::Eq | BinOp::Ne) => {
-                        (quote!((#lt #o #rt)), ETy::Bool)
-                    }
+                    (ETy::Bool, ETy::Bool) if matches!(op, BinOp::Eq | BinOp::Ne) => (quote!((#lt #o #rt)), ETy::Bool),
                     // Enums: only equality, and only with the same enum.
                     (ETy::Enum(a), ETy::Enum(b)) if a == b && matches!(op, BinOp::Eq | BinOp::Ne) => {
                         (quote!((#lt #o #rt)), ETy::Bool)

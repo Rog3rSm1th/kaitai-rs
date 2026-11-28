@@ -67,7 +67,11 @@ fn summary(v: &Value, style: &Style) -> String {
         Value::Bool(b) => style.value(&b.to_string()),
         Value::Str(s) => {
             let shown: String = if style.all { s.clone() } else { s.chars().take(MAX_CHARS).collect() };
-            let more = if shown.len() < s.len() { style.dim(&format!(" … ({} chars)", s.chars().count())) } else { String::new() };
+            let more = if shown.len() < s.len() {
+                style.dim(&format!(" … ({} chars)", s.chars().count()))
+            } else {
+                String::new()
+            };
             format!("{}{more}", style.value(&format!("{shown:?}")))
         }
         Value::Bytes { len, head } => bytes(*len, head, style),
@@ -108,7 +112,8 @@ fn bytes(len: usize, head: &[u8], style: &Style) -> String {
     // Mostly printable: show the text too.
     let printable = head[..n].iter().filter(|b| b.is_ascii_graphic() || **b == b' ').count();
     if n >= 4 && printable * 10 >= n * 9 {
-        let text: String = head[..n].iter().map(|&b| if b.is_ascii_graphic() || b == b' ' { b as char } else { '.' }).collect();
+        let text: String =
+            head[..n].iter().map(|&b| if b.is_ascii_graphic() || b == b' ' { b as char } else { '.' }).collect();
         s.push_str(&style.dim(&format!(" \"{text}\"")));
     }
     s.push_str(&style.dim(&format!(" ({len} byte{})", if len == 1 { "" } else { "s" })));
@@ -138,7 +143,9 @@ fn children(v: &Value, prefix: &str, style: &Style, out: &mut String) {
         Value::List(items) if !(items.iter().all(is_scalar) && items.len() <= 16) => items
             .iter()
             .enumerate()
-            .map(|(i, it)| (if matches!(it, Value::More(_)) { String::new() } else { style.dim(&format!("[{i}]")) }, it))
+            .map(|(i, it)| {
+                (if matches!(it, Value::More(_)) { String::new() } else { style.dim(&format!("[{i}]")) }, it)
+            })
             .collect(),
         _ => return,
     };

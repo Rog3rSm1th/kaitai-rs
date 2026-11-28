@@ -20,10 +20,7 @@ fn missing_meta_id() {
 
 #[test]
 fn forward_reference() {
-    assert_err(
-        "meta: {id: t}\nseq:\n  - id: a\n    size: b\n  - id: b\n    type: u1",
-        "`b` is used before being read",
-    );
+    assert_err("meta: {id: t}\nseq:\n  - id: a\n    size: b\n  - id: b\n    type: u1", "`b` is used before being read");
 }
 
 #[test]
@@ -81,12 +78,16 @@ fn unsupported_features_are_named() {
 
 #[test]
 fn unknown_encodings_compile_with_a_warning() {
-    let out = kaitai_codegen::compile_str("meta: {id: t}\nseq:\n  - id: a\n    type: str\n    size: 2\n    encoding: NOPE-42")
-        .expect("unknown encodings fail at runtime, not at compile time");
+    let out = kaitai_codegen::compile_str(
+        "meta: {id: t}\nseq:\n  - id: a\n    type: str\n    size: 2\n    encoding: NOPE-42",
+    )
+    .expect("unknown encodings fail at runtime, not at compile time");
     assert!(out.warnings.iter().any(|w| w.contains("unrecognized encoding name `NOPE-42`")), "{:?}", out.warnings);
     // Shift_JIS is known (through encoding_rs): no warning.
-    let out = kaitai_codegen::compile_str("meta: {id: t}\nseq:\n  - id: a\n    type: str\n    size: 2\n    encoding: Shift_JIS")
-        .unwrap();
+    let out = kaitai_codegen::compile_str(
+        "meta: {id: t}\nseq:\n  - id: a\n    type: str\n    size: 2\n    encoding: Shift_JIS",
+    )
+    .unwrap();
     assert!(out.warnings.is_empty(), "{:?}", out.warnings);
 }
 

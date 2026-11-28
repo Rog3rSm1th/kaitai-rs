@@ -61,6 +61,10 @@ pub struct Options {
     /// Also generate a hidden `_tree` method building a generic
     /// `kaitai_rt::tree::Value` (for viewers such as the `kaitai` CLI).
     pub tree: bool,
+    /// Generate what the conformance suite (kaitai-conformance) compares
+    /// values with.
+    #[doc(hidden)]
+    pub kst: bool,
 }
 
 /// Compilation error.
@@ -98,6 +102,7 @@ fn compile_spec(spec: TypeSpec, path: Option<&Path>, opts: &Options) -> Result<O
     let loaded = load_imports(spec, path, opts)?;
     let mut c = Compiler::new(&loaded)?;
     c.tree = opts.tree;
+    c.kst = opts.kst;
     c.run()
 }
 
@@ -120,8 +125,7 @@ pub fn compile_file_with(path: impl AsRef<Path>, opts: &Options) -> Result<Outpu
 }
 
 fn read_spec(path: &Path) -> Result<TypeSpec> {
-    let src = std::fs::read_to_string(path)
-        .map_err(|e| Error(format!("cannot read {}: {e}", path.display())))?;
+    let src = std::fs::read_to_string(path).map_err(|e| Error(format!("cannot read {}: {e}", path.display())))?;
     kaitai_ksy::parse(&src).map_err(|e| Error(format!("{}: invalid YAML: {e}", path.display())))
 }
 
@@ -205,8 +209,12 @@ fn load_imports(root: TypeSpec, root_path: Option<&Path>, opts: &Options) -> Res
     let mut out = vec![Loaded { spec: root, path: root_path.map(Path::to_path_buf) }];
     let mut queue = VecDeque::from([0usize]);
     while let Some(i) = queue.pop_front() {
-        let mut imports: Vec<(String, bool)> =
-            out[i].spec.meta.as_ref().map(|m| m.imports.iter().map(|i| (i.clone(), true)).collect()).unwrap_or_default();
+        let mut imports: Vec<(String, bool)> = out[i]
+            .spec
+            .meta
+            .as_ref()
+            .map(|m| m.imports.iter().map(|i| (i.clone(), true)).collect())
+            .unwrap_or_default();
         // `ks-opaque-types: true`: types used but not defined come from
         // `<name>.ksy` files found like imports.
         let opaque = out[i].spec.meta.as_ref().and_then(|m| m.extra.get("ks-opaque-types")).and_then(Value::as_bool);
@@ -261,7 +269,10 @@ enum TypeEndian {
     None,
     Fixed(Endian),
     /// `endian: {switch-on, cases}` on the type itself.
-    Computed { on: Expr, cases: Vec<(Expr, Endian)> },
+    Computed {
+        on: Expr,
+        cases: Vec<(Expr, Endian)>,
+    },
     /// Inherited from an enclosing type with a computed endianness: `_is_le`
     /// is passed by the caller.
     Inherited,
@@ -280,9 +291,19 @@ enum BytesSource {
     Contents(Vec<u8>),
     Size(Expr),
     Eos,
-    Term { term: u8, include: bool, consume: bool, eos_error: bool },
+    Term {
+        term: u8,
+        include: bool,
+        consume: bool,
+        eos_error: bool,
+    },
     /// A multi-byte terminator (`strz` in UTF-16: two zero bytes).
-    TermMulti { term: Vec<u8>, include: bool, consume: bool, eos_error: bool },
+    TermMulti {
+        term: Vec<u8>,
+        include: bool,
+        consume: bool,
+        eos_error: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -317,7 +338,10 @@ enum ElemTy {
         /// Stored as `Box<T>` to break a recursive type (see `box_recursion`).
         boxed: bool,
     },
-    Enum { src: Box<ElemTy>, id: usize },
+    Enum {
+        src: Box<ElemTy>,
+        id: usize,
+    },
     /// `type: { switch-on: ..., cases: ... }`, index into `Compiler::switches`.
     Switch(usize),
     /// A stream (`kaitai_rt::Reader`); only used by implicit parameters such
@@ -357,9 +381,15 @@ enum Process {
     Zlib,
     Xor(Expr),
     /// Rotate left (`ror(n)` is stored as a negated left rotation).
-    Rol { amount: Expr, right: bool },
+    Rol {
+        amount: Expr,
+        right: bool,
+    },
     /// A user-provided function: `path(data, args...) -> Result<Vec<u8>>`.
-    Custom { path: Vec<String>, args: Vec<Expr> },
+    Custom {
+        path: Vec<String>,
+        args: Vec<Expr>,
+    },
 }
 
 /// A `valid:` constraint.
@@ -614,6 +644,8 @@ struct Compiler<'s> {
     instance_called: Cell<bool>,
     /// Generate `_tree` methods (see `Options::tree`).
     tree: bool,
+    /// Generate `kst::ToKv` impls (see `Options::kst`).
+    kst: bool,
     /// Instances without a method (their value has no single Rust type).
     no_method: RefCell<HashSet<(usize, String)>>,
     /// Fields that would recurse forever (see `infinite_fields`).
@@ -729,16 +761,8 @@ const KS_VERSION: (u64, u64, u64) = (0, 11, 0);
 
 /// `meta` keys and `meta/ks-version`.
 fn check_meta(m: &kaitai_ksy::Meta, what: &str) -> Result<()> {
-    const ALLOWED: &[&str] = &[
-        "application",
-        "file-extension",
-        "xref",
-        "license",
-        "ks-version",
-        "ks-debug",
-        "ks-opaque-types",
-        "tags",
-    ];
+    const ALLOWED: &[&str] =
+        &["application", "file-extension", "xref", "license", "ks-version", "ks-debug", "ks-opaque-types", "tags"];
     for k in m.extra.keys() {
         if !(k.starts_with('-') || ALLOWED.contains(&k.as_str())) {
             bail!(
@@ -755,7 +779,9 @@ fn check_meta(m: &kaitai_ksy::Meta, what: &str) -> Result<()> {
     };
     let parts: Vec<&str> = text.split('.').collect();
     let valid = (2..=3).contains(&parts.len())
-        && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && (p.len() == 1 || !p.starts_with('0')));
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && (p.len() == 1 || !p.starts_with('0')));
     if !valid {
         bail!("{what}: invalid compiler version `{text}`, expected `X.Y` or `X.Y.Z`");
     }
@@ -777,11 +803,47 @@ fn check_meta(m: &kaitai_ksy::Meta, what: &str) -> Result<()> {
 
 /// Canonical encoding names (as in the Kaitai Struct style guide).
 const CANONICAL_ENCODINGS: &[&str] = &[
-    "ASCII", "UTF-8", "UTF-16BE", "UTF-16LE", "UTF-32BE", "UTF-32LE", "ISO-8859-1", "ISO-8859-2", "ISO-8859-3",
-    "ISO-8859-4", "ISO-8859-5", "ISO-8859-6", "ISO-8859-7", "ISO-8859-8", "ISO-8859-9", "ISO-8859-10", "ISO-8859-11",
-    "ISO-8859-13", "ISO-8859-14", "ISO-8859-15", "ISO-8859-16", "windows-1250", "windows-1251", "windows-1252",
-    "windows-1253", "windows-1254", "windows-1255", "windows-1256", "windows-1257", "windows-1258", "IBM437",
-    "IBM866", "Shift_JIS", "Big5", "EUC-KR", "EUC-JP", "GB2312", "GBK", "GB18030", "KOI8-R", "KOI8-U",
+    "ASCII",
+    "UTF-8",
+    "UTF-16BE",
+    "UTF-16LE",
+    "UTF-32BE",
+    "UTF-32LE",
+    "ISO-8859-1",
+    "ISO-8859-2",
+    "ISO-8859-3",
+    "ISO-8859-4",
+    "ISO-8859-5",
+    "ISO-8859-6",
+    "ISO-8859-7",
+    "ISO-8859-8",
+    "ISO-8859-9",
+    "ISO-8859-10",
+    "ISO-8859-11",
+    "ISO-8859-13",
+    "ISO-8859-14",
+    "ISO-8859-15",
+    "ISO-8859-16",
+    "windows-1250",
+    "windows-1251",
+    "windows-1252",
+    "windows-1253",
+    "windows-1254",
+    "windows-1255",
+    "windows-1256",
+    "windows-1257",
+    "windows-1258",
+    "IBM437",
+    "IBM866",
+    "Shift_JIS",
+    "Big5",
+    "EUC-KR",
+    "EUC-JP",
+    "GB2312",
+    "GBK",
+    "GB18030",
+    "KOI8-R",
+    "KOI8-U",
 ];
 
 /// Warning when an encoding is spelled differently from its canonical name.
@@ -920,6 +982,7 @@ impl<'s> Compiler<'s> {
             parents: Vec::new(),
             infinite: HashSet::new(),
             tree: false,
+            kst: false,
             instance_called: Cell::new(false),
             no_method: RefCell::new(HashSet::new()),
             any_struct_params: Vec::new(),
@@ -933,7 +996,10 @@ impl<'s> Compiler<'s> {
         for l in &loaded[1..] {
             let id = file_id(l)?;
             if c.roots.contains_key(&id) {
-                bail!("{}: `meta/id: {id}` is already defined by another file", l.path.as_ref().map_or(String::new(), |p| p.display().to_string()));
+                bail!(
+                    "{}: `meta/id: {id}` is already defined by another file",
+                    l.path.as_ref().map_or(String::new(), |p| p.display().to_string())
+                );
             }
             c.collect(&l.spec, Vec::new(), None, &id, true)?;
         }
@@ -995,9 +1061,8 @@ impl<'s> Compiler<'s> {
         if let Some(enc) = meta.and_then(|m| m.encoding.as_ref()) {
             check_encoding(enc, &format!("{label}: meta/encoding"))?;
         }
-        let encoding = meta
-            .and_then(|m| m.encoding.clone())
-            .or_else(|| parent.and_then(|p| self.types[p].encoding.clone()));
+        let encoding =
+            meta.and_then(|m| m.encoding.clone()).or_else(|| parent.and_then(|p| self.types[p].encoding.clone()));
         let bit_endian = match meta.and_then(|m| m.bit_endian.as_deref()) {
             Some("le") => Endian::Le,
             Some("be") => Endian::Be,
@@ -1140,6 +1205,16 @@ impl<'s> Compiler<'s> {
         self.resolve_scope(tid, &segs, what)
     }
 
+    /// `elem` as enum `en` (`enum:` key), if any.
+    fn with_enum(&self, tid: usize, elem: ElemTy, en: Option<&str>, what: &str) -> Result<ElemTy> {
+        let Some(en) = en else { return Ok(elem) };
+        if !matches!(elem, ElemTy::Prim(Prim { float: false, .. }) | ElemTy::Bits(..)) {
+            bail!("{what}: `enum` only applies to integers");
+        }
+        let segs: Vec<&str> = en.split("::").collect();
+        Ok(ElemTy::Enum { id: self.resolve_enum(tid, &segs, what)?, src: Box::new(elem) })
+    }
+
     fn resolve_enum(&self, tid: usize, segs: &[&str], what: &str) -> Result<usize> {
         let (last, scope) = segs.split_last().expect("at least one segment");
         if scope.is_empty() {
@@ -1226,7 +1301,7 @@ impl<'s> Compiler<'s> {
             Some(t) => (t, Repeat::Eos),
             None => (ty, Repeat::None),
         };
-        let mut elem = match ty {
+        let elem = match ty {
             "bool" => ElemTy::Bits(1, Endian::Be),
             "str" => ElemTy::Str(unsized_bytes(), Enc::Utf8),
             "bytes" => ElemTy::Bytes(unsized_bytes()),
@@ -1241,17 +1316,12 @@ impl<'s> Compiler<'s> {
             s => match parse_prim(s, &TypeEndian::Fixed(Endian::Le), Endian::Be, &what)? {
                 Some(p) => p,
                 // A struct parameter: the callee keeps its own copy.
-                None => ElemTy::User { id: self.resolve_type(tid, s, &what)?, size: None, args: Vec::new(), boxed: false },
+                None => {
+                    ElemTy::User { id: self.resolve_type(tid, s, &what)?, size: None, args: Vec::new(), boxed: false }
+                }
             },
         };
-        if let Some(en) = &attr.enum_ {
-            if !matches!(elem, ElemTy::Prim(Prim { float: false, .. }) | ElemTy::Bits(..)) {
-                bail!("{what}: `enum` only applies to integers");
-            }
-            let segs: Vec<&str> = en.split("::").collect();
-            let eid = self.resolve_enum(tid, &segs, &what)?;
-            elem = ElemTy::Enum { src: Box::new(elem), id: eid };
-        }
+        let elem = self.with_enum(tid, elem, attr.enum_.as_deref(), &what)?;
         Ok(Field {
             ks_id: id,
             param: true,
@@ -1347,15 +1417,8 @@ impl<'s> Compiler<'s> {
             Some(o) => bail!("{what}: unknown `repeat: {o}`"),
         };
         let cond = attr.if_.as_ref().map(|e| parse_expr(e, &what)).transpose()?;
-        let mut elem = self.resolve_elem(tid, attr, &what)?;
-        if let Some(en) = &attr.enum_ {
-            if !matches!(elem, ElemTy::Prim(Prim { float: false, .. }) | ElemTy::Bits(..)) {
-                bail!("{what}: `enum` only applies to integers");
-            }
-            let segs: Vec<&str> = en.split("::").collect();
-            let id = self.resolve_enum(tid, &segs, &what)?;
-            elem = ElemTy::Enum { src: Box::new(elem), id };
-        }
+        let elem = self.resolve_elem(tid, attr, &what)?;
+        let elem = self.with_enum(tid, elem, attr.enum_.as_deref(), &what)?;
         if let ElemTy::Switch(sid) = elem {
             let name = format!("{}{}", self.types[tid].rust_name, names::camel(&ks_id));
             self.switches[sid].rust_name = self.unique_name(name, "Switch");
@@ -1425,13 +1488,7 @@ impl<'s> Compiler<'s> {
         Ok(Field { ks_id, param: false, process, valid, parent, doc: attr.doc.clone(), elem, repeat, cond })
     }
 
-    fn resolve_switch(
-        &mut self,
-        tid: usize,
-        attr: &Attr,
-        m: &kaitai_ksy::Mapping,
-        what: &str,
-    ) -> Result<ElemTy> {
+    fn resolve_switch(&mut self, tid: usize, attr: &Attr, m: &kaitai_ksy::Mapping, what: &str) -> Result<ElemTy> {
         for k in m.keys() {
             let vendor = k.as_str().is_some_and(|k| k.starts_with('-'));
             if !vendor && !matches!(k.as_str(), Some("switch-on" | "cases")) {
@@ -1593,7 +1650,12 @@ impl<'s> Compiler<'s> {
                     other => bytes.push(value_to_byte(other, what)?),
                 }
             }
-            return Ok(BytesSpec { source: BytesSource::Contents(bytes), pad_right: None, terminate: None, term_width: 1 });
+            return Ok(BytesSpec {
+                source: BytesSource::Contents(bytes),
+                pad_right: None,
+                terminate: None,
+                term_width: 1,
+            });
         }
         let term = match attr.terminator {
             Some(t) => Some(int_to_u8(t, what)?),
@@ -2059,8 +2121,8 @@ impl<'s> Compiler<'s> {
                 break tokens;
             }
         };
-        let file: syn::File = syn::parse2(tokens)
-            .map_err(|e| Error(format!("internal bug: generated code is invalid: {e}")))?;
+        let file: syn::File =
+            syn::parse2(tokens).map_err(|e| Error(format!("internal bug: generated code is invalid: {e}")))?;
         let code = format!(
             "// Generated by kaitai-rs from `{}.ksy`. Do not edit.\n\n{}",
             self.root_id,
@@ -2069,12 +2131,6 @@ impl<'s> Compiler<'s> {
         let info = self.format_info();
         let mut warnings = self.warnings;
         LATE_WARNINGS.with(|w| warnings.append(&mut w.borrow_mut()));
-        Ok(Output {
-            code,
-            warnings,
-            dependencies: self.dependencies,
-            root_type: self.types[0].rust_name.clone(),
-            info,
-        })
+        Ok(Output { code, warnings, dependencies: self.dependencies, root_type: self.types[0].rust_name.clone(), info })
     }
 }

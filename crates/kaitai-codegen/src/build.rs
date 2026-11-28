@@ -27,8 +27,7 @@ pub fn compile_with(ksy: impl AsRef<Path>, opts: &Options) -> PathBuf {
     let ksy = ksy.as_ref();
     println!("cargo:rerun-if-changed={}", ksy.display());
     let out_dir = std::env::var_os("OUT_DIR").expect("OUT_DIR is not set: call this from build.rs");
-    let out =
-        crate::compile_file_with(ksy, opts).unwrap_or_else(|e| panic!("kaitai-rs: {}: {e}", ksy.display()));
+    let out = crate::compile_file_with(ksy, opts).unwrap_or_else(|e| panic!("kaitai-rs: {}: {e}", ksy.display()));
     for dep in &out.dependencies {
         println!("cargo:rerun-if-changed={}", dep.display());
     }

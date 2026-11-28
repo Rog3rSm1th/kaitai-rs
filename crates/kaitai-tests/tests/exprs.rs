@@ -8,7 +8,7 @@ fn expressions() {
     d.extend_from_slice(&[0xcc; 4]); // shifted: 4
     d.extend_from_slice(&[0xdd; 2]); // tern: 2
     d.extend_from_slice(&[3, 1, 5, 9]); // hdr: n=3, counts=[1,5,9]
-    // arr: 5 + 3 - 1 = 7 elements
+                                        // arr: 5 + 3 - 1 = 7 elements
     d.extend_from_slice(&[7, 0, 0, 0, 0, 0, 0]);
     d.extend_from_slice(&[0, 1, 2]); // idx
     d.push(0xee); // last_check
