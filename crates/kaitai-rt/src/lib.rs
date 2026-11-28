@@ -151,6 +151,14 @@ impl<'a> Reader<'a> {
         self.bits_left == 0 && self.pos >= self.data.len()
     }
 
+    /// Memory address of the current position. Substreams borrow the
+    /// buffer they come from, so this locates the position in the original
+    /// data (see `tree::Ctx::span`).
+    #[inline]
+    pub fn addr(&self) -> usize {
+        self.data.as_ptr() as usize + self.pos
+    }
+
     /// Position including the bits already read, to detect a loop that
     /// makes no progress.
     #[inline]
@@ -660,6 +668,9 @@ pub mod tree {
         /// An instance that needs values from `_root`/`_parent` passed by
         /// the caller: not evaluated in the tree.
         NeedsContext,
+        /// Last element of a list cut at [`Ctx::max_items`]: the number of
+        /// elements left out.
+        More(usize),
     }
 
     /// A struct: its Kaitai type name and its fields, in order.
@@ -667,6 +678,9 @@ pub mod tree {
     pub struct Struct {
         pub type_name: &'static str,
         pub fields: Vec<Field>,
+        /// Bytes read by the struct, as offsets in the data (`None` when
+        /// unknown, e.g. inside processed data).
+        pub span: Option<(usize, usize)>,
     }
 
     #[derive(Debug, Clone, PartialEq)]
@@ -674,6 +688,8 @@ pub mod tree {
         pub name: &'static str,
         pub kind: FieldKind,
         pub value: Value,
+        /// Bytes read by a `seq` field, as offsets in the data.
+        pub span: Option<(usize, usize)>,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -697,11 +713,29 @@ pub mod tree {
         pub depth: u32,
         /// Bytes kept from each byte array.
         pub max_bytes: usize,
+        /// Elements kept from each array.
+        pub max_items: usize,
+        /// The parsed data, to turn addresses into offsets (see
+        /// [`Ctx::span`]); spans are `None` when unset.
+        pub data: Option<(usize, usize)>,
     }
 
     impl Default for Ctx {
         fn default() -> Self {
-            Ctx { instances: false, depth: 64, max_bytes: 64 }
+            Ctx { instances: false, depth: 64, max_bytes: 64, max_items: usize::MAX, data: None }
+        }
+    }
+
+    impl Ctx {
+        /// Records the parsed data, so that spans can be computed.
+        pub fn set_data(&mut self, data: &[u8]) {
+            self.data = Some((data.as_ptr() as usize, data.len()));
+        }
+
+        /// Offsets in the data of an address range (see `Reader::addr`).
+        pub fn span(&self, (start, end): (usize, usize)) -> Option<(usize, usize)> {
+            let (base, len) = self.data?;
+            (start >= base && start <= end && end <= base + len).then(|| (start - base, end - base))
         }
     }
 

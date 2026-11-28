@@ -141,6 +141,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kaitai-wasm"
+version = "0.1.0"
+dependencies = [
+ "kaitai-formats",
+ "kaitai-rt",
+]
+
+[[package]]
 name = "ksc-rs"
 version = "0.1.0"
 dependencies = [

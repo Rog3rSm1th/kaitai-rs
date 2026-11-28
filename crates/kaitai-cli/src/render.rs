@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use kaitai_rt::tree::{FieldKind, Struct, Value};
 
 /// Elements shown per array, unless `--all`.
-const MAX_ITEMS: usize = 32;
+pub const MAX_ITEMS: usize = 32;
 /// Characters shown per string, unless `--all`.
 const MAX_CHARS: usize = 120;
 /// Bytes shown per byte array, unless `--all`.
@@ -14,6 +14,7 @@ const MAX_BYTES: usize = 16;
 pub struct Style {
     pub color: bool,
     pub all: bool,
+    pub offsets: bool,
 }
 
 impl Style {
@@ -82,13 +83,18 @@ fn summary(v: &Value, style: &Style) -> String {
                     Some(Value::Struct(s)) => format!(" × {}", s.type_name),
                     _ => String::new(),
                 };
-                style.ty(&format!("[{}{kind}]", items.len()))
+                let len = match items.last() {
+                    Some(Value::More(n)) => items.len() - 1 + n,
+                    _ => items.len(),
+                };
+                style.ty(&format!("[{len}{kind}]"))
             }
         }
         Value::Null => style.dim("null"),
         Value::Error(e) => style.error(&format!("error: {e}")),
         Value::Truncated => style.dim("…"),
         Value::NeedsContext => style.dim("(needs values from _root/_parent: not evaluated)"),
+        Value::More(n) => style.dim(&format!("… {n} more (--all)")),
     }
 }
 
@@ -121,25 +127,28 @@ fn children(v: &Value, prefix: &str, style: &Style, out: &mut String) {
                     FieldKind::Instance => " (instance)",
                     FieldKind::Processed => " (parsed)",
                 };
-                (format!("{}{}", style.name(f.name), style.dim(marker)), &f.value)
+                let at = match (style.offsets, f.span) {
+                    (true, Some((s, e))) => format!(" @{s:#x}..{e:#x}"),
+                    _ => String::new(),
+                };
+                (format!("{}{}{}", style.name(f.name), style.dim(marker), style.dim(&at)), &f.value)
             })
             .collect(),
         // Short scalar lists are shown inline.
-        Value::List(items) if !(items.iter().all(is_scalar) && items.len() <= 16) => {
-            items.iter().enumerate().map(|(i, it)| (style.dim(&format!("[{i}]")), it)).collect()
-        }
+        Value::List(items) if !(items.iter().all(is_scalar) && items.len() <= 16) => items
+            .iter()
+            .enumerate()
+            .map(|(i, it)| (if matches!(it, Value::More(_)) { String::new() } else { style.dim(&format!("[{i}]")) }, it))
+            .collect(),
         _ => return,
     };
-    let limit = if style.all || !matches!(v, Value::List(_)) { entries.len() } else { MAX_ITEMS.min(entries.len()) };
-    let hidden = entries.len() - limit;
-    for (i, (label, child)) in entries.iter().take(limit).enumerate() {
-        let last = i + 1 == limit && hidden == 0;
+    // Lists are already cut at `MAX_ITEMS` (see `Ctx::max_items`).
+    for (i, (label, child)) in entries.iter().enumerate() {
+        let last = i + 1 == entries.len();
         let (branch, next) = if last { ("└── ", "    ") } else { ("├── ", "│   ") };
-        let _ = writeln!(out, "{prefix}{}{label}: {}", style.dim(branch), summary(child, style));
+        let sep = if label.is_empty() { "" } else { ": " };
+        let _ = writeln!(out, "{prefix}{}{label}{sep}{}", style.dim(branch), summary(child, style));
         children(child, &format!("{prefix}{}", style.dim(next)), style, out);
-    }
-    if hidden > 0 {
-        let _ = writeln!(out, "{prefix}{}{}", style.dim("└── "), style.dim(&format!("… {hidden} more (--all)")));
     }
 }
 
@@ -214,7 +223,7 @@ fn write_json(v: &Value, out: &mut String) {
             }
             out.push(']');
         }
-        Value::Null | Value::Truncated | Value::NeedsContext => out.push_str("null"),
+        Value::Null | Value::Truncated | Value::NeedsContext | Value::More(_) => out.push_str("null"),
         Value::Error(e) => {
             out.push_str("{\"error\":");
             json_str(e, out);

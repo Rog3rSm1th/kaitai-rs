@@ -69,9 +69,33 @@ from data alone), `-i` also evaluates instances, `-d <n>` limits the depth,
 validates. Instances that need values from `_parent`, or that borrow the result
 of another instance, are shown as not evaluated.
 
+`-o` shows the byte range of each field (`magic @0x0..0x8: 89 50 4e 47 …`).
+
+### In the browser: `web/`
+
+`web/` is a viewer in the spirit of the [Kaitai Web IDE](https://ide.kaitai.io/):
+drop a file, its format is detected and parsed **in the browser** (nothing is
+uploaded) by the gallery parsers compiled to WebAssembly; the tree and a hex
+view are linked both ways (selecting a field highlights its bytes, clicking a
+byte reveals its field, even inside instances).
+
+```console
+$ rustup target add wasm32-unknown-unknown
+$ web/build.sh                       # builds web/kaitai_wasm.wasm (~6.5 MB)
+$ python3 -m http.server -d web 8000 # then open http://localhost:8000
+```
+
+`?url=<file>` opens a file at startup. The WebAssembly module (`kaitai-wasm`)
+has a plain C ABI, so no binding generator is needed; parsing runs in a Web
+Worker. Editing a `.ksy` live, as in the official IDE, needs a `.ksy`
+interpreter (the compiler emits Rust, which cannot be compiled in a browser):
+that is the next step.
+
 The tree comes from `Options::tree`, which generates a hidden
 `_tree(&self, ctx, root) -> kaitai_rt::tree::Value` method on every type
-(`ksc-rs --tree`); `kaitai-formats` compiles the whole gallery with it, along
+(`ksc-rs --tree`), along with the byte range of every `seq` field (substreams
+borrow the original buffer, so their addresses give file offsets);
+`kaitai-formats` compiles the whole gallery with it, along
 with a `FORMATS` registry (id, title, extensions, signature, parse function).
 
 The official format gallery and test suite are git submodules: clone with
@@ -88,6 +112,7 @@ The official format gallery and test suite are git submodules: clone with
 | `ksc-rs` | Compiler CLI |
 | `kaitai-formats` | The gallery compiled with `_tree` methods, plus a format registry |
 | `kaitai-cli` | `kaitai`: detects a file's format and prints its tree |
+| `kaitai-wasm` | WebAssembly interface of `kaitai-formats`, for the web viewer (`web/`) |
 | `kaitai-tests` | End-to-end tests (`formats/*.ksy` compiled by `build.rs`) |
 | `kaitai-gallery` | Compiles every format of `vendor/kaitai_struct_formats` (submodule) |
 | `kaitai-conformance` | Runs the official test specs of `vendor/kaitai_struct_tests` (submodule) |
@@ -215,6 +240,7 @@ tested on real data.
 
 ## Roadmap
 
-1. Benchmarks against the official Rust runtime
-2. Optional caching for lazily parsed `pos:` instances that are only read
+1. A `.ksy` interpreter, for live editing in the web viewer
+2. Benchmarks against the official Rust runtime
+3. Optional caching for lazily parsed `pos:` instances that are only read
    after parsing (without `RefCell` in the default API)

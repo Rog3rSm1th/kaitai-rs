@@ -22,6 +22,7 @@ options:
   -i, --instances     also evaluate instances (lazily computed values)
   -d, --depth <n>     expand nested structs down to depth <n> (default 64)
   -a, --all           show every array element and the full byte arrays
+  -o, --offsets       show the byte range of each field
       --json          print the tree as JSON
       --check         only detect and validate the file
       --color <when>  auto (default), always or never
@@ -34,6 +35,7 @@ struct Args {
     instances: bool,
     depth: u32,
     all: bool,
+    offsets: bool,
     json: bool,
     check: bool,
     list: bool,
@@ -47,6 +49,7 @@ fn parse_args() -> Result<Args, String> {
         instances: false,
         depth: 64,
         all: false,
+        offsets: false,
         json: false,
         check: false,
         list: false,
@@ -62,6 +65,7 @@ fn parse_args() -> Result<Args, String> {
                 a.depth = value(&arg)?.parse().map_err(|_| "--depth expects a number".to_string())?;
             }
             "-a" | "--all" => a.all = true,
+            "-o" | "--offsets" => a.offsets = true,
             "--json" => a.json = true,
             "--check" => a.check = true,
             "-l" | "--list" => a.list = true,
@@ -83,24 +87,6 @@ fn parse_args() -> Result<Args, String> {
         }
     }
     Ok(a)
-}
-
-/// Formats to try, most likely first: extension and signature, signature
-/// only, extension only.
-fn candidates(path: &Path, data: &[u8]) -> Vec<&'static Format> {
-    let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut out: Vec<&Format> = Vec::new();
-    let mut add = |pred: &dyn Fn(&Format) -> bool| {
-        for f in FORMATS {
-            if pred(f) && !out.iter().any(|o| o.id == f.id) {
-                out.push(f);
-            }
-        }
-    };
-    add(&|f| f.has_extension(&ext) && f.matches_signature(data));
-    add(&|f| f.matches_signature(data));
-    add(&|f| f.has_extension(&ext));
-    out
 }
 
 fn list() {
@@ -140,6 +126,8 @@ fn main() -> ExitCode {
         instances: args.instances,
         depth: args.depth,
         max_bytes: if args.all { usize::MAX } else { 64 },
+        max_items: if args.all || args.json { usize::MAX } else { render::MAX_ITEMS },
+        data: None,
     };
 
     let tried: Vec<&Format> = match &args.format {
@@ -150,7 +138,10 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         },
-        None => candidates(path, &data),
+        None => {
+            let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+            kaitai_formats::candidates(&ext, &data)
+        }
     };
     if tried.is_empty() {
         eprintln!("kaitai: {file}: no format matches its extension or signature; try --format <id> (see --list)");
@@ -182,7 +173,7 @@ fn show(args: &Args, file: &str, f: &Format, tree: &Value) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let color = args.color.unwrap_or_else(|| std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none());
-    let style = render::Style { color, all: args.all };
+    let style = render::Style { color, all: args.all, offsets: args.offsets };
     let _ = writeln!(out, "{}", style.header(&format!("{file}: {}{title} ({})", f.id, f.path)));
     let _ = write!(out, "{}", render::tree(tree, &style));
     ExitCode::SUCCESS

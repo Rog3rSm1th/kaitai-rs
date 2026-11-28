@@ -48,7 +48,7 @@ fn main() {
         };
         writeln!(
             registry,
-            "    Format {{ id: {:?}, path: {rel:?}, title: {:?}, extensions: &{:?}, signature: {signature}, parse: |d, o| Ok({name}::{ty}::parse(d)?._tree(o, None)) }},",
+            "    Format {{ id: {:?}, path: {rel:?}, title: {:?}, extensions: &{:?}, signature: {signature}, parse: |d, o| {{ o.set_data(d); Ok({name}::{ty}::parse(d)?._tree(o, None)) }} }},",
             info.id,
             info.title,
             info.file_extensions,

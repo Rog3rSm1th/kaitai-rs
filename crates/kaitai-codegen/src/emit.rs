@@ -421,6 +421,14 @@ impl Compiler<'_> {
                 reads.push(quote! {
                     let #local: #ty = return Err(::kaitai_rt::Error::InfiniteRecursion { type_name: #tname });
                 });
+            } else if self.tree {
+                // Byte range of each field, for `_tree`.
+                let read = self.emit_field_read(f, &cx)?;
+                reads.push(quote! {
+                    _spans[#i].0 = io.addr();
+                    #read
+                    _spans[#i].1 = io.addr();
+                });
             } else {
                 reads.push(self.emit_field_read(f, &cx)?);
             }
@@ -544,6 +552,15 @@ impl Compiler<'_> {
             param_names.push(ident("_is_le"));
         }
 
+        let (span_start, span_end) = if self.tree {
+            let n = fields.len();
+            decls.push(quote!(#[doc(hidden)] pub _spans: [(usize, usize); #n], #[doc(hidden)] pub _span: (usize, usize),));
+            inits.push(quote!(_spans));
+            inits.push(quote!(_span: (_start, io.addr())));
+            (quote!(let _start = io.addr(); let mut _spans = [(0usize, 0usize); #n];), quote!())
+        } else {
+            (quote!(), quote!())
+        };
         let walk = if self.walk { self.emit_walk(tid)? } else { quote!() };
         let tree = if self.tree { self.emit_tree(tid)? } else { quote!() };
         // The stream the struct was read from (`x._io` in Kaitai), e.g. to
@@ -589,9 +606,11 @@ impl Compiler<'_> {
 
                 #[doc(hidden)]
                 pub fn _read(io: &mut #io_ty, _root_io: &#io_ty #(, #params)*) -> ::kaitai_rt::Result<Self> {
+                    #span_start
                     #prelude
                     #(#cache_slots)*
                     #(#reads)*
+                    #span_end
                     Ok(Self { #(#inits),* })
                 }
 
@@ -659,9 +678,13 @@ impl Compiler<'_> {
             } else {
                 let one = self.tree_elem(quote!(e), elem, from);
                 quote!({
+                    let _all = &(#y)[..];
                     let mut _l = ::std::vec::Vec::new();
-                    for e in (#y).iter() {
+                    for e in _all.iter().take(o.max_items) {
                         _l.push(#one);
+                    }
+                    if _all.len() > o.max_items {
+                        _l.push(#v::More(_all.len() - o.max_items));
                     }
                     #v::List(_l)
                 })
@@ -699,9 +722,13 @@ impl Compiler<'_> {
             ETy::Array(el) => {
                 let one = self.tree_elem(quote!(e), el, from);
                 quote!({
+                    let _all = &v[..];
                     let mut _l = ::std::vec::Vec::new();
-                    for e in v.iter() {
+                    for e in _all.iter().take(o.max_items) {
                         _l.push(#one);
+                    }
+                    if _all.len() > o.max_items {
+                        _l.push(#v::More(_all.len() - o.max_items));
                     }
                     #v::List(_l)
                 })
@@ -747,10 +774,11 @@ impl Compiler<'_> {
             quote!(::kaitai_rt::tree::FieldKind::#k)
         };
         let mut pushes = Vec::new();
-        let field = |name: &str, k: TokenStream, value: TokenStream| {
-            quote!(_f.push(::kaitai_rt::tree::Field { name: #name, kind: #k, value: #value });)
+        let field_at = |name: &str, k: TokenStream, value: TokenStream, span: TokenStream| {
+            quote!(_f.push(::kaitai_rt::tree::Field { name: #name, kind: #k, value: #value, span: #span });)
         };
-        for f in &ti.fields {
+        let field = |name: &str, k: TokenStream, value: TokenStream| field_at(name, k, value, quote!(::core::option::Option::None));
+        for (i, f) in ti.fields.iter().enumerate() {
             let fid = names::field(&f.ks_id);
             let k = if f.param { kind("Param") } else { kind("Seq") };
             // Processed fields hold bytes.
@@ -760,7 +788,8 @@ impl Compiler<'_> {
                 f.elem.clone()
             };
             let value = self.tree_field(quote!((&self.#fid)), &elem, &f.repeat, f.cond.is_some(), tid);
-            pushes.push(field(&f.ks_id, k, value));
+            let span = if f.param { quote!(::core::option::Option::None) } else { quote!(o.span(self._spans[#i])) };
+            pushes.push(field_at(&f.ks_id, k, value, span));
             // ... and their parsed form.
             if f.process.is_some()
                 && matches!(f.elem, ElemTy::User { .. } | ElemTy::Switch(_))
@@ -853,7 +882,7 @@ impl Compiler<'_> {
                     #(#instances)*
                 }
                 o.depth += 1;
-                #v::Struct(::kaitai_rt::tree::Struct { type_name: #type_name, fields: _f })
+                #v::Struct(::kaitai_rt::tree::Struct { type_name: #type_name, fields: _f, span: o.span(self._span) })
             }
         })
     }

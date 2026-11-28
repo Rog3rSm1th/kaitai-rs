@@ -34,6 +34,23 @@ impl Format {
     }
 }
 
+/// Formats to try for a file, most likely first: matching extension and
+/// signature, signature only, extension only. `ext` has no dot.
+pub fn candidates(ext: &str, data: &[u8]) -> Vec<&'static Format> {
+    let mut out: Vec<&Format> = Vec::new();
+    let mut add = |pred: &dyn Fn(&Format) -> bool| {
+        for f in FORMATS {
+            if pred(f) && !out.iter().any(|o| o.id == f.id) {
+                out.push(f);
+            }
+        }
+    };
+    add(&|f| f.has_extension(ext) && f.matches_signature(data));
+    add(&|f| f.matches_signature(data));
+    add(&|f| f.has_extension(ext));
+    out
+}
+
 /// The format with this id.
 pub fn find(id: &str) -> Option<&'static Format> {
     FORMATS.iter().find(|f| f.id == id)

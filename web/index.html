@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kaitai-rs viewer</title>
+<style>
+:root {
+  --bg: #fbfbfa;
+  --panel: #ffffff;
+  --border: #e3e2de;
+  --text: #22211f;
+  --dim: #8a8780;
+  --name: #1d5fa8;
+  --type: #9a5b00;
+  --value: #19703a;
+  --error: #c0322b;
+  --hover: #fff1c2;
+  --sel: #c9ddff;
+  --sel-text: #0c2f66;
+  --row-hover: #f2f1ee;
+  --accent: #2f6fd6;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #17181a;
+    --panel: #1e1f22;
+    --border: #33353a;
+    --text: #e4e3df;
+    --dim: #8d8f95;
+    --name: #7fb2f0;
+    --type: #e0b265;
+    --value: #8ccf9c;
+    --error: #f08a82;
+    --hover: #4a4220;
+    --sel: #23406e;
+    --sel-text: #dce8ff;
+    --row-hover: #26282c;
+    --accent: #6ea0f0;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #17181a;
+  --panel: #1e1f22;
+  --border: #33353a;
+  --text: #e4e3df;
+  --dim: #8d8f95;
+  --name: #7fb2f0;
+  --type: #e0b265;
+  --value: #8ccf9c;
+  --error: #f08a82;
+  --hover: #4a4220;
+  --sel: #23406e;
+  --sel-text: #dce8ff;
+  --row-hover: #26282c;
+  --accent: #6ea0f0;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+  display: flex;
+  flex-direction: column;
+}
+header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+}
+header h1 { font-size: 15px; margin: 0 8px 0 0; font-weight: 600; }
+header h1 span { color: var(--dim); font-weight: 400; }
+select { max-width: 280px; }
+button, select {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 10px;
+}
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+label { display: inline-flex; align-items: center; gap: 6px; color: var(--dim); }
+#status { color: var(--dim); font-size: 13px; flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+#status a { color: var(--accent); }
+main {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  min-height: 0;
+}
+.pane { min-height: 0; overflow: auto; }
+#tree {
+  padding: 8px 0;
+  font: 13px/20px ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  border-right: 1px solid var(--border);
+}
+.row {
+  white-space: nowrap;
+  cursor: default;
+  padding-right: 12px;
+}
+.row:hover { background: var(--row-hover); }
+.row.selected { background: var(--sel); color: var(--sel-text); }
+.toggle {
+  display: inline-block;
+  width: 16px;
+  text-align: center;
+  color: var(--dim);
+  cursor: pointer;
+  user-select: none;
+}
+.name { color: var(--name); }
+.kind { color: var(--dim); font-size: 11px; }
+.type { color: var(--type); }
+.val { color: var(--value); }
+.dim { color: var(--dim); }
+.err { color: var(--error); }
+.row.selected .name, .row.selected .type, .row.selected .val, .row.selected .dim { color: inherit; }
+#hex {
+  position: relative;
+  font: 13px/20px ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  width: 640px;
+  background: var(--panel);
+}
+#hex .spacer { position: relative; }
+.hrow { position: absolute; left: 0; right: 0; height: 20px; white-space: pre; padding: 0 12px; }
+.hrow .off { color: var(--dim); margin-right: 12px; }
+.hrow .b, .hrow .c { cursor: pointer; }
+.hrow .b { padding: 0 3px; }
+.hrow .gap { display: inline-block; width: 8px; }
+.hrow .asc { margin-left: 14px; }
+.hov { background: var(--hover); }
+.sel { background: var(--sel); color: var(--sel-text); }
+#details {
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+  padding: 6px 16px;
+  font: 12px/18px ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  color: var(--dim);
+  min-height: 31px;
+  overflow-wrap: anywhere;
+}
+#details b { color: var(--text); font-weight: 600; }
+#empty {
+  padding: 48px 24px;
+  text-align: center;
+  color: var(--dim);
+  font: 14px/1.5 system-ui, sans-serif;
+}
+#empty strong { color: var(--text); display: block; font-size: 16px; margin-bottom: 6px; }
+body.dragging main { outline: 2px dashed var(--accent); outline-offset: -8px; }
+@media (max-width: 900px) {
+  main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 40%); }
+  #tree { border-right: 0; border-bottom: 1px solid var(--border); }
+  #hex { width: auto; }
+  .hrow .asc { display: none; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>kaitai-rs <span>viewer</span></h1>
+  <button class="primary" id="open">Open file…</button>
+  <input type="file" id="file" hidden>
+  <select id="format" aria-label="Format"><option value="">Auto-detect format</option></select>
+  <label><input type="checkbox" id="instances" checked> instances</label>
+  <div id="status">Loading parsers…</div>
+</header>
+<main>
+  <div class="pane" id="tree">
+    <div id="empty"><strong>Drop a file anywhere</strong>or use “Open file…”. It is parsed in your browser with the
+      Kaitai Struct gallery formats, compiled to WebAssembly by kaitai-rs: nothing is uploaded.</div>
+  </div>
+  <div class="pane" id="hex"><div class="spacer"></div></div>
+</main>
+<div id="details">Select a field to see where it is in the file; click a byte to find its field.</div>
+<script src="app.js"></script>
+</body>
+</html>
