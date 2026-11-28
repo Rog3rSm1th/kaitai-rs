@@ -31,7 +31,7 @@ options:
 
 struct Args {
     file: Option<String>,
-    format: Option<String>,
+    format: Option<&'static Format>,
     instances: bool,
     depth: u32,
     all: bool,
@@ -59,7 +59,10 @@ fn parse_args() -> Result<Args, String> {
     while let Some(arg) = it.next() {
         let mut value = |name: &str| it.next().ok_or_else(|| format!("{name} expects a value"));
         match arg.as_str() {
-            "-f" | "--format" => a.format = Some(value(&arg)?),
+            "-f" | "--format" => {
+                let id = value(&arg)?;
+                a.format = Some(kaitai_formats::find(&id).ok_or(format!("unknown format `{id}` (see --list)"))?);
+            }
             "-i" | "--instances" => a.instances = true,
             "-d" | "--depth" => {
                 a.depth = value(&arg)?.parse().map_err(|_| "--depth expects a number".to_string())?;
@@ -130,14 +133,8 @@ fn main() -> ExitCode {
         ..Ctx::default()
     };
 
-    let tried: Vec<&Format> = match &args.format {
-        Some(id) => match kaitai_formats::find(id) {
-            Some(f) => vec![f],
-            None => {
-                eprintln!("kaitai: unknown format `{id}` (see --list)");
-                return ExitCode::from(2);
-            }
-        },
+    let tried: Vec<&Format> = match args.format {
+        Some(f) => vec![f],
         None => {
             let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
             kaitai_formats::candidates(&ext, &data)

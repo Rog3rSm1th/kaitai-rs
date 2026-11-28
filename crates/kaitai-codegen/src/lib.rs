@@ -1870,14 +1870,20 @@ impl<'s> Compiler<'s> {
             Some(Value::Sequence(items)) => items.iter().filter_map(Value::as_str).map(str::to_string).collect(),
             _ => Vec::new(),
         };
-        let signature = root.fields.iter().find(|f| !f.param).and_then(|f| match &f.elem {
-            ElemTy::Bytes(BytesSpec { source: BytesSource::Contents(v), .. })
-                if f.cond.is_none() && matches!(f.repeat, Repeat::None) =>
-            {
-                Some(v.clone())
+        // Leading `contents`, possibly in the first field's type (`header`).
+        let (mut tid, mut signature) = (0, None);
+        for _ in 0..8 {
+            let Some(f) = self.types[tid].fields.iter().find(|f| !f.param) else { break };
+            match &f.elem {
+                _ if f.cond.is_some() || !matches!(f.repeat, Repeat::None) => break,
+                ElemTy::Bytes(BytesSpec { source: BytesSource::Contents(v), .. }) => {
+                    signature = Some(v.clone());
+                    break;
+                }
+                ElemTy::User { id, .. } => tid = *id,
+                _ => break,
             }
-            _ => None,
-        });
+        }
         let standalone = !root.fields.iter().any(|f| f.param)
             && self.ctx_params.borrow()[0].is_empty()
             && !matches!(root.endian, TypeEndian::Inherited);

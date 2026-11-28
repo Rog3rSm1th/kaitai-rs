@@ -1,4 +1,4 @@
-//! Rendering of a `tree::Value`: an indented tree for the terminal, or JSON.
+//! Rendering of a `tree::Value` as an indented tree for the terminal.
 
 use std::fmt::Write as _;
 
@@ -156,5 +156,68 @@ fn children(v: &Value, prefix: &str, style: &Style, out: &mut String) {
         let sep = if label.is_empty() { "" } else { ": " };
         let _ = writeln!(out, "{prefix}{}{label}{sep}{}", style.dim(branch), summary(child, style));
         children(child, &format!("{prefix}{}", style.dim(next)), style, out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaitai_rt::tree::Field;
+
+    fn field(name: &'static str, kind: FieldKind, value: Value) -> Field {
+        Field { name, kind, value, span: Some((0, 4)) }
+    }
+
+    #[test]
+    fn renders_every_kind() {
+        let inner = Value::Struct(Struct {
+            type_name: "inner",
+            fields: vec![field("x", FieldKind::Seq, Value::Int(-3))],
+            span: None,
+        });
+        let root = Value::Struct(Struct {
+            type_name: "root",
+            span: None,
+            fields: vec![
+                field("big", FieldKind::Seq, Value::Int(255)),
+                field("f", FieldKind::Param, Value::Float(0.5)),
+                field("b", FieldKind::Instance, Value::Bool(true)),
+                field("s", FieldKind::Seq, Value::Str("x".repeat(130))),
+                field("text", FieldKind::Seq, Value::Bytes { len: 40, head: b"hello world, this is text".to_vec() }),
+                field("e", FieldKind::Seq, Value::Enum { name: Some("png"), value: 1 }),
+                field("u", FieldKind::Seq, Value::Enum { name: None, value: 9 }),
+                field("small", FieldKind::Seq, Value::List(vec![Value::Int(1), Value::Int(2)])),
+                field("structs", FieldKind::Processed, Value::List(vec![inner.clone(), Value::More(5)])),
+                field("n", FieldKind::Seq, Value::Null),
+                field("err", FieldKind::Instance, Value::Error("boom".into())),
+                field("deep", FieldKind::Seq, Value::Truncated),
+                field("ctx", FieldKind::Instance, Value::NeedsContext),
+            ],
+        });
+        let out = tree(&root, &Style { color: false, all: false, offsets: true });
+        for part in [
+            "root\n",
+            "├── big @0x0..0x4: 255 (0xff)",
+            "├── f (param) @0x0..0x4: 0.5",
+            "├── b (instance) @0x0..0x4: true",
+            "… (130 chars)",
+            "68 65 6c 6c 6f 20 77 6f 72 6c 64 2c 20 74 68 69 … \"hello world, thi\" (40 bytes)",
+            "png (1)",
+            "unknown (9)",
+            "[1, 2]",
+            "structs (parsed) @0x0..0x4: [6 × inner]",
+            "│   ├── [0]: inner",
+            "│   │   └── x @0x0..0x4: -3",
+            "│   └── … 5 more (--all)",
+            "n @0x0..0x4: null",
+            "error: boom",
+            "deep @0x0..0x4: …",
+            "└── ctx (instance) @0x0..0x4: (needs values",
+        ] {
+            assert!(out.contains(part), "{part:?} not in\n{out}");
+        }
+        let colored = tree(&root, &Style { color: true, all: true, offsets: false });
+        assert!(colored.contains("\x1b[36mbig\x1b[0m") && !colored.contains("@0x"));
+        assert!(colored.contains(&"x".repeat(130)));
     }
 }
