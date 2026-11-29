@@ -8,7 +8,7 @@ use kaitai_tests::{lazy::Lazy, png::Png, tcp_segment::TcpSegment};
 
 /// Runs `f` for about a second; prints the throughput over `bytes` per run.
 mod eager {
-    kaitai_macros::ksy!("formats/lazy/lazy.ksy");
+    kaitai_rs_macros::ksy!("formats/lazy/lazy.ksy");
 }
 
 fn bench(name: &str, bytes: usize, mut f: impl FnMut()) {

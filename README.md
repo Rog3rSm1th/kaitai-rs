@@ -19,12 +19,12 @@ format once in a `.ksy` file, get a fast Rust parser for it.
 ## Quick start
 
 ```toml
-# Cargo.toml (kaitai-rs is not on crates.io yet: use a path or git dependency)
+# Cargo.toml
 [dependencies]
-kaitai-rt = { path = "../kaitai-rs/crates/kaitai-rt" }
+kaitai-rt = "0.1"
 
 [build-dependencies]
-kaitai-codegen = { path = "../kaitai-rs/crates/kaitai-codegen" }
+kaitai-codegen = "0.1"
 ```
 
 ```rust
@@ -51,7 +51,7 @@ fn main() -> Result<(), kaitai_rt::Error> {
 }
 ```
 
-No `build.rs`? `kaitai_macros::ksy!("formats/png.ksy")` compiles the spec
+No `build.rs`? `kaitai_rs_macros::ksy!("formats/png.ksy")` compiles the spec
 in place.
 
 Each `.ksy` type becomes a struct with public fields, `if` becomes `Option`,
@@ -150,7 +150,7 @@ cargo clippy --workspace --all-targets
 | Crate | Role |
 |---|---|
 | `kaitai-codegen` | the compiler (`build.rs` API) and the interpreter |
-| `kaitai-macros` | the `ksy!` macro (compiler without `build.rs`) |
+| `kaitai-rs-macros` | the `ksy!` macro (compiler without `build.rs`) |
 | `kaitai-rt` | runtime used by generated code |
 | `kaitai-ksy`, `kaitai-expr` | `.ksy` model, expression parser |
 | `ksc-rs`, `kaitai-cli` | the `ksc-rs` and `kaitai` binaries |

@@ -6,10 +6,10 @@ A language server for Kaitai Struct `.ksy` specs:
   they are about, as you type;
 - **hover**: what a key (`size-eos`, `repeat-until`…) or a type (`u4be`,
   `strz`, `b12`…) means;
-- **completion**: keys and types.
+- **completion**: the keys allowed where the caret is, types and values.
 
 ```sh
-cargo install --path crates/kaitai-lsp
+cargo install kaitai-lsp
 ```
 
 It speaks LSP over stdio. Imports are looked up next to the file, then in

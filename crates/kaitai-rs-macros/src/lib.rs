@@ -3,7 +3,7 @@
 //!
 //! ```ignore
 //! mod png {
-//!     kaitai_macros::ksy!("formats/png.ksy");
+//!     kaitai_rs_macros::ksy!("formats/png.ksy");
 //! }
 //! let img = png::Png::parse(&data)?;
 //! ```

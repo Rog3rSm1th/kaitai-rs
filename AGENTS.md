@@ -18,7 +18,7 @@ plus a `.ksy` interpreter, a CLI and a WebAssembly Web IDE.
 | `crates/kaitai-ksy` | serde model of `.ksy` files |
 | `crates/kaitai-expr` | Expression parser (Pratt) → `Expr` AST |
 | `crates/kaitai-codegen` | The compiler (`lib.rs`: loading, imports, resolution; `emit.rs`: structs/enums/reads; `expr.rs`: expressions; `names.rs`) **and** the interpreter (`interp.rs`) |
-| `crates/kaitai-macros` | `ksy!("x.ksy")` proc macro: compiles a spec in place (tracked with `include_bytes!`) |
+| `crates/kaitai-rs-macros` | `ksy!("x.ksy")` proc macro: compiles a spec in place (tracked with `include_bytes!`) |
 | `crates/kaitai-no-std` | `#![no_std]` crate including generated parsers: building it (`--target thumbv7em-none-eabihf`) checks `no_std` support |
 | `crates/ksc-rs` | Compiler CLI (`ksc-rs file.ksy -o out.rs -I dir [--tree]`) |
 | `crates/kaitai-tests` | End-to-end tests: `formats/*.ksy` compiled by `build.rs`, checked in `tests/`; `examples/bench.rs` |

@@ -4,6 +4,10 @@ description = "Data model of Kaitai Struct .ksy files"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["kaitai", "ksy", "parser"]
+categories = ["parser-implementations"]
 rust-version.workspace = true
 
 [dependencies]

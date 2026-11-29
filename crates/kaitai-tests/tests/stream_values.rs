@@ -2,7 +2,7 @@
 //! interpreted alike).
 
 mod s {
-    kaitai_macros::ksy!("formats/stream_values.ksy", tree = true);
+    kaitai_rs_macros::ksy!("formats/stream_values.ksy", tree = true);
 }
 
 use kaitai_rt::tree::{Ctx, Value};

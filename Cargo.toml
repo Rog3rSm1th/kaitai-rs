@@ -11,22 +11,23 @@ default-members = [
     "crates/ksc-rs",
     "crates/kaitai-tests",
     "crates/kaitai-conformance",
-    "crates/kaitai-macros",
+    "crates/kaitai-rs-macros",
     "crates/kaitai-lsp",
     "crates/kaitai-no-std",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 rust-version = "1.77"
+repository = "https://github.com/Rog3rSm1th/kaitai-rs"
 
 [workspace.dependencies]
-kaitai-rt = { path = "crates/kaitai-rt" }
-kaitai-ksy = { path = "crates/kaitai-ksy" }
-kaitai-expr = { path = "crates/kaitai-expr" }
-kaitai-codegen = { path = "crates/kaitai-codegen" }
+kaitai-rt = { path = "crates/kaitai-rt", version = "=0.1.1" }
+kaitai-ksy = { path = "crates/kaitai-ksy", version = "=0.1.1" }
+kaitai-expr = { path = "crates/kaitai-expr", version = "=0.1.1" }
+kaitai-codegen = { path = "crates/kaitai-codegen", version = "=0.1.1" }
 serde = { version = "1", features = ["derive"] }
 serde_yaml = "0.9"
 indexmap = { version = "2", features = ["serde"] }

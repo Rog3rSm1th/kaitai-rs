@@ -1,11 +1,11 @@
-//! `kaitai_macros::ksy!`: specs compiled in place, without build.rs.
+//! `kaitai_rs_macros::ksy!`: specs compiled in place, without build.rs.
 
 mod tcp {
-    kaitai_macros::ksy!("../../vendor/kaitai_struct_formats/network/tcp_segment.ksy");
+    kaitai_rs_macros::ksy!("../../vendor/kaitai_struct_formats/network/tcp_segment.ksy");
 }
 
 mod tcp_tree {
-    kaitai_macros::ksy!("../../vendor/kaitai_struct_formats/network/tcp_segment.ksy", tree = true, cache = true);
+    kaitai_rs_macros::ksy!("../../vendor/kaitai_struct_formats/network/tcp_segment.ksy", tree = true, cache = true);
 }
 
 const SYN: &[u8] =

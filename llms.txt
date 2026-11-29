@@ -4,7 +4,8 @@
 
 - Library: `kaitai-codegen` (build dependency, `kaitai_codegen::build::compile("x.ksy")`) + `kaitai-rt` (runtime, `kaitai_rt::include_ksy!("x")`); then `X::parse(&data)?`.
 - All 192 formats of the official gallery compile (the 185 under permissive licenses are built into the tools); 314/320 official test specs pass with compiled parsers, 316/320 with the interpreter.
-- Not published on crates.io: depend on it by path or git.
+- On crates.io: `kaitai-rt` (dependency) and `kaitai-codegen` (build-dependency), or
+  `kaitai-rs-macros` (the `ksy!` macro); tools `ksc-rs` and `kaitai-lsp`.
 
 ## Docs
 

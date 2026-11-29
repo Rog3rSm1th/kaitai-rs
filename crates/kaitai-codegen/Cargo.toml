@@ -4,6 +4,10 @@ description = ".ksy -> Rust compiler (meant to be used from build.rs)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["kaitai", "parser", "codegen", "binary", "ksy"]
+categories = ["development-tools::build-utils", "parsing"]
 rust-version.workspace = true
 
 [dependencies]

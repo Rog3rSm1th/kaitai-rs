@@ -1,11 +1,11 @@
 //! Serialization (`Options::write`): `_to_bytes()` gives back the bytes.
 
 mod png {
-    kaitai_macros::ksy!("../../vendor/kaitai_struct_formats/image/png.ksy", write = true);
+    kaitai_rs_macros::ksy!("../../vendor/kaitai_struct_formats/image/png.ksy", write = true);
 }
 
 mod gif {
-    kaitai_macros::ksy!("../../vendor/kaitai_struct_formats/image/gif.ksy", write = true);
+    kaitai_rs_macros::ksy!("../../vendor/kaitai_struct_formats/image/gif.ksy", write = true);
 }
 
 fn png_file() -> Vec<u8> {
@@ -59,7 +59,7 @@ fn gif_round_trip() {
 }
 
 mod gaps {
-    kaitai_macros::ksy!("formats/write_gaps.ksy", write = true);
+    kaitai_rs_macros::ksy!("formats/write_gaps.ksy", write = true);
 }
 
 /// Two items whose slots no field describes, and an undescribed tail.
@@ -111,7 +111,7 @@ fn moved_or_cloned_objects_are_refused() {
 }
 
 mod moved {
-    kaitai_macros::ksy!("formats/write_moved.ksy", write = true);
+    kaitai_rs_macros::ksy!("formats/write_moved.ksy", write = true);
 }
 
 #[test]

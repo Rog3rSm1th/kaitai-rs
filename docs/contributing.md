@@ -202,3 +202,14 @@ inlining otherwise. Measure with `examples/bench.rs` (kaitai-tests).
 
 Archives hold `THIRD-PARTY.txt`, the notices of the crates and formats built in
 (`scripts/third_party.py`); a crate without a license file fails the build.
+
+To crates.io, by hand (a published version can never be replaced):
+`scripts/try_packages.sh 1.77` checks the packages, then, from a clean checkout
+of the tag, `rm -rf target/package` and
+
+```sh
+cargo publish -p kaitai-rt -p kaitai-ksy -p kaitai-expr -p kaitai-codegen -p kaitai-rs-macros -p ksc-rs -p kaitai-lsp
+```
+
+Their versions are the same, and internal dependencies are exact (`=`): change
+them together, in `Cargo.toml`.

@@ -4,6 +4,11 @@ description = "Language server for .ksy specs: diagnostics from the kaitai-rs co
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["kaitai", "ksy", "lsp", "editor"]
+categories = ["development-tools", "text-editors"]
 
 [[bin]]
 name = "kaitai-lsp"

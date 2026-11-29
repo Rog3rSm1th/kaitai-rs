@@ -4,6 +4,10 @@ description = "Parser for the Kaitai Struct expression language"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["kaitai", "ksy", "expression", "parser"]
+categories = ["parser-implementations"]
 rust-version.workspace = true
 
 [dependencies]

@@ -259,7 +259,7 @@ impl Compiler<'_> {
                 SwitchFallback::Unmatched => quote!(#name::Unmatched => ::kaitai_rt::tree::Value::Null,),
             };
             quote! {
-                #[allow(unused_variables, clippy::all)]
+                #[allow(dead_code, unused_variables, clippy::all)]
                 impl #lt #name #lt {
                     #[doc(hidden)]
                     pub fn _tree(
@@ -337,7 +337,7 @@ impl Compiler<'_> {
             #[doc = #doc]
             #[derive(Debug, Clone, PartialEq #serde_derive)]
             #serde_untagged
-            #[allow(clippy::all)]
+            #[allow(dead_code, clippy::all)]
             pub enum #name #lt {
                 #(#vars)*
                 #extra
@@ -612,12 +612,12 @@ impl Compiler<'_> {
         Ok(quote! {
             #doc
             #[derive(Debug, Clone, PartialEq #serde_derive)]
-            #[allow(clippy::all)]
+            #[allow(dead_code, clippy::all)]
             pub struct #name #lt {
                 #(#decls)*
             }
 
-            #[allow(unused_parens, unused_variables, unused_mut, unreachable_patterns, unreachable_code, clippy::all)]
+            #[allow(dead_code, unused_parens, unused_variables, unused_mut, unreachable_patterns, unreachable_code, clippy::all)]
             impl #lt #name #lt {
                 /// Parses from an in-memory buffer (zero-copy).
                 pub fn parse(#parse_sig #(, #params)*) -> ::kaitai_rt::Result<Self> {
@@ -903,7 +903,7 @@ impl Compiler<'_> {
         };
         Ok(quote! {
             #[doc(hidden)]
-            #[allow(unused_mut, unused_variables, clippy::all)]
+            #[allow(dead_code, unused_mut, unused_variables, clippy::all)]
             pub fn _tree(
                 &self,
                 o: &mut ::kaitai_rt::tree::Ctx,
@@ -1737,7 +1737,7 @@ fn emit_enum(e: &EnumInfo, serde: bool) -> TokenStream {
     quote! {
         #[doc = #doc]
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-        #[allow(clippy::all)]
+        #[allow(dead_code, clippy::all)]
         pub enum #name {
             #(#docs #vars,)*
             /// Value missing from the definition.

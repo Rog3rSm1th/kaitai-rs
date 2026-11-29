@@ -1,7 +1,7 @@
 //! `Options::serde`: generated types implement `serde::Serialize`.
 
 mod png {
-    kaitai_macros::ksy!("../../vendor/kaitai_struct_formats/image/png.ksy", serde = true, tree = true, cache = true);
+    kaitai_rs_macros::ksy!("../../vendor/kaitai_struct_formats/image/png.ksy", serde = true, tree = true, cache = true);
 }
 
 #[test]

@@ -85,7 +85,7 @@ impl Compiler<'_> {
             }
 
             #[doc(hidden)]
-            #[allow(unused_variables, unreachable_code, clippy::all)]
+            #[allow(dead_code, unused_variables, unreachable_code, clippy::all)]
             pub fn _write_in(&self, io: &mut #rt::Writer, root: ::core::option::Option<&#root_ty>) -> #rt::Result<()> {
                 #root_binding
                 #body
@@ -533,7 +533,7 @@ impl Compiler<'_> {
 
 /// Whether an expression reads the stream (`_io`).
 fn uses_io(e: &kaitai_expr::Expr) -> bool {
-    use kaitai_expr::{Expr, FPart};
+    use kaitai_expr::FPart;
     match e {
         Expr::Name(n) => n == "_io",
         Expr::Unary { e, .. } | Expr::Attr { e, .. } | Expr::Cast { e, .. } => uses_io(e),

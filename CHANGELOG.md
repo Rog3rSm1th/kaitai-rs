@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.1
+
+- On crates.io: `kaitai-rt`, `kaitai-codegen`, `kaitai-rs-macros`, `ksc-rs`,
+  `kaitai-lsp`.
+- Generated code no longer warns about what a program does not use.
+- **Breaking**: the crate of the `ksy!` macro is `kaitai-rs-macros` (it was
+  `kaitai-macros`, the name of another project on crates.io).
+- **Breaking**: `kaitai_rt::Error` is `#[non_exhaustive]`.
+
 ## 0.1.0
 
 First release.

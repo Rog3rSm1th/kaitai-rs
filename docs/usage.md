@@ -21,15 +21,17 @@ kaitai-rs reads binary data, and can write it back (see [Writing](#writing)).
 
 ## In a Rust project
 
-kaitai-rs is not on crates.io yet: depend on it by path (or git).
-
 ```toml
 [dependencies]
-kaitai-rt = { path = "../kaitai-rs/crates/kaitai-rt" }
+kaitai-rt = "0.1"
 
 [build-dependencies]
-kaitai-codegen = { path = "../kaitai-rs/crates/kaitai-codegen" }
+kaitai-codegen = "0.1"
 ```
+
+Rust 1.77 or newer. The `kaitai` viewer and the compiled gallery are not on
+crates.io (the gallery is a submodule): see the
+[releases](https://github.com/Rog3rSm1th/kaitai-rs/releases).
 
 ```rust
 // build.rs
@@ -64,12 +66,12 @@ fn main() -> Result<(), kaitai_rt::Error> {
 ```toml
 [dependencies]
 kaitai-rt = { path = "../kaitai-rs/crates/kaitai-rt" }
-kaitai-macros = { path = "../kaitai-rs/crates/kaitai-macros" }
+kaitai-rs-macros = { path = "../kaitai-rs/crates/kaitai-rs-macros" }
 ```
 
 ```rust
 mod png {
-    kaitai_macros::ksy!("formats/png.ksy"); // relative to Cargo.toml
+    kaitai_rs_macros::ksy!("formats/png.ksy"); // relative to Cargo.toml
 }
 // options: ksy!("x.ksy", import_paths = ["vendor/formats"], tree = true, cache = true)
 ```

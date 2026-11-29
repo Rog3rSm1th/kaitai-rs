@@ -22,6 +22,7 @@ use core::fmt;
 
 /// Parsing error.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Error {
     /// End of stream reached before `requested` bytes could be read.
     UnexpectedEof { pos: usize, requested: usize, available: usize },
