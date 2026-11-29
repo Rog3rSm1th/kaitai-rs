@@ -125,8 +125,58 @@ fn scan_within(data: &[u8], max_work: u64) -> Scan {
 fn parsed_len(f: &Format, data: &[u8]) -> Option<usize> {
     let mut ctx = Ctx { instances: true, depth: 3, max_items: 4, max_nodes: 64, max_bytes: 0, ..Ctx::default() };
     match (f.parse)(data, &mut ctx) {
-        Ok(tree) if !has_error(&tree) => extent(&tree, None),
+        Ok(tree) if !has_error(&tree) && plausible(f.id, data) => extent(&tree, None),
         _ => None,
+    }
+}
+
+/// What a format requires beyond its spec, for those that otherwise parse
+/// from unrelated bytes that happen to hold their signature.
+fn plausible(id: &str, d: &[u8]) -> bool {
+    let u4 = |at: usize| d.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    match id {
+        // The bytes of a block add up to 0.
+        "edid" => d.get(..128).is_some_and(|b| b.iter().fold(0u8, |a, x| a.wrapping_add(*x)) == 0),
+        // Entries of 64 bytes, inside the file, with a name.
+        "quake_pak" => (|| {
+            let (at, len) = (u4(4)?, u4(8)?);
+            let index = d.get(at..at.checked_add(len)?)?;
+            let entry = |e: &[u8]| {
+                let name = e[..56].split(|b| *b == 0).next().unwrap_or(&[]);
+                !name.is_empty() && name.iter().all(u8::is_ascii_graphic)
+            };
+            Some(len > 0 && len % 64 == 0 && at >= 12 && index.chunks(64).all(entry))
+        })()
+        .unwrap_or(false),
+        // The page size is a power of two (1: 65536); three fixed fractions.
+        "sqlite3" => d.get(16..24).is_some_and(|h| {
+            let page = u16::from_be_bytes([h[0], h[1]]);
+            (page == 1 || (page >= 512 && page.is_power_of_two())) && h[5..] == [64, 32, 32]
+        }),
+        "gif" => gif_blocks(d).is_some(),
+        _ => true,
+    }
+}
+
+/// The blocks of a GIF, up to its trailer.
+fn gif_blocks(d: &[u8]) -> Option<()> {
+    let table = |flags: u8| if flags & 0x80 != 0 { 3 << ((flags & 7) + 1) } else { 0 };
+    let mut p = 13 + table(*d.get(10)?);
+    loop {
+        match d.get(p)? {
+            0x21 => p += 2,
+            0x2c => p += 11 + table(*d.get(p + 9)?),
+            0x3b => return Some(()),
+            _ => return None,
+        }
+        // Data: blocks of at most 255 bytes, until an empty one.
+        loop {
+            let n = usize::from(*d.get(p)?);
+            p += 1 + n;
+            if n == 0 {
+                break;
+            }
+        }
     }
 }
 
@@ -306,6 +356,30 @@ mod tests {
             bad[at + len - 1] ^= 1;
             assert_eq!(scan(&bad).found.len(), 2);
         }
+    }
+
+    #[test]
+    fn implausible() {
+        let ids = |d: &[u8]| scan(d).found.iter().map(|e| e.id).collect::<Vec<_>>();
+        // Found in a real binary: strings and tables that hold signatures.
+        for s in [
+            &b"GIF89a\0gray8a\0GIF87a"[..],
+            b"SQLite format 3\0\xe9\xff\xe9\xff",
+            b"_WAVPACK4\0",
+            b"\0\xff\xff\xff\xff\xff\xff\0\0\0\x3c\x3c\x3c",
+        ] {
+            let mut d = s.to_vec();
+            // Not 0x3b, the trailer of a GIF: it would make a valid one.
+            d.resize(4096, 0x55);
+            assert_eq!(ids(&d), [] as [&str; 0], "{s:?}");
+        }
+        let mut edid = b"\0\xff\xff\xff\xff\xff\xff\0".to_vec();
+        edid.resize(128, 1);
+        edid[127] = 0u8.wrapping_sub(edid[..127].iter().fold(0, |a: u8, x| a.wrapping_add(*x)));
+        assert_eq!(ids(&edid), ["edid"]);
+        let mut pak = b"PACK\x0c\0\0\0\x40\0\0\0maps/e1m1.bsp".to_vec();
+        pak.resize(12 + 64, 0);
+        assert_eq!(ids(&pak), ["quake_pak"]);
     }
 
     #[test]

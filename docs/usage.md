@@ -446,7 +446,9 @@ offset       bytes  what
 - gallery formats, at each offset where their signature is (signatures of
   at least 4 bytes, 3 of them non-zero, plus ZIP, JPEG, GIF, OGG and ID3
   headers), kept only when they **parse**, their instances included near
-  the root (a header pointing at nothing is not a file); the length is up
+  the root (a header pointing at nothing is not a file), and when they are
+  plausible, for formats that parse from almost anything (EDID, GIF,
+  SQLite, Quake PAK: checksums, structure); the length is up
   to the farthest bytes their parser reads;
 - zlib and gzip streams, kept when they **inflate** and their checksum is
   right, with their inflated size; zlib streams of PNG data are left out, as are occurrences of a
