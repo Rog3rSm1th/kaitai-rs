@@ -118,7 +118,7 @@ fn check(id: &str, data: &[u8]) -> Result<Result<(), String>, Error> {
         return Ok(Err(e.to_string()));
     }
     if let Some(write) = format.write {
-        let full = || Ctx { instances: false, max_bytes: usize::MAX, ..ctx() };
+        let full = || Ctx { max_bytes: usize::MAX, ..ctx() };
         let mut before = (format.parse)(data, &mut full())?;
         let outcome = match write(data, data) {
             Ok(bytes) => {

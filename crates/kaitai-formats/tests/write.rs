@@ -48,7 +48,7 @@ fn strip(v: &mut Value) {
 }
 
 fn tree(id: &str, data: &[u8]) -> Value {
-    let mut ctx = Ctx { max_bytes: usize::MAX, ..Ctx::default() };
+    let mut ctx = Ctx { instances: true, max_bytes: usize::MAX, ..Ctx::default() };
     let mut t = (find(id).unwrap().parse)(data, &mut ctx).unwrap_or_else(|e| panic!("{id}: {e}"));
     strip(&mut t);
     t

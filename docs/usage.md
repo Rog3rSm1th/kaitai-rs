@@ -318,8 +318,7 @@ std::fs::write("out.png", img._to_bytes_from(&data)?)?;
 - Sizes are computed from the struct (`size: len` uses `len`): keeping them
   consistent is up to you, as in Kaitai. A value that does not fit is an
   error (`Error::WriteMismatch`), never a wrong file.
-- **Bytes no field describes are not in the object** (the samples of a WAV,
-  alignment, the end of a sized substream its type does not read, data after
+- **Bytes no field describes are not in the object** (alignment, the end of a sized substream its type does not read, data after
   the last field). `_to_bytes()` fails with `Error::WriteIncomplete` rather
   than lose them; `_to_bytes_from(&original)` takes them from the data the
   object was parsed from. It fails if fields moved (a size changed, an
