@@ -129,9 +129,9 @@ async function loadFile(name, bytes, format, parent) {
   $('hex-name').textContent = `${name} · ${bytes.length.toLocaleString()} bytes`;
   await call({ type: 'data', data: bytes, name });
   renderHex(true);
-  scanFile();
-  if (!format && state.ksy.original === null && $('ksy').value.trim()) runSpec();
-  else detect(format);
+  if (!format && state.ksy.original === null && $('ksy').value.trim()) await runSpec();
+  else await detect(format);
+  await scanFile();
 }
 
 /// Parses with the compiled gallery parsers (format from the list, or detected).
@@ -1005,8 +1005,8 @@ async function scanFile() {
   const file = state.file;
   const found = await call({ type: 'scan' });
   if (state.file !== file) return;
-  // The file itself is not news.
-  state.found = found.filter((f) => !(f.offset === 0 && f.len === file.bytes.length));
+  // The file itself is not news, even with data after its end.
+  state.found = found.filter((f) => !(f.offset === 0 && (f.len === file.bytes.length || f.id === state.format?.id)));
   showFound();
   drawOverview();
 }
@@ -1086,10 +1086,9 @@ $('back').addEventListener('click', () => {
   const parent = stack.pop();
   if (!parent) return;
   const rest = stack.slice();
-  loadFile(parent.name, parent.bytes, parent.format).then(() => {
-    state.stack = rest;
-    $('back').hidden = !rest.length;
-  });
+  loadFile(parent.name, parent.bytes, parent.format);
+  state.stack = rest;
+  $('back').hidden = !rest.length;
 });
 
 // ---------- overview: coverage and entropy ----------
@@ -1415,7 +1414,8 @@ document.addEventListener('drop', async (e) => {
 
 // ---------- sample ----------
 
-/// A small valid PNG (16x16 gradient, with a text chunk), built here.
+/// A small valid PNG (16x16 gradient, with a text chunk), built here, with
+/// data after its end: bytes no field describes, and a GIF to be found.
 function samplePng() {
   const crcTable = Array.from({ length: 256 }, (_, n) => {
     let c = n;
@@ -1454,18 +1454,38 @@ function samplePng() {
     ...chunk('tEXt', text),
     ...chunk('IDAT', z),
     ...chunk('IEND', []),
+    ...[...'Hidden after the end of the PNG: '].map((c) => c.charCodeAt(0)),
+    ...(
+      '47494638396101000100800000000000ffffff21f90401000000002c' + '00000000010001000002024401003b'
+    ).match(/../g).map((h) => parseInt(h, 16)),
   ]);
 }
 
-// `?url=<file>` opens a file at startup; `?sample` opens the sample.
+/// What visitors see first: the sample, showing what the page can do.
+async function openSample() {
+  const loaded = loadFile('sample.png', samplePng());
+  const file = state.file;
+  await loaded;
+  // Unless something else was opened, selected or edited meanwhile.
+  if (state.file !== file || !state.tree || state.format?.id !== 'png' || ksy.value !== state.ksy.original) return;
+  setSpecStatus('ok', 'Sample file: edit this spec, change a value in the structure, or open your own file (nothing is uploaded).');
+  $('found').hidden = false;
+  showFound();
+  const ihdr = children(state.tree).find((k) => k.name === 'ihdr');
+  if (!state.selected && state.cursor == null && ihdr) select(ihdr.node, false);
+}
+
+// At startup: the file of `?url=<file>`, nothing with a shared spec
+// (`#ksy=…`), else the sample.
 const params = new URLSearchParams(location.search);
-if (params.has('sample')) loadFile('sample.png', samplePng());
 const startUrl = params.get('url');
 if (startUrl) {
   fetch(startUrl)
     .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`${r.status} ${r.statusText}`))))
     .then((buf) => loadFile(startUrl.split('/').pop(), new Uint8Array(buf)))
     .catch((e) => setStatus(`Cannot open ${startUrl}: ${e.message}`));
+} else if (!location.hash.startsWith('#ksy=')) {
+  openSample();
 }
 highlight(null);
 setMode('custom');

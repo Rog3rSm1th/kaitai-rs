@@ -453,8 +453,11 @@ found (zips whose entries use data descriptors, for instance).
 ```sh
 rustup target add wasm32-unknown-unknown
 web/build.sh
-python3 -m http.server -d web 8000   # http://localhost:8000 (?sample for a demo file)
+python3 -m http.server -d web 8000   # http://localhost:8000
 ```
+
+The page opens on a sample (a PNG with a GIF hidden after its end), unless
+the address has a file (`?url=<file>`) or a shared spec (`#ksy=…`).
 
 Drop a file: its format is detected and its spec opens in the editor. Edit
 the spec (or press *New*) and the file is parsed again as you type. Select a

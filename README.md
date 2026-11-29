@@ -90,7 +90,7 @@ uploaded.
 
 ```console
 $ rustup target add wasm32-unknown-unknown
-$ web/build.sh && python3 -m http.server -d web 8000   # http://localhost:8000/?sample
+$ web/build.sh && python3 -m http.server -d web 8000   # http://localhost:8000
 ```
 
 **Python**: `pip install ./crates/kaitai-py`, then
