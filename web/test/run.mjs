@@ -1,6 +1,7 @@
 // Tests of the Web IDE in real browsers (Node 22, no dependencies):
 //
 //   web/build.sh && node web/test/run.mjs [chrome|firefox|safari]... [--only <name>] [--shots <dir>]
+//       [--root <dir served>] [--base <path of the page in it>]
 //
 // (Node 20: `node --experimental-websocket web/test/run.mjs`.)
 import { createServer } from 'node:http';
@@ -10,20 +11,6 @@ import { fileURLToPath } from 'node:url';
 import { browsers } from './browsers.mjs';
 import { tests } from './tests.mjs';
 
-const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.gz': 'application/gzip' };
-const server = createServer((req, res) => {
-  const path = normalize(decodeURIComponent(req.url.split('?')[0]));
-  try {
-    const body = readFileSync(join(root, path === '/' ? 'index.html' : path));
-    res.writeHead(200, { 'content-type': types[extname(path) || '.html'] || 'application/octet-stream' }).end(body);
-  } catch {
-    res.writeHead(404).end();
-  }
-});
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const base = `http://127.0.0.1:${server.address().port}/`;
-
 const args = process.argv.slice(2);
 const option = (name) => {
   const i = args.indexOf(name);
@@ -31,6 +18,21 @@ const option = (name) => {
 };
 const only = option('--only');
 const shots = option('--shots');
+const root = option('--root') || dirname(dirname(fileURLToPath(import.meta.url)));
+const sub = option('--base') || '';
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.gz': 'application/gzip' };
+const server = createServer((req, res) => {
+  const path = normalize(decodeURIComponent(req.url.split('?')[0]));
+  try {
+    const body = readFileSync(join(root, path.endsWith('/') ? `${path}index.html` : path));
+    res.writeHead(200, { 'content-type': types[extname(path) || '.html'] || 'application/octet-stream' }).end(body);
+  } catch {
+    res.writeHead(404).end();
+  }
+});
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const base = `http://127.0.0.1:${server.address().port}/${sub}`;
+
 let failed = 0;
 let ran = 0;
 for (const name of args.length ? args : ['chrome', 'firefox']) {

@@ -83,7 +83,8 @@ png
 …
 ```
 
-**The Web IDE** (`web/`) runs in the browser, in the spirit of the
+**The Web IDE** (`web/`, [online](https://rog3rsm1th.github.io/kaitai-rs/))
+runs in the browser, in the spirit of the
 [Kaitai Web IDE](https://ide.kaitai.io/): drop a file, its format is
 detected and its spec opens in an editor; edit the spec and the file is
 parsed again as you type; the structure and the hex view are linked both

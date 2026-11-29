@@ -197,7 +197,8 @@ inlining otherwise. Measure with `examples/bench.rs` (kaitai-tests).
 2. Dry run: the *Release* workflow from the Actions tab builds and tests every
    archive, and creates nothing. Locally: `python3 scripts/package.py <target>`.
 3. Tag `v<version>` and push the tag: the archives go to a **draft** release.
-4. Review it, and publish it by hand.
+4. Review it, and publish it by hand. Publishing puts its Web IDE on GitHub
+   Pages (`pages.yml`), except for pre-releases.
 
 Archives hold `THIRD-PARTY.txt`, the notices of the crates and formats built in
 (`scripts/third_party.py`); a crate without a license file fails the build.

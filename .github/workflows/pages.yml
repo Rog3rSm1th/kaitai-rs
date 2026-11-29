@@ -1,0 +1,59 @@
+# Puts the Web IDE of a release on GitHub Pages, when the release is published:
+# the archive attached to it, checked and tested again, not a new build.
+#
+# Settings, once: Pages > Source: GitHub Actions; Environments > github-pages >
+# deployment branches and tags: add the tag rule `v*` (only the default branch
+# may deploy otherwise).
+name: Pages
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+# One deployment at a time, never interrupted.
+concurrency:
+  group: pages
+
+jobs:
+  site:
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - name: The archive of the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "$TAG" --dir dist --pattern "kaitai-rs-${TAG#v}-web.zip" --pattern SHA256SUMS
+      - run: scripts/site.sh dist site
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # At the root of a server, then where Pages serves it.
+      - run: |
+          cp -r site tested && cp -r web/test tested/test
+          node tested/test/run.mjs chrome firefox
+          mkdir -p sub/kaitai-rs && cp -r site/. sub/kaitai-rs/
+          node web/test/run.mjs chrome --root sub --base kaitai-rs/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: site
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
