@@ -21,6 +21,10 @@ struct Server {
 }
 
 fn main() {
+    kaitai_codegen::build::large_stack(run);
+}
+
+fn run() {
     match std::env::args().nth(1).as_deref() {
         Some("-V" | "--version") => return println!("kaitai-lsp {}", env!("CARGO_PKG_VERSION")),
         Some("-h" | "--help") => {

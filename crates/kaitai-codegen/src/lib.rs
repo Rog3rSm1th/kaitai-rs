@@ -742,6 +742,10 @@ struct Compiler<'s> {
     any_struct_params: Vec<(usize, String)>,
     /// Set when an expression calls an instance method (see `ctx_value`).
     instance_called: Cell<bool>,
+    /// Instances being evaluated, to detect cycles.
+    evaluating: RefCell<Vec<(usize, String)>>,
+    /// See `own_value`; of the current pass.
+    values: RefCell<HashMap<(usize, String), expr::Value>>,
     /// Generate `_tree` methods (see `Options::tree`).
     tree: bool,
     /// Generate `kst::ToKv` impls (see `Options::kst`).
@@ -1100,6 +1104,8 @@ impl<'s> Compiler<'s> {
             serde: false,
             lazy: false,
             instance_called: Cell::new(false),
+            evaluating: RefCell::new(Vec::new()),
+            values: RefCell::new(HashMap::new()),
             no_method: RefCell::new(HashSet::new()),
             any_struct_params: Vec::new(),
             temp_struct: Cell::new(false),

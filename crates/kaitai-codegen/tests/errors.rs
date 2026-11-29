@@ -150,3 +150,40 @@ fn invalid_expressions() {
         assert_err(&v(e), msg);
     }
 }
+
+/// Instances that need each other: an error, on a small stack, at once. (Both
+/// were reported at the limit of depth: the stack overflowed before it on ARM,
+/// and the time doubled at each level.)
+#[test]
+fn long_chains_and_cycles() {
+    let chain = |n: usize, last: &str| {
+        let mut s = format!("meta: {{id: t}}\nseq:\n  - {{id: x, type: u1}}\ninstances:\n  v0: {{value: {last}}}\n");
+        for i in 1..n {
+            s += &format!("  v{i}: {{value: v{} + 1}}\n", i - 1);
+        }
+        s
+    };
+    // Used before they are declared, too.
+    let reversed = |n: usize| {
+        let s = chain(n, "x");
+        let (head, list) = s.split_once("instances:\n").unwrap();
+        let mut lines: Vec<_> = list.lines().collect();
+        lines.reverse();
+        format!("{head}instances:\n{}\n", lines.join("\n"))
+    };
+    let small = |f: &(dyn Fn() + Sync)| {
+        std::thread::scope(|s| {
+            std::thread::Builder::new().stack_size(1 << 20).spawn_scoped(s, f).unwrap().join().unwrap();
+        });
+    };
+    let start = std::time::Instant::now();
+    small(&|| drop(kaitai_codegen::compile_str(&chain(200, "x")).unwrap()));
+    small(&|| assert_err(&chain(2, "v1"), "recursive"));
+    small(&|| assert_err(&chain(1, "v0 + 1"), "recursive"));
+    // Deeper: with the stack that `build.rs` gets.
+    kaitai_codegen::build::large_stack(|| {
+        assert_err(&chain(200, "v199"), "recursive");
+        drop(kaitai_codegen::compile_str(&reversed(30)).unwrap())
+    });
+    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
+}

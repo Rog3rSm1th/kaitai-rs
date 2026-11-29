@@ -15,6 +15,9 @@ use crate::{
     InstKind, Instance, Repeat, Result,
 };
 
+/// An expression, its type, and whether it must be copied to be returned.
+pub(crate) type Value = (TokenStream, ETy, Owned);
+
 /// `a.b.c` where `a` is `_parent` or `_root` -> `["_parent", "b", "c"]`.
 /// `_root._io...` is not a chain: the root stream is always available.
 fn ctx_chain(base: &Expr, name: &str) -> Option<Vec<String>> {
@@ -320,6 +323,40 @@ impl Compiler<'_> {
     }
 
     fn instance_value(&self, uid: usize, inst: &Instance, recv: Option<TokenStream>, cx: &Cx) -> Result<Typed> {
+        // An instance that needs itself is a cycle: said at once, rather than
+        // when the stack is deep.
+        let key = (uid, inst.ks_id.clone());
+        if self.evaluating.borrow().iter().filter(|k| **k == key).count() > 1 {
+            bail!("{}: recursive instances (`{}`)", cx.what, inst.ks_id);
+        }
+        self.evaluating.borrow_mut().push(key);
+        let r = self.instance_value_unguarded(uid, inst, recv, cx);
+        self.evaluating.borrow_mut().pop();
+        r
+    }
+
+    /// Value of instance `inst` of `uid`, in a method of `uid`: its type is
+    /// needed wherever it is used. Evaluated once per pass: each use would
+    /// evaluate again, several times, all the instances under it.
+    fn own_value(&self, uid: usize, inst: &Instance, expr: &Expr, depth: u8) -> Result<Value> {
+        let key = (uid, inst.ks_id.clone());
+        if let Some(v) = self.values.borrow().get(&key) {
+            return Ok(v.clone());
+        }
+        let label = format!("{}: instance `{}`", self.label(uid), inst.ks_id);
+        let scx = Cx::for_self(uid, &self.types[uid].fields, &label, depth);
+        let v = self.value_result(expr, &scx)?;
+        self.values.borrow_mut().insert(key, v.clone());
+        Ok(v)
+    }
+
+    fn instance_value_unguarded(
+        &self,
+        uid: usize,
+        inst: &Instance,
+        recv: Option<TokenStream>,
+        cx: &Cx,
+    ) -> Result<Typed> {
         let what = cx.what;
         if cx.depth >= MAX_DEPTH {
             bail!("{what}: recursive instances (`{}`)", inst.ks_id);
@@ -383,12 +420,7 @@ impl Compiler<'_> {
             // which keeps track of where the struct comes from.
             (InstKind::Value { expr, cond, enum_id: None }, Some(r))
                 if r.to_string() == "self"
-                    // Only its type: what the expression reads (`_io`…) is
-                    // not used when writing.
-                    && matches!(
-                        self.value_result(expr, &Cx { depth: cx.depth + 1, writing: false, ..*cx })?.1,
-                        ETy::User(_) | ETy::Array(_)
-                    ) =>
+                    && matches!(self.own_value(uid, inst, expr, cx.depth + 1)?.1, ETy::User(_) | ETy::Array(_)) =>
             {
                 let icx = Cx { underscore: None, in_repeat: false, depth: cx.depth + 1, ..*cx };
                 let (t, ety) = self.expr(expr, &icx)?;
@@ -408,9 +440,7 @@ impl Compiler<'_> {
             }
             (InstKind::Value { expr, enum_id, cond }, Some(r)) => {
                 // Value type: generate the expression in the context of `uid`.
-                let label = format!("{}: instance `{}`", self.label(uid), inst.ks_id);
-                let scx = Cx::for_self(uid, &self.types[uid].fields, &label, cx.depth + 1);
-                let (value, ety, owned) = self.value_result(expr, &scx)?;
+                let (value, ety, owned) = self.own_value(uid, inst, expr, cx.depth + 1)?;
                 // A constant (a lookup table...): use it directly.
                 if cond.is_none() && enum_id.is_none() && owned == Owned::No && is_constant(&value) {
                     return Ok((value, ety));
@@ -731,7 +761,7 @@ impl Compiler<'_> {
     /// Evaluates the expression of a `value` instance and tells whether its
     /// result borrows a temporary (then the method returns an owned copy).
     /// The temporary flags of the enclosing expression are left untouched.
-    pub(crate) fn value_result(&self, expr: &Expr, cx: &Cx) -> Result<(TokenStream, ETy, Owned)> {
+    pub(crate) fn value_result(&self, expr: &Expr, cx: &Cx) -> Result<Value> {
         let saved = (self.temp_struct.get(), self.temp_bytes.get(), self.temp_self.get());
         self.temp_struct.set(false);
         self.temp_bytes.set(false);

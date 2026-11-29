@@ -6,6 +6,10 @@ const USAGE: &str =
     "usage: ksc-rs <file.ksy> [-o <output.rs>] [-I <import dir>]... [--tree] [--cache] [--write] [--serde] [--lazy] [--mermaid | --dot]";
 
 fn main() -> ExitCode {
+    kaitai_codegen::build::large_stack(run)
+}
+
+fn run() -> ExitCode {
     let (mut input, mut output, mut opts) = (None, None, kaitai_codegen::Options::default());
     let mut diagram = None;
     let mut args = std::env::args().skip(1);

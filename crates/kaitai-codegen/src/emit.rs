@@ -185,6 +185,7 @@ fn bits_ty(n: u32) -> TokenStream {
 
 impl Compiler<'_> {
     pub(crate) fn emit(&self) -> Result<TokenStream> {
+        self.values.borrow_mut().clear();
         let mut items = Vec::new();
         for tid in 0..self.types.len() {
             items.push(self.emit_type(tid)?);

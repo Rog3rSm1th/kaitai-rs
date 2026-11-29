@@ -128,6 +128,10 @@ fn list() {
 }
 
 fn main() -> ExitCode {
+    kaitai_codegen::build::large_stack(run)
+}
+
+fn run() -> ExitCode {
     let args = match parse_args() {
         Ok(a) => a,
         Err(e) => {
