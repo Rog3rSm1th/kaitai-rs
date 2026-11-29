@@ -260,7 +260,9 @@ With `Options { lazy: true, .. }` (`ksc-rs --lazy`, `ksy!(…, lazy = true)`),
 arrays of fixed-size records are not parsed with their type: the field is a
 `kaitai_rt::LazyArray<'a, T>`, a view on the bytes, and `get(i)` parses
 record `i` from its own offset (`len()`, `iter()`, `to_vec()` too). Parsing
-a 65535-record table takes 0.1 µs instead of 660 µs. An array is lazy when
+a 65535-record table takes 0.1 µs instead of 250 µs; reading every record
+through it is slower than parsing them at once (610 µs): use it when few
+elements are read. An array is lazy when
 it is a `repeat-expr` of a user type of static size, that type can be read
 on its own (no parameters, `_parent`, `_root`, `_io` or `pos`/`io`
 instances, no borrowed bytes or strings), and no expression of the spec
@@ -299,6 +301,7 @@ every struct also gets:
 ```rust
 pub fn _write(&self, io: &mut kaitai_rt::Writer) -> kaitai_rt::Result<()>;
 pub fn _to_bytes(&self) -> kaitai_rt::Result<Vec<u8>>;
+pub fn _to_bytes_from(&self, original: &[u8]) -> kaitai_rt::Result<Vec<u8>>;
 ```
 
 Parse, change fields, write back:
@@ -306,7 +309,7 @@ Parse, change fields, write back:
 ```rust
 let mut img = png::Png::parse(&data)?;
 img.ihdr.width = 640;
-std::fs::write("out.png", img._to_bytes()?)?;
+std::fs::write("out.png", img._to_bytes_from(&data)?)?;
 ```
 
 - Fields are written in order, as `_read` reads them: bit fields, strings
@@ -315,15 +318,23 @@ std::fs::write("out.png", img._to_bytes()?)?;
 - Sizes are computed from the struct (`size: len` uses `len`): keeping them
   consistent is up to you, as in Kaitai. A value that does not fit is an
   error (`Error::WriteMismatch`), never a wrong file.
-- What the object does not hold is not written back: unread bits of a byte,
-  bytes after a terminator inside a fixed size (written as padding), the
-  end of a sized substream its type does not read (zeros, or nothing for
-  `size-eos`). Parsing the written bytes always gives the same object.
+- **Bytes no field describes are not in the object** (the samples of a WAV,
+  alignment, the end of a sized substream its type does not read, data after
+  the last field). `_to_bytes()` fails with `Error::WriteIncomplete` rather
+  than lose them; `_to_bytes_from(&original)` takes them from the data the
+  object was parsed from. It fails if fields moved (a size changed, an
+  element added, swapped or cloned) and such bytes exist: their place is no
+  longer known.
+- Unread bits of a byte, and what follows a terminator in a fixed size, are
+  never read: `_to_bytes_from` keeps them when nothing moved, otherwise they
+  are zeros and padding.
+- Objects built in code have no original. To accept zeros in gaps, write
+  them yourself: `obj._write(&mut w)?; w.finish()`.
 - Instances read at `pos:` are written back there, as they were read: in the
   type's own stream (the writer moves like the reader), or in another one
   (`io: _root._io`, `_parent._io`, `field._io`): their bytes are placed once
-  that stream is written. Filler (the end of a substream its type does not
-  read, gaps) never overwrites bytes that come from values. Instances that
+  that stream is written. They are read from the original data, so they
+  never overwrite the bytes of fields, which may be edited. Instances that
   read nothing (types decoding their parameters) have nothing to write.
   Streams inside an instance's value can be targets of other instances
   (RIFF: chunks inside a list read by an instance).
@@ -338,12 +349,10 @@ std::fs::write("out.png", img._to_bytes()?)?;
   the compiler warns): custom processors, other values from `_parent` only
   known while parsing.
 
-On the official test suite, 269 of the 280 parsable specs can be written:
-222 give back identical bytes, all give back the same object. On real
-files, PNG, GIF, JPEG, ZIP, gzip, OGG, Java class, WebP and ID3v2 files are
-rewritten byte for byte; BMP, ICO, WAV, TrueType fonts, ICC profiles,
-gettext catalogs and ELF binaries give back the same object (bytes the
-format does not describe, such as alignment, are written as zeros).
+On the official test suite, 265 of the 280 parsable specs can be written
+with `_to_bytes_from`: 264 give back identical bytes (the other one
+normalizes padding). On real files, PNG, GIF, JPEG, BMP, ICO, WAV, OGG, TrueType, ICC, gettext, gzip, ZIP, Java
+class, ELF, ID3v2 and WebP are rewritten byte for byte, or refused.
 
 ## Errors
 
@@ -439,13 +448,14 @@ offset       bytes  what
   headers), kept only when they **parse**, their instances included near
   the root (a header pointing at nothing is not a file); the length is up
   to the farthest bytes their parser reads;
-- zlib and gzip streams, kept when they **inflate**, with their inflated
-  size; zlib streams of PNG data are left out, as are occurrences of a
+- zlib and gzip streams, kept when they **inflate** and their checksum is
+  right, with their inflated size; zlib streams of PNG data are left out, as are occurrences of a
   format inside a larger one of the same format (zip entries).
 
 `-x <dir>` writes each one to `<dir>/<offset>.<extension>`; `--json` prints
-`[{"offset", "len", "id", "inflated"}]`. A 300 MB binary takes about a
-second. Formats the gallery spec cannot parse from their start are not
+`{"found": [{"offset", "len", "id", "inflated"}], "stopped_at"}`. A 300 MB
+binary takes about 6 seconds. On data made to take forever the scan gives
+up, and says where (`stopped_at`). Formats the gallery spec cannot parse from their start are not
 found (zips whose entries use data descriptors, for instance).
 
 ## The Web IDE

@@ -65,6 +65,9 @@ pub enum Error {
     WriteMismatch { field: &'static str, expected: usize, actual: usize },
     /// Writing: this type cannot be written (see the reason).
     WriteUnsupported(&'static str),
+    /// Writing: `len` bytes that no field describes would be lost, from
+    /// `pos` on (`_to_bytes_from` takes them from the original data).
+    WriteIncomplete { pos: usize, len: usize },
 }
 
 impl fmt::Display for Error {
@@ -104,6 +107,10 @@ impl fmt::Display for Error {
                 write!(f, "cannot write `{field}`: {actual} byte(s) for a size of {expected}")
             }
             Error::WriteUnsupported(why) => write!(f, "cannot write: {why}"),
+            Error::WriteIncomplete { pos, len } => write!(
+                f,
+                "cannot write: {len} byte(s) are described by no field, from position {pos} (`_to_bytes_from` takes them from the original data)"
+            ),
             Error::SeekOutOfBounds { pos, size } => {
                 write!(f, "position {pos} is outside the stream (size {size})")
             }
@@ -430,19 +437,31 @@ macro_rules! write_prim {
     };
 }
 
+/// A byte no field describes (a gap, the end of a substream its type does
+/// not read).
+const FILLER: u16 = 0;
+/// A byte after a terminator in a fixed size: never read.
+const PADDING: u16 = 1;
+/// A byte some bits of which are read: `PARTIAL | mask`.
+const PARTIAL: u16 = 0x100;
+/// A byte of a value.
+const VALUE: u16 = 0x200;
+
 /// Output stream for serialization (`Options::write`): the counterpart of
 /// [`Reader`].
 #[derive(Debug, Default, Clone)]
 pub struct Writer {
     buf: Vec<u8>,
-    /// Which bytes come from values (`false`: filler, such as the end of a
-    /// substream its type did not read): filler never overwrites values.
-    known: Vec<bool>,
+    /// Where each byte comes from ([`FILLER`], [`PADDING`], [`PARTIAL`],
+    /// [`VALUE`]): a byte is only overwritten by one at least as sure.
+    known: Vec<u16>,
     /// Where the next bytes go (`seek` moves it, as instances do when read).
     pos: usize,
     /// Bits not written yet (bit fields) and their count (< 8).
     bits: u8,
     bits_left: u8,
+    /// Which bits of the byte they are.
+    bits_used: u8,
     /// Size of the substream being written, when it has one.
     limit: Option<usize>,
     /// A terminator left in the stream (`consume: false`): written before
@@ -450,7 +469,7 @@ pub struct Writer {
     pending: Vec<u8>,
     /// Instances already written, by position (an instance may read its own
     /// type again: writing it once is enough, and ends the recursion).
-    instances: alloc::collections::BTreeSet<(usize, &'static str)>,
+    instances: alloc::collections::BTreeSet<(usize, usize, &'static str)>,
     /// Written for a child object (a sized substream, an instance value):
     /// its parent's stream is the writer it is adopted by.
     child: bool,
@@ -458,7 +477,38 @@ pub struct Writer {
     streams: Vec<(usize, usize)>,
     /// Bytes for other streams, placed when those streams are reached.
     patches: Vec<Patch>,
+    /// Writing an instance: its value comes from the original data, so it
+    /// never overwrites bytes that come from fields (which may be edited).
+    weak: bool,
+    /// Bytes its type left unread after the last object, in its stream.
+    unread: usize,
+    /// Where objects were written: (address they were read at, position).
+    placed: Vec<(usize, usize)>,
+    checks: Checks,
 }
+
+/// What [`Writer::finish_from`] must know to never give a wrong file.
+#[derive(Debug, Default, Clone, Copy)]
+struct Checks {
+    /// An object has not the size it was read with.
+    moved: bool,
+    /// An instance's bytes differ from those of the fields written there.
+    conflict: bool,
+    /// Two objects with the same identity (a clone) have their own streams.
+    ambiguous: bool,
+}
+
+impl Checks {
+    fn add(&mut self, o: Checks) {
+        self.moved |= o.moved;
+        self.conflict |= o.conflict;
+        self.ambiguous |= o.ambiguous;
+    }
+}
+
+/// State saved while an instance is written.
+#[doc(hidden)]
+pub struct InInstance(usize, bool, usize);
 
 /// Bytes for `pos` of another stream (see [`Writer::patch`]).
 #[derive(Debug, Clone)]
@@ -466,10 +516,11 @@ struct Patch {
     target: Target,
     pos: usize,
     bytes: Vec<u8>,
-    known: Vec<bool>,
+    known: Vec<u16>,
     /// Streams of the objects in `bytes` (address, offset in `bytes`): they
     /// are located once the patch is placed.
     streams: Vec<(usize, usize)>,
+    placed: Vec<(usize, usize)>,
 }
 
 /// The stream an instance with `io:` writes to (see [`Writer::patch`]).
@@ -520,7 +571,7 @@ impl Writer {
         self.take_parts().0
     }
 
-    fn take_parts(&mut self) -> (Vec<u8>, Vec<bool>) {
+    fn take_parts(&mut self) -> (Vec<u8>, Vec<u16>) {
         self.align_to_byte();
         self.flush();
         self.place_patches();
@@ -565,6 +616,8 @@ impl Writer {
     #[doc(hidden)]
     pub fn adopt(&mut self, mut child: Writer, at: usize) {
         self.streams.extend(child.streams.iter().map(|&(a, o)| (a, at + o)));
+        self.placed.extend(child.placed.iter().map(|&(a, o)| (a, at + o)));
+        self.checks.add(child.checks);
         for mut p in core::mem::take(&mut child.patches) {
             // The child's parent writes here: its stream is this one.
             if p.target == Target::Parent {
@@ -574,15 +627,8 @@ impl Writer {
         }
     }
 
-    /// Writes `bytes` at `pos` of another stream, once this writer is done
-    /// (or the writer that has that stream is).
-    #[doc(hidden)]
-    pub fn patch(&mut self, target: Target, pos: usize, bytes: Vec<u8>) {
-        let known = alloc::vec![true; bytes.len()];
-        self.patches.push(Patch { target, pos, bytes, known, streams: Vec::new() });
-    }
-
-    /// An instance's value, written in `value`, for `pos` of `target`.
+    /// An instance's value, written in `value`, for `pos` of `target`, once
+    /// this writer is done (or the writer that has that stream is).
     #[doc(hidden)]
     pub fn patch_child(&mut self, target: Target, pos: usize, mut value: Writer) {
         let (bytes, known) = value.take_parts();
@@ -596,20 +642,28 @@ impl Writer {
         }
         // Streams inside the value are where the value lands.
         let streams = core::mem::take(&mut value.streams);
-        self.patches.push(Patch { target, pos, bytes, known, streams });
+        let placed = core::mem::take(&mut value.placed);
+        self.checks.add(value.checks);
+        self.patches.push(Patch { target, pos, bytes, known, streams, placed });
     }
 
     /// Places the patches whose stream is here; keeps the others. A placed
     /// patch locates the streams in it, which other patches may target.
     fn place_patches(&mut self) {
         let back = self.pos;
+        let weak = core::mem::replace(&mut self.weak, true);
         loop {
             let mut placed = false;
             for p in core::mem::take(&mut self.patches) {
                 let base = match p.target {
                     Target::Here => Some(0),
                     Target::Root | Target::Parent if !self.child => Some(0),
-                    Target::Stream(a) => self.streams.iter().rev().find(|s| s.0 == a).map(|s| s.1),
+                    Target::Stream(a) => {
+                        let mut at = self.streams.iter().filter(|s| s.0 == a).map(|s| s.1);
+                        let first = at.next();
+                        self.checks.ambiguous |= at.any(|o| Some(o) != first);
+                        first
+                    }
                     _ => None,
                 };
                 match base {
@@ -617,6 +671,7 @@ impl Writer {
                         self.pos = b + p.pos;
                         self.raw_masked(&p.bytes, Some(&p.known));
                         self.streams.extend(p.streams.iter().map(|&(a, o)| (a, b + p.pos + o)));
+                        self.placed.extend(p.placed.iter().map(|&(a, o)| (a, b + p.pos + o)));
                         placed = true;
                     }
                     None => self.patches.push(p),
@@ -627,23 +682,127 @@ impl Writer {
             }
         }
         self.pos = back;
+        self.weak = weak;
     }
 
-    /// The bytes written, failing if a patch could not be placed (its
-    /// stream was never written).
+    /// The bytes of the object read at `root`. Bytes no field describes are
+    /// those of `original` (what it was parsed from), or an error. Never a
+    /// wrong file: what cannot be told to be right is an error.
     #[doc(hidden)]
-    pub fn finish_checked(mut self) -> Result<Vec<u8>> {
-        let bytes = self.take_bytes();
+    pub fn finish_from(mut self, root: &Origin, original: Option<&[u8]>) -> Result<Vec<u8>> {
+        if let Some(o) = original.filter(|o| o.len() != root.avail) {
+            return Err(Error::WriteMismatch { field: "original", expected: root.avail, actual: o.len() });
+        }
+        self.fill_unread();
+        let (mut bytes, known) = self.take_parts();
         if !self.patches.is_empty() {
             return Err(Error::WriteUnsupported("an instance writes to a stream that was not written"));
+        }
+        if self.checks.ambiguous {
+            return Err(Error::WriteUnsupported("an object was cloned: its instances have no stream of their own"));
+        }
+        let range = root.addr..=root.addr.saturating_add(root.avail);
+        let moved =
+            self.checks.moved || self.placed.iter().any(|&(a, at)| a != 0 && range.contains(&a) && at != a - root.addr);
+        if moved && self.checks.conflict {
+            return Err(Error::WriteUnsupported("fields moved over bytes read by instances"));
+        }
+        let missing = |from: usize| (from..bytes.len()).filter(|&i| known[i] == FILLER);
+        let incomplete = |from| match missing(from).next() {
+            Some(pos) => Err(Error::WriteIncomplete { pos, len: missing(from).count() }),
+            None => Ok(()),
+        };
+        let Some(original) = original else { return incomplete(0).map(|()| bytes) };
+        if moved {
+            return match missing(0).next() {
+                Some(_) => Err(Error::WriteUnsupported("fields moved, and some bytes are described by no field")),
+                None => Ok(bytes),
+            };
+        }
+        incomplete(original.len())?;
+        for ((b, &o), &k) in bytes.iter_mut().zip(original).zip(&known) {
+            match k {
+                VALUE => {}
+                FILLER | PADDING => *b = o,
+                partial => *b = (*b & partial as u8) | (o & !(partial as u8)),
+            }
         }
         Ok(bytes)
     }
 
+    /// Position, the byte holding pending bits included (as a reader's).
+    fn cursor(&self) -> usize {
+        self.pos + usize::from(self.bits_left > 0)
+    }
+
+    /// The object read at `origin` starts here; gives its position, for
+    /// [`Writer::end_fields`].
+    #[doc(hidden)]
+    pub fn begin(&mut self, origin: &Origin) -> usize {
+        // A pending terminator may or may not be the object's first bytes.
+        if origin.addr != 0 && self.pending.is_empty() {
+            self.placed.push((origin.addr, self.cursor()));
+        }
+        self.cursor()
+    }
+
+    /// The `seq` of the object read at `origin` was written from `start`.
+    #[doc(hidden)]
+    pub fn end_fields(&mut self, origin: &Origin, start: usize) {
+        if origin.addr != 0 {
+            self.checks.moved |= self.cursor() != start + origin.read;
+        }
+        self.unread = origin.avail - origin.read;
+    }
+
+    /// What the type of a substream did not read: filler.
+    #[doc(hidden)]
+    pub fn fill_unread(&mut self) {
+        self.align_to_byte();
+        // A terminator left in the stream is part of what was not read.
+        let n = core::mem::take(&mut self.unread).saturating_sub(self.pending.len());
+        self.flush();
+        self.fill(n);
+    }
+
+    /// Writes an instance at `pos` of this stream until `leave_instance`.
+    #[doc(hidden)]
+    pub fn enter_instance(&mut self, pos: usize) -> InInstance {
+        let saved = InInstance(self.pos, self.weak, self.unread);
+        self.seek(pos);
+        self.weak = true;
+        saved
+    }
+
+    #[doc(hidden)]
+    pub fn leave_instance(&mut self, saved: InInstance) {
+        self.seek(saved.0);
+        self.weak = saved.1;
+        self.unread = saved.2;
+    }
+
+    /// The bytes of a child writer and which are filler (see
+    /// [`Writer::take_bytes`], [`Writer::set_filler`]).
+    #[doc(hidden)]
+    pub fn take_masked(&mut self) -> (Vec<u8>, Vec<u16>) {
+        self.take_parts()
+    }
+
+    /// Where the bytes written from `at` come from, in the child that wrote
+    /// them.
+    #[doc(hidden)]
+    pub fn set_filler(&mut self, at: usize, known: &[u16]) {
+        for (k, &v) in self.known.iter_mut().skip(at).zip(known) {
+            *k = v;
+        }
+    }
+
     /// Whether instance `key` (type and name) still has to be written at
-    /// `pos`; records it.
-    pub fn claim_instance(&mut self, pos: usize, key: &'static str) -> bool {
-        self.instances.insert((pos, key))
+    /// `pos` of `stream` (this one, or an object's); records it.
+    #[doc(hidden)]
+    pub fn claim_instance(&mut self, stream: Target, pos: usize, key: &'static str) -> bool {
+        let stream = if let Target::Stream(a) = stream { a } else { 0 };
+        self.instances.insert((stream, pos, key))
     }
 
     /// Moves to `pos` (an instance's `pos:`): later bytes overwrite or extend
@@ -673,24 +832,33 @@ impl Writer {
         self.raw_masked(b, None);
     }
 
-    /// Like `raw`; bytes whose `mask` entry is false are filler, written
-    /// only where there is no value yet.
-    fn raw_masked(&mut self, b: &[u8], mask: Option<&[bool]>) {
+    /// Like `raw`, with where each byte comes from.
+    fn raw_masked(&mut self, b: &[u8], mask: Option<&[u16]>) {
         if self.pos > self.buf.len() {
             self.buf.resize(self.pos, 0);
-            self.known.resize(self.pos, false);
+            self.known.resize(self.pos, FILLER);
         }
         for (i, &byte) in b.iter().enumerate() {
             let at = self.pos + i;
-            let value = mask.map_or(true, |m| m[i]);
+            let level = mask.map_or(VALUE, |m| m[i]);
             if at < self.buf.len() {
-                if value || !self.known[at] {
+                let old = self.known[at];
+                if self.weak && old >= PARTIAL {
+                    // Bits of fields stay; the others are the instance's.
+                    let keep = if old == VALUE { 0xff } else { old as u8 };
+                    let of = if level == VALUE { 0xff } else { level as u8 };
+                    self.checks.conflict |= level >= PARTIAL && (self.buf[at] ^ byte) & keep & of != 0;
+                    if level == VALUE {
+                        self.buf[at] = (self.buf[at] & keep) | (byte & !keep);
+                        self.known[at] = VALUE;
+                    }
+                } else if level >= old || (level >= PARTIAL && old >= PARTIAL) {
                     self.buf[at] = byte;
-                    self.known[at] = value;
+                    self.known[at] = level;
                 }
             } else {
                 self.buf.push(byte);
-                self.known.push(value);
+                self.known.push(level);
             }
         }
         self.pos += b.len();
@@ -699,7 +867,7 @@ impl Writer {
     /// `n` bytes of filler (zeros, unless values are already there).
     fn fill(&mut self, n: usize) {
         let zeros = alloc::vec![0; n];
-        let mask = alloc::vec![false; n];
+        let mask = alloc::vec![FILLER; n];
         self.raw_masked(&zeros, Some(&mask));
     }
 
@@ -720,11 +888,11 @@ impl Writer {
     #[inline]
     pub fn align_to_byte(&mut self) {
         if self.bits_left > 0 {
-            let b = self.bits;
+            let (b, used) = (self.bits, self.bits_used);
             self.bits = 0;
             self.bits_left = 0;
             self.flush();
-            self.raw(&[b]);
+            self.raw_masked(&[b], Some(&[PARTIAL | u16::from(used)]));
         }
     }
 
@@ -760,8 +928,11 @@ impl Writer {
     fn push_bit(&mut self, bit: u8, msb_first: bool) {
         if self.bits_left == 0 {
             self.flush();
+            self.bits_used = 0;
         }
-        self.bits |= if msb_first { bit << (7 - self.bits_left) } else { bit << self.bits_left };
+        let shift = if msb_first { 7 - self.bits_left } else { self.bits_left };
+        self.bits |= bit << shift;
+        self.bits_used |= 1 << shift;
         self.bits_left += 1;
         if self.bits_left == 8 {
             let b = self.bits;
@@ -795,13 +966,15 @@ impl Writer {
     /// Writes `b` in a field of `size` bytes: then the terminator (if any and
     /// there is room), then `pad` up to `size` (the counterpart of
     /// [`bytes_terminate_or_strip`]). Without terminator nor padding, `b`
-    /// must fill the size exactly.
+    /// must fill the size exactly. `include`: the terminator is in `b`.
+    #[allow(clippy::too_many_arguments)]
     pub fn write_bytes_sized(
         &mut self,
         b: &[u8],
         size: usize,
         term: Option<&[u8]>,
         pad: Option<u8>,
+        include: Option<&[u8]>,
         field: &'static str,
     ) -> Result<()> {
         let mismatch = Error::WriteMismatch { field, expected: size, actual: b.len() };
@@ -810,12 +983,22 @@ impl Writer {
         }
         let mut out = Vec::with_capacity(size);
         out.extend_from_slice(b);
-        if let Some(t) = term.filter(|t| t.len() <= size - b.len()) {
-            out.extend_from_slice(t);
+        let term = term.filter(|t| t.len() <= size - b.len());
+        out.extend_from_slice(term.unwrap_or(&[]));
+        let n = size - out.len();
+        if term.is_some() || include.is_some_and(|t| b.ends_with(t)) {
+            // What follows a terminator is not read.
+            self.put(&out);
+            self.padding(n, pad.unwrap_or(0));
+        } else {
+            out.resize(size, pad.unwrap_or(0));
+            self.put(&out);
         }
-        out.resize(size, pad.unwrap_or(0));
-        self.put(&out);
         Ok(())
+    }
+
+    fn padding(&mut self, n: usize, pad: u8) {
+        self.raw_masked(&alloc::vec![pad; n], Some(&alloc::vec![PADDING; n]));
     }
 
     /// Writes a terminator unless the substream is full: a value read with
@@ -838,11 +1021,15 @@ impl Writer {
     }
 
     /// Fills the substream up to its size with `pad` (a `size-eos` value
-    /// with `pad-right`).
-    pub fn pad_to_limit(&mut self, pad: u8) {
+    /// with `pad-right`, or a terminator: `terminated`).
+    pub fn pad_to_limit(&mut self, pad: u8, terminated: bool) {
         if let Some(l) = self.limit {
             let n = l.saturating_sub(self.len());
-            self.put(&alloc::vec![pad; n]);
+            if terminated {
+                self.padding(n, pad);
+            } else {
+                self.put(&alloc::vec![pad; n]);
+            }
         }
     }
 }
@@ -1708,11 +1895,30 @@ impl<T> InstanceCache<T> {
 }
 
 /// Where an object was read, in the input (`Options::write`): its identity
-/// when writing, stable across instances computed again. 0 for objects
+/// when writing, stable across instances computed again. All 0 for objects
 /// built in code. Never part of equality.
 #[doc(hidden)]
 #[derive(Clone, Copy, Default)]
-pub struct Origin(pub usize);
+pub struct Origin {
+    pub addr: usize,
+    /// Bytes read by its fields, of those that were left in its stream.
+    pub read: usize,
+    pub avail: usize,
+}
+
+impl Origin {
+    /// Before its fields are read.
+    #[inline]
+    pub fn start(io: &Reader<'_>) -> Self {
+        Origin { addr: io.addr(), read: 0, avail: io.size() - io.pos() }
+    }
+
+    /// After.
+    #[inline]
+    pub fn end(self, io: &Reader<'_>) -> Self {
+        Origin { read: io.addr().wrapping_sub(self.addr), ..self }
+    }
+}
 
 impl PartialEq for Origin {
     fn eq(&self, _: &Self) -> bool {
@@ -1810,9 +2016,9 @@ mod tests {
         w.write_u2be(0x1234);
         w.write_s4le(-2);
         w.write_f8be(1.5);
-        w.write_bytes_sized(b"ab", 5, Some(&[0]), Some(b' '), "f").unwrap();
+        w.write_bytes_sized(b"ab", 5, Some(&[0]), Some(b' '), None, "f").unwrap();
         assert_eq!(
-            w.write_bytes_sized(b"abc", 2, None, None, "g"),
+            w.write_bytes_sized(b"abc", 2, None, None, None, "g"),
             Err(Error::WriteMismatch { field: "g", expected: 2, actual: 3 })
         );
         let bytes = w.finish();
@@ -1838,21 +2044,48 @@ mod tests {
         w.seek(8);
         w.write_u1(b'!');
         assert_eq!(w.finish(), b"aBcd\0\0xy!");
-        // Patches: placed in the stream they target, once it is written.
+        // Patches: placed in the stream they target, once it is written,
+        // where no field wrote.
+        let value = |b: &[u8]| {
+            let mut w = Writer::for_child(None);
+            w.write_bytes(b);
+            w
+        };
+        let whole = |n| Origin { addr: 0, read: n, avail: n };
         let mut root = Writer::new();
-        root.write_bytes(b"....");
+        root.seek(4);
         let mut child = Writer::for_child(Some(4));
         child.write_bytes(b"cc");
-        child.patch(Target::Root, 0, b"R".to_vec());
-        child.patch(Target::Parent, 1, b"P".to_vec());
+        child.patch_child(Target::Root, 0, value(b"RR"));
+        child.patch_child(Target::Parent, 2, value(b"PP"));
         root.note_stream(0x1000);
         let at = root.write_child(&mut child, Some(4), "c").unwrap();
         root.adopt(child, at);
-        root.patch(Target::Stream(0x1000), 2, b"S".to_vec());
-        assert_eq!(root.finish_checked().unwrap(), b"RP..ccS\0");
+        root.patch_child(Target::Stream(0x1000), 1, value(b"xSS"));
+        assert_eq!(root.finish_from(&whole(8), None).unwrap(), b"RRPPccSS");
         let mut lost = Writer::new();
-        lost.patch(Target::Stream(1), 0, b"x".to_vec());
-        assert!(lost.finish_checked().is_err());
+        lost.patch_child(Target::Stream(1), 0, value(b"x"));
+        assert!(lost.finish_from(&whole(0), None).is_err());
+        // A field that grew over an instance, with nothing else to tell.
+        for (read, ok) in [(2, true), (1, false)] {
+            let origin = Origin { addr: 8, read, avail: read };
+            let mut w = Writer::new();
+            let start = w.begin(&origin);
+            w.write_bytes(b"ab");
+            w.end_fields(&origin, start);
+            let saved = w.enter_instance(1);
+            w.write_bytes(b"X");
+            w.leave_instance(saved);
+            assert_eq!(w.finish_from(&origin, None).is_ok(), ok);
+        }
+        // The stream of a cloned object is ambiguous.
+        let mut twice = Writer::new();
+        twice.note_stream(1);
+        twice.write_bytes(b"a");
+        twice.note_stream(1);
+        twice.write_bytes(b"b");
+        twice.patch_child(Target::Stream(1), 0, value(b"x"));
+        assert!(twice.finish_from(&whole(2), None).is_err());
         // Filler never overwrites values; values replace filler.
         let mut w = Writer::new();
         w.write_bytes(b"abcd");
@@ -1862,7 +2095,7 @@ mod tests {
         w.seek(4);
         let mut slot = Writer::for_child(Some(3));
         let at = w.write_child(&mut slot, Some(3), "s").unwrap();
-        w.patch(Target::Here, at + 1, b"Z".to_vec());
+        w.patch_child(Target::Here, at + 1, value(b"Z"));
         assert_eq!(w.finish(), b"abcd\0Z\0");
         assert_eq!(process_zlib(&unprocess_zlib(b"hello hello hello").unwrap()).unwrap(), b"hello hello hello");
     }

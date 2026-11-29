@@ -27,8 +27,9 @@ pub struct Format {
     pub write: Option<WriteFn>,
 }
 
-/// Parses data and serializes the result.
-pub type WriteFn = fn(&[u8]) -> Result<Vec<u8>, Error>;
+/// Parses data and serializes the result; the bytes no field describes are
+/// those of the second argument.
+pub type WriteFn = fn(&[u8], &[u8]) -> Result<Vec<u8>, Error>;
 
 impl Format {
     /// Whether `ext` (without the dot) is one of the format's extensions.

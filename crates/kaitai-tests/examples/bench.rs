@@ -7,6 +7,10 @@ use kaitai_rt::Reader;
 use kaitai_tests::{lazy::Lazy, png::Png, tcp_segment::TcpSegment};
 
 /// Runs `f` for about a second; prints the throughput over `bytes` per run.
+mod eager {
+    kaitai_macros::ksy!("formats/lazy/lazy.ksy");
+}
+
 fn bench(name: &str, bytes: usize, mut f: impl FnMut()) {
     f();
     let (mut runs, start) = (0u32, Instant::now());
@@ -65,6 +69,10 @@ fn main() {
     bench("lazy table: parse + read all", table.len(), || {
         let t = Lazy::parse(black_box(&table)).unwrap();
         black_box(t.records.iter().map(|r| r.unwrap().id).sum::<u32>());
+    });
+
+    bench("same table, eager (no Options::lazy)", table.len(), || {
+        black_box(eager::Lazy::parse(black_box(&table)).unwrap());
     });
 
     let words = vec![0x5au8; 1 << 20];

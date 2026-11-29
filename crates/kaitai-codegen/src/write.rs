@@ -30,11 +30,22 @@ impl Compiler<'_> {
         let type_key = proc_macro2::Literal::u32_unsuffixed(type_key);
         let type_key = quote!((#type_key as usize));
         let to_bytes = quote! {
-            /// The struct, serialized.
+            /// The struct, serialized. Bytes of the original data that no
+            /// field describes are not in the struct: if there are some, it
+            /// is an error (`WriteIncomplete`), see `_to_bytes_from`.
             pub fn _to_bytes(&self) -> #rt::Result<#rt::__alloc::vec::Vec<u8>> {
                 let mut w = #rt::Writer::new();
                 self._write(&mut w)?;
-                w.finish_checked()
+                w.finish_from(&self._origin, ::core::option::Option::None)
+            }
+
+            /// The struct, serialized, with the bytes no field describes
+            /// taken from `original`, the data it was parsed from (an error
+            /// if fields moved: their place would not be known).
+            pub fn _to_bytes_from(&self, original: &[u8]) -> #rt::Result<#rt::__alloc::vec::Vec<u8>> {
+                let mut w = #rt::Writer::new();
+                self._write(&mut w)?;
+                w.finish_from(&self._origin, ::core::option::Option::Some(original))
             }
 
             /// Identity of the object, to find its stream when writing: where
@@ -43,7 +54,7 @@ impl Compiler<'_> {
             /// memory for objects built in code.
             #[doc(hidden)]
             pub fn _addr(&self) -> usize {
-                match self._origin.0 {
+                match self._origin.addr {
                     0 => self as *const Self as *const u8 as usize,
                     at => at.wrapping_mul(0x9e37_79b9_7f4a_7c15u64 as usize) ^ #type_key,
                 }
@@ -88,11 +99,12 @@ impl Compiler<'_> {
         let ti = &self.types[tid];
         let what = format!("{}: write", self.label(tid));
         let cx = Cx { writing: true, tree_root: with_root, ..Cx::for_self(tid, &ti.fields, &what, 0) };
-        let mut out = Vec::new();
+        let mut out = vec![quote!(let _start = io.begin(&self._origin);)];
         for f in ti.fields.iter().filter(|f| !f.param) {
             let fid = names::field(&f.ks_id);
             out.push(self.write_value(f, quote!((&self.#fid)), &cx)?);
         }
+        out.push(quote!(io.end_fields(&self._origin, _start);));
         // Instances read from the type's own stream at `pos:` are written
         // back there, as read (the writer moves like the reader does).
         for inst in &ti.instances {
@@ -156,12 +168,12 @@ impl Compiler<'_> {
                 if self.caches(tid, inst) { quote!(self.#m(#(#margs),*)?) } else { quote!(&self.#m(#(#margs),*)?) };
             let write = self.write_value(field, quote!(_inst), &cx)?;
             let key = format!("{}.{id}", self.label(tid));
+            let stream = target.clone().unwrap_or(quote!(::kaitai_rt::Target::Here));
             let place = match target {
                 None => quote! {
-                    let _back = io.pos();
-                    io.seek(_at);
+                    let _saved = io.enter_instance(_at);
                     #write
-                    io.seek(_back);
+                    io.leave_instance(_saved);
                 },
                 Some(target) => quote! {
                     let mut _vw = ::kaitai_rt::Writer::for_child(::core::option::Option::None);
@@ -174,7 +186,7 @@ impl Compiler<'_> {
             };
             out.push(quote!({
                 let _at = ::kaitai_rt::to_usize(#p)?;
-                if io.claim_instance(_at, #key) {
+                if io.claim_instance(#stream, _at, #key) {
                     match #value {
                         _inst => {
                             #place
@@ -340,7 +352,7 @@ impl Compiler<'_> {
                 // The same stream as this object's.
                 None => quote!({ io.note_stream_here((#x)._addr()); (#x)._write_in(io, #r)?; }),
                 Some(UserSize::Size(e)) if uses_io(e) => {
-                    quote!({ io.note_stream_here((#x)._addr()); (#x)._write_in(io, #r)?; })
+                    quote!({ io.note_stream_here((#x)._addr()); (#x)._write_in(io, #r)?; io.fill_unread(); })
                 }
                 Some(UserSize::Size(e)) => {
                     // The substream's size bounds what the type writes.
@@ -359,10 +371,12 @@ impl Compiler<'_> {
                     quote!({
                         let mut _w = #rt::Writer::for_child(::core::option::Option::None);
                         (#x)._write_in(&mut _w, #r)?;
+                        _w.fill_unread();
                         let _at = io.len();
                         io.note_stream((#x)._addr());
-                        let _b = _w.take_bytes();
+                        let (_b, _known) = _w.take_masked();
                         #sized
+                        io.set_filler(_at, &_known);
                         io.adopt(_w, _at);
                     })
                 }
@@ -406,9 +420,11 @@ impl Compiler<'_> {
                                 let io = &mut _w;
                                 #body
                             }
+                            _w.fill_unread();
                             let _at = io.len();
-                            let _b = _w.take_bytes();
+                            let (_b, _known) = _w.take_masked();
                             #sized
+                            io.set_filler(_at, &_known);
                             io.adopt(_w, _at);
                         })
                     }
@@ -424,7 +440,7 @@ impl Compiler<'_> {
             UserSize::Size(e) => {
                 let n = self.int_expr(e, cx)?;
                 // What the type did not read is lost: zeros.
-                quote!(io.write_bytes_sized(&#b, ::kaitai_rt::to_usize(#n)?, ::core::option::Option::None, ::core::option::Option::Some(0), #name)?;)
+                quote!(io.write_bytes_sized(&#b, ::kaitai_rt::to_usize(#n)?, ::core::option::Option::None, ::core::option::Option::Some(0), ::core::option::Option::None, #name)?;)
             }
             UserSize::Eos => quote!(io.write_bytes(&#b);),
             UserSize::Bytes(spec) => self.write_bytes(quote!(&#b[..]), spec, name, cx)?,
@@ -446,7 +462,16 @@ impl Compiler<'_> {
                     }
                     _ => quote!(),
                 };
-                let pad = spec.pad_right.map(|p| quote!(io.pad_to_limit(#p);));
+                let terminated = match spec.terminate {
+                    None => quote!(false),
+                    Some((_, false)) => quote!(true),
+                    Some((t, true)) => {
+                        let t = vec![t; spec.term_width as usize];
+                        quote!((#b).ends_with(&[#(#t),*]))
+                    }
+                };
+                let pad = spec.pad_right.or(spec.terminate.map(|_| 0));
+                let pad = pad.map(|p| quote!(io.pad_to_limit(#p, #terminated);));
                 quote!(io.write_bytes(#b); #term #pad)
             }
             // A size computed from the stream (`_io.size - _io.pos`): the
@@ -469,7 +494,14 @@ impl Compiler<'_> {
                     (None, Some(_)) => quote!(::core::option::Option::Some(0)),
                     (None, None) => none,
                 };
-                quote!(io.write_bytes_sized(#b, ::kaitai_rt::to_usize(#n)?, #term, #pad, #name)?;)
+                let include = match spec.terminate {
+                    Some((t, true)) => {
+                        let t = vec![t; spec.term_width as usize];
+                        quote!(::core::option::Option::Some(&[#(#t),*][..]))
+                    }
+                    _ => quote!(::core::option::Option::None),
+                };
+                quote!(io.write_bytes_sized(#b, ::kaitai_rt::to_usize(#n)?, #term, #pad, #include, #name)?;)
             }
             BytesSource::Term { term, include, consume, eos_error } => {
                 self.write_term(b, &[*term], *include, *consume, *eos_error)

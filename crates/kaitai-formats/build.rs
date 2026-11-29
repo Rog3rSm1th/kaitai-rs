@@ -88,8 +88,11 @@ fn main() {
             continue;
         }
         let ty = &out.root_type;
-        let write =
-            if opts.write { format!("Some(|d| {name}::{ty}::parse(d)?._to_bytes())") } else { "None".to_string() };
+        let write = if opts.write {
+            format!("Some(|d, original| {name}::{ty}::parse(d)?._to_bytes_from(original))")
+        } else {
+            "None".to_string()
+        };
         let signature = match &info.signature {
             Some(s) => format!("Some(&{s:?})"),
             None => "None".to_string(),

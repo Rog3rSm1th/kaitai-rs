@@ -120,15 +120,12 @@ fn check(id: &str, data: &[u8]) -> Result<Result<(), String>, Error> {
     if let Some(write) = format.write {
         let full = || Ctx { instances: false, max_bytes: usize::MAX, ..ctx() };
         let mut before = (format.parse)(data, &mut full())?;
-        let consumed = match &before {
-            Value::Struct(s) => s.span.map_or(data.len(), |(_, end)| end),
-            _ => data.len(),
-        };
-        let outcome = match write(data) {
-            Ok(bytes) if bytes == data[..consumed] => "exact",
+        let outcome = match write(data, data) {
             Ok(bytes) => {
-                // Bytes the object does not hold (unread bits, padding, data
-                // after the parsed fields) are lost: the object must not be.
+                // What comes from the object, not from the original: written
+                // over zeros, it parses to the same object.
+                let exact = bytes == data;
+                let bytes = write(data, &vec![0; data.len()])?;
                 let mut after = match (format.parse)(&bytes, &mut full()) {
                     Ok(t) => t,
                     Err(e) => return Ok(Err(format!("written bytes do not parse: {e}"))),
@@ -138,7 +135,11 @@ fn check(id: &str, data: &[u8]) -> Result<Result<(), String>, Error> {
                 if let Some(d) = kaitai_formats::tree_diff(&before, &after, id) {
                     return Ok(Err(format!("write round trip: {d}")));
                 }
-                "lossy"
+                if exact {
+                    "exact"
+                } else {
+                    "lossy"
+                }
             }
             Err(Error::WriteUnsupported(_)) => "unsupported",
             Err(e) => return Ok(Err(format!("write: {e}"))),

@@ -595,8 +595,8 @@ impl Compiler<'_> {
         };
         let origin = if self.write {
             decls.push(quote!(#[doc(hidden)] #skip pub _origin: ::kaitai_rt::Origin,));
-            inits.push(quote!(_origin: ::kaitai_rt::Origin(_origin)));
-            quote!(let _origin = io.addr();)
+            inits.push(quote!(_origin: _origin.end(io)));
+            quote!(let _origin = ::kaitai_rt::Origin::start(io);)
         } else {
             quote!()
         };

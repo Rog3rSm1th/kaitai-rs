@@ -140,12 +140,12 @@ fn main() {
             .unwrap();
         }
         writeln!(out, "    assert!(failures.is_empty(), \"{{}}\", failures.join(\"\\n\"));\n}}\n").unwrap();
-        // Serialization: parsing the written bytes gives the same object
-        // (trees compared); `WRITE-EXACT` when the bytes are identical too
-        // (unread bits and bytes outside parsed fields are not kept).
+        // Serialization: `WRITE-EXACT` when the bytes are identical. What
+        // comes from the object, not from the original, is checked by
+        // writing over zeros: parsing that gives the same object.
         writeln!(
             out,
-            "#[test]\nfn kst_write_{name}() {{\n    let data = std::fs::read({data:?}).expect(\"test data\");\n    let mut io = ::kaitai_rt::Reader::new(&data);\n    let r = m_{name}::{ty}::read(&mut io).expect(\"parse\");\n    let end = io.pos();\n    match r._to_bytes() {{\n        Ok(b) => {{\n            let r2 = m_{name}::{ty}::parse(&b).unwrap_or_else(|e| panic!(\"written bytes do not parse: {{e}}\"));\n            let tree = |t: &m_{name}::{ty}| t._tree(&mut ::kaitai_rt::tree::Ctx::default(), None);\n            assert_eq!(tree(&r2), tree(&r), \"the written bytes parse differently\");\n            if b == data[..end] {{ eprintln!(\"WRITE-EXACT {name}\") }} else {{ let at = b.iter().zip(&data[..end]).position(|(x, y)| x != y).unwrap_or(b.len().min(end)); eprintln!(\"WRITE-LOSSY {name}: {{}} vs {{}} bytes, first difference at {{at}}\", b.len(), end) }}\n        }}\n        Err(::kaitai_rt::Error::WriteUnsupported(why)) => eprintln!(\"WRITE-UNSUPPORTED {name}: {{why}}\"),\n        // An object whose instances cannot be read cannot be written either.
+            "#[test]\nfn kst_write_{name}() {{\n    let data = std::fs::read({data:?}).expect(\"test data\");\n    let mut io = ::kaitai_rt::Reader::new(&data);\n    let r = m_{name}::{ty}::read(&mut io).expect(\"parse\");\n    let end = data.len();\n    match r._to_bytes_from(&data) {{\n        Ok(b) => {{\n            let z = r._to_bytes_from(&vec![0; data.len()]).expect(\"write over zeros\");\n            let r2 = m_{name}::{ty}::parse(&z).unwrap_or_else(|e| panic!(\"written bytes do not parse: {{e}}\"));\n            let tree = |t: &m_{name}::{ty}| t._tree(&mut ::kaitai_rt::tree::Ctx::default(), None);\n            assert_eq!(tree(&r2), tree(&r), \"the written bytes parse differently\");\n            if b == data[..end] {{ eprintln!(\"WRITE-EXACT {name}\") }} else {{ let at = b.iter().zip(&data[..end]).position(|(x, y)| x != y).unwrap_or(b.len().min(end)); eprintln!(\"WRITE-LOSSY {name}: {{}} vs {{}} bytes, first difference at {{at}}\", b.len(), end) }}\n        }}\n        Err(::kaitai_rt::Error::WriteUnsupported(why)) => eprintln!(\"WRITE-UNSUPPORTED {name}: {{why}}\"),\n        // An object whose instances cannot be read cannot be written either.
         Err(e) if has_error(&r._tree(&mut ::kaitai_rt::tree::Ctx {{ instances: true, ..Default::default() }}, None)) => eprintln!(\"WRITE-UNREADABLE {name}: {{e}}\"),
         Err(e) => panic!(\"write failed: {{e}}\"),\n    }}\n}}\n"
         )
