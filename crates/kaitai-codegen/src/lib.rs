@@ -632,6 +632,25 @@ impl Compiler<'_> {
     }
 }
 
+/// Type of a value of `Compiler::io_values`.
+#[derive(Debug, Clone, Copy)]
+enum IoValue {
+    /// Also enums.
+    Int,
+    Float,
+    Bool,
+}
+
+impl IoValue {
+    fn rust(self) -> proc_macro2::TokenStream {
+        match self {
+            IoValue::Int => quote::quote!(i64),
+            IoValue::Float => quote::quote!(f64),
+            IoValue::Bool => quote::quote!(bool),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Field {
     ks_id: String,
@@ -708,10 +727,9 @@ struct Compiler<'s> {
     /// `pos:` instances evaluated while parsing their type: computed once and
     /// stored (Kaitai's instance cache), as (type, instance).
     cached: RefCell<BTreeSet<(usize, String)>>,
-    /// Value instances reading the stream (`_io.pos`…) used while parsing
-    /// their type: computed where first used, as Kaitai caches them, and
-    /// stored in `_iv_<name>`; (type, instance) -> Rust type.
-    io_values: RefCell<BTreeMap<(usize, String), proc_macro2::TokenStream>>,
+    /// Value instances depending on the stream (`_io.pos`…) evaluated while
+    /// parsing their type: computed once and stored, like `cached`.
+    io_values: RefCell<BTreeMap<(usize, String), IoValue>>,
     /// Context arguments each instance method actually uses:
     /// (type, instance) -> keys of `lazy_args`.
     inst_uses: RefCell<HashMap<(usize, String), BTreeSet<String>>>,
@@ -2216,6 +2234,7 @@ impl<'s> Compiler<'s> {
                     + c.lazy_args.borrow().iter().map(Vec::len).sum::<usize>()
                     + c.inst_uses.borrow().values().map(BTreeSet::len).sum::<usize>()
                     + c.cached.borrow().len()
+                    + c.io_values.borrow().len()
             };
             let before = count(&self);
             let tokens = self.emit()?;

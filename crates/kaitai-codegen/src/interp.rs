@@ -701,7 +701,16 @@ impl<'c> Interp<'c> {
             Inst::Todo => {}
         }
         self.objs[obj].insts[k] = Inst::Busy;
+        // Once the object is read, its stream is where it ends, wherever the
+        // objects sharing that stream left it (compiled code does the same).
+        let o = &self.objs[obj];
+        let (io, end) = (o.io, o.end);
+        let back = self.streams[io].state;
+        self.streams[io].state = end.unwrap_or(back);
         let r = self.eval_instance(obj, k);
+        if end.is_some() {
+            self.streams[io].state = back;
+        }
         self.objs[obj].insts[k] = Inst::Done(r.clone());
         r
     }

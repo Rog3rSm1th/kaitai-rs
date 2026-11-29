@@ -9,6 +9,7 @@ use quote::quote;
 
 use crate::emit::{int_lit, Cx};
 use crate::names::{self, ident};
+use crate::IoValue;
 use crate::{
     bail, check_encoding, parse_prim, BytesSource, BytesSpec, Compiler, CtxKind, CtxParam, ElemTy, Enc, Field,
     InstKind, Instance, Repeat, Result,
@@ -335,12 +336,6 @@ impl Compiler<'_> {
             bail!("{what}: instance `{}` needs context values, not available when writing", inst.ks_id);
         }
         match (&inst.kind, recv) {
-            // Computed earlier while parsing (see `io_values`).
-            (InstKind::Value { .. }, None) if self.io_values.borrow().contains_key(&(uid, inst.ks_id.clone())) => {
-                let iv = ident(&format!("_iv_{}", inst.ks_id));
-                let ty = self.io_values.borrow()[&(uid, inst.ks_id.clone())].to_string();
-                Ok((quote!(#iv), if ty == "bool" { ETy::Bool } else { ETy::Int }))
-            }
             (InstKind::Value { expr, cond, enum_id }, None) => {
                 let icx = Cx { underscore: None, in_repeat: false, depth: cx.depth + 1, ..*cx };
                 let (t, ety) = self.expr(expr, &icx)?;
@@ -348,14 +343,29 @@ impl Compiler<'_> {
                     Some(eid) => ETy::Enum(*eid),
                     None => ety,
                 };
-                match cond {
+                let depends = self.depends_on_io(uid, expr) || cond.iter().any(|c| self.depends_on_io(uid, c));
+                let t = match cond {
                     Some(c) => {
                         let c = self.bool_expr(c, &icx)?;
                         let id = &inst.ks_id;
-                        Ok((quote!((if #c { #t } else { return Err(::kaitai_rt::Error::MissingField(#id)) })), ety))
+                        quote!((if #c { #t } else { return Err(::kaitai_rt::Error::MissingField(#id)) }))
                     }
-                    None => Ok((t, ety)),
+                    None => t,
+                };
+                // The stream moves: the value is that of the first
+                // evaluation, as in Kaitai.
+                let ty = match ety {
+                    ETy::Int | ETy::Enum(_) => IoValue::Int,
+                    ETy::Float => IoValue::Float,
+                    ETy::Bool => IoValue::Bool,
+                    _ => return Ok((t, ety)),
+                };
+                if !depends {
+                    return Ok((t, ety));
                 }
+                self.io_values.borrow_mut().insert((uid, inst.ks_id.clone()), ty);
+                let slot = ident(&format!("c_{}", inst.ks_id));
+                Ok((quote!((*::kaitai_rt::cache(&mut #slot, || -> ::kaitai_rt::Result<_> { Ok(#t) })?)), ety))
             }
             (InstKind::Parse { field, pos, io }, None) => {
                 // Evaluated while parsing: computed once (its value may depend

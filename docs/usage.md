@@ -197,9 +197,9 @@ let table = file.section_table()?;         // `pos:`/`io:` instances re-read the
   value if it is expensive. Instances evaluated while parsing (because a
   `seq` field needs them) are computed once and stored.
 - Stream values (`value: _io.pos`, `_io.size`…) are, as in Kaitai, those
-  of the first evaluation: when a `seq` field uses one (the `size: 0, if:
-  ofs < 0` idiom saves the start of a struct), it is computed there and
-  stored; otherwise the stream is where the struct ends.
+  of the first evaluation: when parsing evaluates one, even through another
+  instance (the `size: 0, if: ofs < 0` idiom saves the start of a struct),
+  that value is stored; otherwise the stream is where the struct ends.
 - With `Options { cache: true, .. }` (`ksc-rs --cache`), instances read from
   the stream (`pos:`, `io:`) whose value does not borrow the input are read
   on the first call and then returned as `&T` (a `OnceCell` in the struct,

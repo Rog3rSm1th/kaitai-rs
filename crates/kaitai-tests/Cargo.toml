@@ -10,6 +10,7 @@ kaitai-rt.workspace = true
 [dev-dependencies]
 serde = { workspace = true }
 serde_json = "1"
+kaitai-codegen.workspace = true
 kaitai-macros = { path = "../kaitai-macros" }
 
 [build-dependencies]

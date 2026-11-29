@@ -427,26 +427,9 @@ impl Compiler<'_> {
         let mut inits = Vec::new();
         let mut params = Vec::new();
         let mut param_names = Vec::new();
-        let io_uses = self.io_value_uses(tid);
-        self.io_values.borrow_mut().retain(|(t, _), _| *t != tid);
         for (i, f) in fields.iter().enumerate() {
             let what = format!("{}: `{}`", self.label(tid), f.ks_id);
             let cx = Cx { prior: &fields[..i], self_mode: false, ..Cx::for_self(tid, fields, &what, 0) };
-            // Stream values first used by this field: computed now.
-            for (_, id) in io_uses.iter().filter(|(at, _)| *at == i) {
-                let ty = match self.expr(&Expr::Name(id.clone()), &cx)? {
-                    (t, ETy::Int) => Some((t, quote!(i64))),
-                    (t, ETy::Bool) => Some((t, quote!(bool))),
-                    _ => None,
-                };
-                if let Some((t, ty)) = ty {
-                    let iv = ident(&format!("_iv_{id}"));
-                    reads.push(quote!(let #iv: #ty = #t;));
-                    decls.push(quote!(#[doc(hidden)] #skip pub #iv: #ty,));
-                    inits.push(quote!(#iv));
-                    self.io_values.borrow_mut().insert((tid, id.clone()), ty);
-                }
-            }
             let fid = names::field(&f.ks_id);
             let local = names::local(&f.ks_id);
             let ty = self.field_rust_ty(f);
@@ -477,11 +460,15 @@ impl Compiler<'_> {
         // Instances computed while parsing (see `cache`).
         let mut cache_slots = Vec::new();
         for inst in &ti.instances {
-            let InstKind::Parse { field, .. } = &inst.kind else { continue };
-            if !self.cached.borrow().contains(&(tid, inst.ks_id.clone())) {
-                continue;
-            }
-            let ty = self.field_rust_ty(field);
+            let key = (tid, inst.ks_id.clone());
+            let ty = match &inst.kind {
+                InstKind::Parse { field, .. } if self.cached.borrow().contains(&key) => self.field_rust_ty(field),
+                InstKind::Value { .. } => match self.io_values.borrow().get(&key) {
+                    Some(ty) => ty.rust(),
+                    None => continue,
+                },
+                _ => continue,
+            };
             let slot = ident(&format!("c_{}", inst.ks_id));
             let fid = ident(&format!("_c_{}", inst.ks_id));
             cache_slots.push(quote!(let mut #slot: ::core::option::Option<#ty> = ::core::option::Option::None;));
@@ -1016,11 +1003,6 @@ impl Compiler<'_> {
         let cx = Cx { cur_inst: Some(&inst.ks_id), ..Cx::for_self(tid, &self.types[tid].fields, &what, 0) };
         let is_le = if self.types[tid].endian.is_dynamic() { quote!(let _is_le = self._is_le;) } else { quote!() };
         let (ret, body) = match &inst.kind {
-            InstKind::Value { .. } if self.io_values.borrow().contains_key(&(tid, inst.ks_id.clone())) => {
-                let ty = self.io_values.borrow()[&(tid, inst.ks_id.clone())].clone();
-                let iv = ident(&format!("_iv_{}", inst.ks_id));
-                (ty, quote!(self.#iv))
-            }
             InstKind::Value { expr, enum_id, cond } => {
                 let (ret, val) = match enum_id {
                     Some(eid) => {
@@ -1063,6 +1045,28 @@ impl Compiler<'_> {
                 };
                 (self.field_rust_ty(field), body)
             }
+        };
+        // Evaluated while parsing: that value (`io_values`).
+        let body = match self.io_values.borrow().contains_key(&(tid, inst.ks_id.clone())) {
+            true => {
+                let fid = ident(&format!("_c_{}", inst.ks_id));
+                let v = match &inst.kind {
+                    InstKind::Value { enum_id: Some(e), .. } => {
+                        let e = ident(&self.enums[*e].rust_name);
+                        quote!(#e::from_i64(v))
+                    }
+                    _ => quote!(v),
+                };
+                let v = match &inst.kind {
+                    InstKind::Value { cond: Some(_), .. } => quote!(::core::option::Option::Some(#v)),
+                    _ => v,
+                };
+                quote!(match self.#fid {
+                    ::core::option::Option::Some(v) => #v,
+                    ::core::option::Option::None => #body,
+                })
+            }
+            false => body,
         };
         let (sl, self_ref, mp) = self.method_sig(tid, &inst.ks_id);
         let ret = self.method_ret(tid, ret, &sl);

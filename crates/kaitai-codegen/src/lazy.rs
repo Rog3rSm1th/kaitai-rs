@@ -133,28 +133,27 @@ impl Compiler<'_> {
         }
     }
 
-    /// Value instances of `tid` reading the stream (`_io`), with the index
-    /// of the first `seq` field whose expressions use them.
-    pub(crate) fn io_value_uses(&self, tid: usize) -> Vec<(usize, String)> {
-        let ti = &self.types[tid];
-        let mut out = Vec::new();
-        for inst in &ti.instances {
-            let InstKind::Value { expr, cond: None, enum_id: None } = &inst.kind else { continue };
+    /// Whether an expression of `tid` depends on its stream (`_io`),
+    /// directly or through value instances.
+    pub(crate) fn depends_on_io(&self, tid: usize, expr: &Expr) -> bool {
+        let mut seen = HashSet::new();
+        let mut todo = vec![expr];
+        while let Some(e) = todo.pop() {
             let mut n = HashSet::new();
-            names(expr, &mut n);
-            if !n.contains("_io") {
-                continue;
+            names(e, &mut n);
+            if n.contains("_io") {
+                return true;
             }
-            let first = ti.fields.iter().position(|f| {
-                let mut n = HashSet::new();
-                self.field_names(f, &mut n);
-                !f.param && n.contains(&inst.ks_id)
-            });
-            if let Some(i) = first {
-                out.push((i, inst.ks_id.clone()));
+            for inst in &self.types[tid].instances {
+                if let InstKind::Value { expr, cond, .. } = &inst.kind {
+                    if n.contains(&inst.ks_id) && seen.insert(&inst.ks_id) {
+                        todo.push(expr);
+                        todo.extend(cond);
+                    }
+                }
             }
         }
-        out
+        false
     }
 
     fn field_names(&self, f: &Field, out: &mut HashSet<String>) {
