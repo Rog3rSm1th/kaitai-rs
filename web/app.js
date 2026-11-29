@@ -1003,10 +1003,11 @@ function encodeValue(ty, text, node) {
 
 async function scanFile() {
   const file = state.file;
-  const found = await call({ type: 'scan' });
-  if (state.file !== file) return;
+  const r = await call({ type: 'scan' });
+  if (state.file !== file || r.crash) return;
+  if (r.stopped_at !== null) toast(`Too much to check: the search for embedded files stopped at 0x${r.stopped_at.toString(16)}`);
   // The file itself is not news, even with data after its end.
-  state.found = found.filter((f) => !(f.offset === 0 && (f.len === file.bytes.length || f.id === state.format?.id)));
+  state.found = r.found.filter((f) => !(f.offset === 0 && (f.len === file.bytes.length || f.id === state.format?.id)));
   showFound();
   drawOverview();
 }

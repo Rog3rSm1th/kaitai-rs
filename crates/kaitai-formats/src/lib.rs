@@ -3,7 +3,7 @@
 //! format and view it as a generic [`tree::Value`](kaitai_rt::tree::Value).
 
 mod scan;
-pub use scan::{scan, Embedded};
+pub use scan::{scan, Embedded, Scan};
 
 use kaitai_rt::tree::{Ctx, Value};
 use kaitai_rt::Error;

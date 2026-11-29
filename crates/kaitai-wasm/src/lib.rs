@@ -75,8 +75,8 @@ pub unsafe extern "C" fn kaitai_parse(
     set_result(parse_json(data, &name, &format, instances != 0));
 }
 
-/// What is inside the data (`kaitai_formats::scan`): a JSON array of
-/// `{"offset", "len", "id", "title", "path", "inflated"}` (`path`: of the
+/// What is inside the data (`kaitai_formats::scan`): `{"found": [...],
+/// "stopped_at": offset | null}`, with `{"offset", "len", "id", "title", "path", "inflated"}` (`path`: of the
 /// gallery spec, or null for zlib streams; `inflated` for compressed ones).
 ///
 /// # Safety
@@ -87,8 +87,9 @@ pub unsafe extern "C" fn kaitai_scan(data: *const u8, data_len: usize) {
 }
 
 fn scan_json(data: &[u8]) -> String {
-    let mut out = String::from("[");
-    for (i, e) in kaitai_formats::scan(data).iter().enumerate() {
+    let scan = kaitai_formats::scan(data);
+    let mut out = String::from("{\"found\":[");
+    for (i, e) in scan.found.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
@@ -111,7 +112,7 @@ fn scan_json(data: &[u8]) -> String {
             None => out.push_str(",\"inflated\":null}"),
         }
     }
-    out.push(']');
+    let _ = write!(out, "],\"stopped_at\":{}}}", scan.stopped_at.map_or("null".into(), |n| n.to_string()));
     out
 }
 
@@ -337,7 +338,7 @@ mod tests {
         data.extend_from_slice(b"GIF89a\x01\x00\x01\x00\x00\x00\x00\x3b");
         assert_eq!(
             super::scan_json(&data),
-            r#"[{"offset":64,"len":14,"id":"gif","title":"GIF (Graphics Interchange Format) image file","path":"image/gif.ksy","inflated":null}]"#
+            r#"{"found":[{"offset":64,"len":14,"id":"gif","title":"GIF (Graphics Interchange Format) image file","path":"image/gif.ksy","inflated":null}],"stopped_at":null}"#
         );
     }
 

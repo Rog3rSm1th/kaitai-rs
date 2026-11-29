@@ -199,7 +199,10 @@ fn main() -> ExitCode {
 
 /// `--scan`: what is inside the file.
 fn scan(args: &Args, file: &str, data: &[u8]) -> ExitCode {
-    let found = kaitai_formats::scan(data);
+    let kaitai_formats::Scan { found, stopped_at } = kaitai_formats::scan(data);
+    if let Some(at) = stopped_at {
+        eprintln!("kaitai: {file}: too much to check, the scan stopped at 0x{at:x}");
+    }
     // Writes fail when the reader is gone (`| head`): stop quietly.
     let mut out = std::io::stdout().lock();
     if args.json {
@@ -210,7 +213,12 @@ fn scan(args: &Args, file: &str, data: &[u8]) -> ExitCode {
                 format!(r#"{{"offset":{},"len":{},"id":"{}","inflated":{inflated}}}"#, e.offset, e.len, e.id)
             })
             .collect();
-        let _ = writeln!(out, "[{}]", items.join(","));
+        let _ = writeln!(
+            out,
+            r#"{{"found":[{}],"stopped_at":{}}}"#,
+            items.join(","),
+            stopped_at.map_or("null".into(), |n| n.to_string())
+        );
     } else if found.is_empty() {
         let _ = writeln!(out, "{file}: nothing found");
     } else {

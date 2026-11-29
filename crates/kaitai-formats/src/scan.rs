@@ -2,6 +2,8 @@
 //! signature (confirmed by parsing them), zlib and gzip streams (confirmed
 //! by inflating them).
 
+use std::collections::HashMap;
+
 use kaitai_rt::tree::{Ctx, Value};
 use miniz_oxide::inflate::core::{decompress, inflate_flags, DecompressorOxide};
 use miniz_oxide::inflate::TINFLStatus;
@@ -37,17 +39,28 @@ const EXTRA: &[(&[u8], &str)] = &[
 /// Formats made of zlib streams: theirs are not reported.
 const ZLIB_INSIDE: &[&str] = &["png"];
 
-/// At most this many results, and parse attempts.
-const MAX_FOUND: usize = 512;
-const MAX_TRIES: usize = 20_000;
-/// Inflating stops there (the stream is still reported).
-const MAX_INFLATED: usize = 256 << 20;
+/// Bytes inflated or given to parsers, at most: hostile data (bombs, a
+/// signature repeated everywhere) must not take forever.
+const MAX_WORK: u64 = 64 << 30;
 
-/// Formats and compressed streams found in `data`, by offset. A format is
-/// reported where its signature is and it parses; occurrences of a format
-/// inside a larger one of the same format (zip entries…), and the zlib
-/// streams of formats made of them (PNG data), are left out.
-pub fn scan(data: &[u8]) -> Vec<Embedded> {
+/// What [`scan`] found.
+#[derive(Debug, Clone, Default)]
+pub struct Scan {
+    /// By offset.
+    pub found: Vec<Embedded>,
+    /// Where the search stopped, when it gave up before the end.
+    pub stopped_at: Option<usize>,
+}
+
+/// Formats and compressed streams found in `data`. A format is reported
+/// where its signature is and it parses; occurrences of a format inside a
+/// larger one of the same format (zip entries…), and the zlib streams of
+/// formats made of them (PNG data), are left out.
+pub fn scan(data: &[u8]) -> Scan {
+    scan_within(data, MAX_WORK)
+}
+
+fn scan_within(data: &[u8], max_work: u64) -> Scan {
     // Signatures by first byte, longest first; only distinctive ones.
     let mut sigs: Vec<(&[u8], &'static Format)> = FORMATS
         .iter()
@@ -61,50 +74,48 @@ pub fn scan(data: &[u8]) -> Vec<Embedded> {
         by_byte[s[0] as usize].push((s, f));
     }
     let gzip = find("gzip");
-    let mut found: Vec<Embedded> = Vec::new();
-    let mut tries = 0;
-    let inside = |found: &[Embedded], off: usize, id: &str| {
-        found.iter().any(|e| off < e.offset + e.len && (e.id == id || (id == "zlib" && ZLIB_INSIDE.contains(&e.id))))
-    };
+    let mut out = Scan::default();
+    // Where the last occurrence of each format ends.
+    let mut ends: HashMap<&str, usize> = HashMap::new();
+    let mut inflater = Inflater { state: Box::default(), out: vec![0; 1 << 16], work: max_work };
     for off in 0..data.len() {
-        if found.len() >= MAX_FOUND || tries >= MAX_TRIES {
-            break;
-        }
         let rest = &data[off..];
+        let first = rest[0];
+        let is_gzip = rest.starts_with(&[0x1f, 0x8b, 8]);
+        if by_byte[first as usize].is_empty() && !is_gzip && first & 0x0f != 8 {
+            continue;
+        }
+        let inside = |id: &str| ends.get(id).is_some_and(|&e| off < e);
         let mut hit = None;
-        for (s, f) in &by_byte[rest[0] as usize] {
-            if !rest.starts_with(s) || inside(&found, off, f.id) {
+        for (s, f) in &by_byte[first as usize] {
+            if !rest.starts_with(s) || inside(f.id) {
                 continue;
             }
-            tries += 1;
+            // What a parser reads before failing is not known.
+            inflater.spend(rest.len().min(1 << 16));
             if let Some(len) = parsed_len(f, rest).filter(|&n| n > s.len()) {
-                hit = Some(Embedded { offset: off, len, id: f.id, format: Some(f), inflated: None });
+                inflater.spend(len);
+                hit = Some((len, f.id, Some(*f), None));
                 break;
             }
         }
-        if hit.is_none() && rest.len() > 18 && rest[..3] == [0x1f, 0x8b, 8] && !inside(&found, off, "gzip") {
-            tries += 1;
-            hit = gzip_len(rest).map(|(len, n)| Embedded {
-                offset: off,
-                len,
-                id: "gzip",
-                format: gzip,
-                inflated: Some(n),
-            });
+        if hit.is_none() && is_gzip && !inside("gzip") {
+            hit = inflater.gzip(rest).map(|(len, n)| (len, "gzip", gzip, Some(n)));
         }
-        if hit.is_none() && is_zlib_header(rest) && !inside(&found, off, "zlib") {
-            tries += 1;
-            hit = inflate(rest, true).filter(|&(len, _)| len > 8).map(|(len, n)| Embedded {
-                offset: off,
-                len,
-                id: "zlib",
-                format: None,
-                inflated: Some(n),
-            });
+        if hit.is_none() && is_zlib_header(rest) && !inside("zlib") && !ZLIB_INSIDE.iter().any(|f| inside(f)) {
+            let r = inflater.run(rest, true).filter(|r| r.len > 8);
+            hit = r.map(|r| (r.len, "zlib", None, Some(r.size)));
         }
-        found.extend(hit);
+        if inflater.work == 0 {
+            out.stopped_at = Some(off);
+            break;
+        }
+        if let Some((len, id, format, inflated)) = hit {
+            ends.insert(id, off + len);
+            out.found.push(Embedded { offset: off, len, id, format, inflated });
+        }
     }
-    found
+    out
 }
 
 /// Bytes read when parsing `data` as `f`, if it parses. Instances are
@@ -150,49 +161,102 @@ fn is_zlib_header(d: &[u8]) -> bool {
         && (u16::from(d[0]) << 8 | u16::from(d[1])) % 31 == 0
 }
 
-/// A gzip member: its length and inflated size.
-fn gzip_len(d: &[u8]) -> Option<(usize, usize)> {
-    let flags = d[3];
-    if flags & 0xe0 != 0 {
-        return None;
-    }
-    let mut p = 10;
-    if flags & 4 != 0 {
-        p += 2 + usize::from(u16::from_le_bytes([*d.get(10)?, *d.get(11)?]));
-    }
-    for bit in [8, 16] {
-        if flags & bit != 0 {
-            p += d.get(p..)?.iter().position(|&b| b == 0)? + 1;
-        }
-    }
-    if flags & 2 != 0 {
-        p += 2;
-    }
-    let (len, n) = inflate(d.get(p..)?, false)?;
-    let end = p + len + 8;
-    (end <= d.len()).then_some((end, n))
+struct Inflated {
+    /// Bytes of the stream.
+    len: usize,
+    /// Bytes it inflates to, and their CRC-32.
+    size: usize,
+    crc: u32,
 }
 
-/// Inflates a zlib (`zlib`) or raw deflate stream at the start of `d`:
-/// (compressed length, inflated size).
-fn inflate(d: &[u8], zlib: bool) -> Option<(usize, usize)> {
-    let mut r = DecompressorOxide::new();
-    // A ring buffer: only the sizes matter.
-    let mut out = vec![0u8; 1 << 16];
-    let (mut inp, mut outp, mut total) = (0, 0, 0);
-    let flags = if zlib { inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER } else { 0 };
-    loop {
-        let (status, read, written) = decompress(&mut r, &d[inp..], &mut out, outp, flags);
-        inp += read;
-        total += written;
-        outp = (outp + written) & (out.len() - 1);
-        match status {
-            TINFLStatus::Done => return Some((inp, total)),
-            TINFLStatus::HasMoreOutput if total < MAX_INFLATED => {}
-            TINFLStatus::HasMoreOutput => return Some((inp, total)),
-            _ => return None,
-        }
+/// Inflates streams to check them; only sizes and checksums are kept.
+struct Inflater {
+    state: Box<DecompressorOxide>,
+    /// A ring buffer.
+    out: Vec<u8>,
+    /// Bytes that may still be processed.
+    work: u64,
+}
+
+impl Inflater {
+    fn spend(&mut self, n: usize) {
+        self.work = self.work.saturating_sub(n as u64);
     }
+
+    /// A gzip member, with its CRC and size checked: its length and
+    /// inflated size.
+    fn gzip(&mut self, d: &[u8]) -> Option<(usize, usize)> {
+        let flags = *d.get(3)?;
+        if flags & 0xe0 != 0 {
+            return None;
+        }
+        let mut p = 10;
+        if flags & 4 != 0 {
+            p += 2 + usize::from(u16::from_le_bytes([*d.get(10)?, *d.get(11)?]));
+        }
+        for bit in [8, 16] {
+            if flags & bit != 0 {
+                p += d.get(p..)?.iter().position(|&b| b == 0)? + 1;
+            }
+        }
+        if flags & 2 != 0 {
+            p += 2;
+        }
+        let r = self.run(d.get(p..)?, false)?;
+        let end = p + r.len + 8;
+        let trailer = d.get(end - 8..end)?;
+        let ok = trailer[..4] == r.crc.to_le_bytes() && trailer[4..] == (r.size as u32).to_le_bytes();
+        ok.then_some((end, r.size))
+    }
+
+    /// The zlib (checksum verified) or raw deflate stream at the start of `d`.
+    fn run(&mut self, d: &[u8], zlib: bool) -> Option<Inflated> {
+        self.state.init();
+        let flags = if zlib {
+            inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER | inflate_flags::TINFL_FLAG_COMPUTE_ADLER32
+        } else {
+            0
+        };
+        let (mut len, mut at, mut size, mut crc) = (0, 0, 0, !0);
+        while self.work > 0 {
+            let (status, read, written) = decompress(&mut self.state, &d[len..], &mut self.out, at, flags);
+            if !zlib {
+                crc = crc32(crc, &self.out[at..at + written]);
+            }
+            self.spend(read + written + 1);
+            len += read;
+            size += written;
+            at = (at + written) & (self.out.len() - 1);
+            match status {
+                TINFLStatus::Done => return Some(Inflated { len, size, crc: !crc }),
+                TINFLStatus::HasMoreOutput => {}
+                _ => return None,
+            }
+        }
+        None
+    }
+}
+
+fn crc32(mut crc: u32, data: &[u8]) -> u32 {
+    const TABLE: [u32; 256] = {
+        let mut t = [0; 256];
+        let mut n = 0;
+        while n < 256 {
+            let mut c = n as u32;
+            let mut k = 0;
+            while k < 8 {
+                c = if c & 1 != 0 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 };
+                k += 1;
+            }
+            t[n] = c;
+            n += 1;
+        }
+        t
+    };
+    for b in data {
+        crc = TABLE[((crc ^ u32::from(*b)) & 0xff) as usize] ^ (crc >> 8);
+    }
+    crc
 }
 
 #[cfg(test)]
@@ -211,7 +275,7 @@ mod tests {
         let mut gz = vec![0x1f, 0x8b, 8, 8, 0, 0, 0, 0, 0, 3];
         gz.extend_from_slice(b"a.txt\0");
         gz.extend(miniz_oxide::deflate::compress_to_vec(&text, 6));
-        gz.extend_from_slice(&[0; 4]);
+        gz.extend_from_slice(&(!crc32(!0, &text)).to_le_bytes());
         gz.extend_from_slice(&(text.len() as u32).to_le_bytes());
         // A minimal GIF: header, 1x1 screen, no colors, trailer.
         let gif = b"GIF89a\x01\x00\x01\x00\x00\x00\x00\x3b";
@@ -225,7 +289,7 @@ mod tests {
         data.extend_from_slice(b"GIF");
         data.extend_from_slice(gif);
         data.extend_from_slice(&[0x55; 50]);
-        let found = scan(&data);
+        let found = scan(&data).found;
         let got: Vec<_> = found.iter().map(|e| (e.offset, e.len, e.id, e.inflated)).collect();
         assert_eq!(
             got,
@@ -235,6 +299,25 @@ mod tests {
                 (at[2], gif.len(), "gif", None)
             ]
         );
-        assert!(scan(&[0u8; 4096]).is_empty() && scan(&[]).is_empty());
+        assert!(scan(&[0u8; 4096]).found.is_empty() && scan(&[]).found.is_empty());
+        // Wrong checksums: not streams.
+        for (at, len) in [(at[0], z.len()), (at[1], gz.len() - 4)] {
+            let mut bad = data.clone();
+            bad[at + len - 1] ^= 1;
+            assert_eq!(scan(&bad).found.len(), 2);
+        }
+    }
+
+    #[test]
+    fn never_stops_silently() {
+        // Many candidates that are not streams, many results, then a GIF.
+        let mut data = [0x78, 0x9c, 0xff, 0xff].repeat(50_000);
+        let gif = b"GIF89a\x01\x00\x01\x00\x00\x00\x00\x3b";
+        for _ in 0..1000 {
+            data.extend_from_slice(gif);
+        }
+        let s = scan(&data);
+        assert_eq!((s.found.len(), s.stopped_at), (1000, None));
+        assert!(scan_within(&data, 1000).stopped_at.is_some());
     }
 }
