@@ -2,7 +2,9 @@
 //! with `_tree` methods, and [`FORMATS`]: a registry to detect a file's
 //! format and view it as a generic [`tree::Value`](kaitai_rt::tree::Value).
 
+mod checksums;
 mod scan;
+pub use checksums::{checksums, Checksum};
 pub use scan::{scan, Embedded, Scan};
 
 use kaitai_rt::tree::{Ctx, Value};

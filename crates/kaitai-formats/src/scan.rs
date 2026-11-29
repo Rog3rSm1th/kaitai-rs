@@ -77,7 +77,7 @@ fn scan_within(data: &[u8], max_work: u64) -> Scan {
     let mut out = Scan::default();
     // Where the last occurrence of each format ends.
     let mut ends: HashMap<&str, usize> = HashMap::new();
-    let mut inflater = Inflater { state: Box::default(), out: vec![0; 1 << 16], work: max_work };
+    let mut inflater = Inflater::new(max_work);
     for off in 0..data.len() {
         let rest = &data[off..];
         let first = rest[0];
@@ -211,16 +211,16 @@ fn is_zlib_header(d: &[u8]) -> bool {
         && (u16::from(d[0]) << 8 | u16::from(d[1])) % 31 == 0
 }
 
-struct Inflated {
+pub(crate) struct Inflated {
     /// Bytes of the stream.
-    len: usize,
+    pub len: usize,
     /// Bytes it inflates to, and their CRC-32.
-    size: usize,
-    crc: u32,
+    pub size: usize,
+    pub crc: u32,
 }
 
 /// Inflates streams to check them; only sizes and checksums are kept.
-struct Inflater {
+pub(crate) struct Inflater {
     state: Box<DecompressorOxide>,
     /// A ring buffer.
     out: Vec<u8>,
@@ -229,6 +229,10 @@ struct Inflater {
 }
 
 impl Inflater {
+    pub fn new(work: u64) -> Self {
+        Inflater { state: Box::default(), out: vec![0; 1 << 16], work }
+    }
+
     fn spend(&mut self, n: usize) {
         self.work = self.work.saturating_sub(n as u64);
     }
@@ -236,22 +240,7 @@ impl Inflater {
     /// A gzip member, with its CRC and size checked: its length and
     /// inflated size.
     fn gzip(&mut self, d: &[u8]) -> Option<(usize, usize)> {
-        let flags = *d.get(3)?;
-        if flags & 0xe0 != 0 {
-            return None;
-        }
-        let mut p = 10;
-        if flags & 4 != 0 {
-            p += 2 + usize::from(u16::from_le_bytes([*d.get(10)?, *d.get(11)?]));
-        }
-        for bit in [8, 16] {
-            if flags & bit != 0 {
-                p += d.get(p..)?.iter().position(|&b| b == 0)? + 1;
-            }
-        }
-        if flags & 2 != 0 {
-            p += 2;
-        }
+        let p = gzip_header(d)?;
         let r = self.run(d.get(p..)?, false)?;
         let end = p + r.len + 8;
         let trailer = d.get(end - 8..end)?;
@@ -260,7 +249,7 @@ impl Inflater {
     }
 
     /// The zlib (checksum verified) or raw deflate stream at the start of `d`.
-    fn run(&mut self, d: &[u8], zlib: bool) -> Option<Inflated> {
+    pub fn run(&mut self, d: &[u8], zlib: bool) -> Option<Inflated> {
         self.state.init();
         let flags = if zlib {
             inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER | inflate_flags::TINFL_FLAG_COMPUTE_ADLER32
@@ -287,7 +276,28 @@ impl Inflater {
     }
 }
 
-fn crc32(mut crc: u32, data: &[u8]) -> u32 {
+/// Length of the header of a gzip member.
+pub(crate) fn gzip_header(d: &[u8]) -> Option<usize> {
+    let flags = *d.get(3)?;
+    if flags & 0xe0 != 0 {
+        return None;
+    }
+    let mut p = 10;
+    if flags & 4 != 0 {
+        p += 2 + usize::from(u16::from_le_bytes([*d.get(10)?, *d.get(11)?]));
+    }
+    for bit in [8, 16] {
+        if flags & bit != 0 {
+            p += d.get(p..)?.iter().position(|&b| b == 0)? + 1;
+        }
+    }
+    if flags & 2 != 0 {
+        p += 2;
+    }
+    Some(p)
+}
+
+pub(crate) fn crc32(mut crc: u32, data: &[u8]) -> u32 {
     const TABLE: [u32; 256] = {
         let mut t = [0; 256];
         let mut n = 0;
