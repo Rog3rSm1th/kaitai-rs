@@ -1,22 +1,36 @@
 # kaitai-rs
 
+[![crates.io](https://img.shields.io/crates/v/kaitai-codegen.svg)](https://crates.io/crates/kaitai-codegen)
+[![docs.rs](https://img.shields.io/docsrs/kaitai-codegen)](https://docs.rs/kaitai-codegen)
+[![CI](https://github.com/Rog3rSm1th/kaitai-rs/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Rog3rSm1th/kaitai-rs/actions/workflows/ci.yml)
+
+**[Try the Web IDE](https://rog3rsm1th.github.io/kaitai-rs/)** ·
+[Downloads](https://github.com/Rog3rSm1th/kaitai-rs/releases) ·
+[Documentation](docs/usage.md)
+
 A Rust rewrite of [Kaitai Struct](https://kaitai.io/): describe a binary
 format once in a `.ksy` file, get a fast Rust parser for it.
 
 - **Compiled from `build.rs`**: no Java, no generated files to commit.
 - **Zero-copy**: fields borrow the input (`&'a [u8]`, `&'a str`); no `Rc`,
   no `RefCell`, no `unsafe` in generated code.
-- **Read and write**: optional serialization; parse, edit, write back.
+- **Read and write**: parse, edit, write back; what cannot be written back
+  right is an error, never a wrong file.
 - **serde**: optional `Serialize` on generated types (JSON, YAML…).
 - **`no_std`-ready**: generated parsers only need `alloc`.
 - **Strict**: anything unsupported is a compile error, never a silently
   wrong parser.
 - **Batteries**: a `.ksy` interpreter, a CLI that opens any file of the
-  official format gallery, and a Web IDE with live spec editing.
+  official format gallery, a language server, and a Web IDE.
 
-<p align="center"><img src="docs/img/architecture.svg" alt="A .ksy spec is resolved by kaitai-codegen, then compiled to a zero-copy parser (build.rs, ksc-rs) or interpreted at run time; both give the same tree, used by the kaitai CLI and the Web IDE." width="880"></p>
+<p align="center"><a href="https://rog3rsm1th.github.io/kaitai-rs/"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/web-ide-dark.png">
+  <img src="docs/img/web-ide-light.png" alt="The Web IDE: the PNG spec, the structure of the parsed file, and its bytes, with the fields of the header in color, the coverage and entropy of the file, and a GIF found after its end." width="880">
+</picture></a></p>
 
 ## Quick start
+
+Rust 1.77 or newer:
 
 ```toml
 # Cargo.toml
@@ -51,8 +65,8 @@ fn main() -> Result<(), kaitai_rt::Error> {
 }
 ```
 
-No `build.rs`? `kaitai_rs_macros::ksy!("formats/png.ksy")` compiles the spec
-in place.
+No `build.rs`? With the `kaitai-rs-macros` crate,
+`kaitai_rs_macros::ksy!("formats/png.ksy")` compiles the spec in place.
 
 Each `.ksy` type becomes a struct with public fields, `if` becomes `Option`,
 `repeat` becomes `Vec`, enums keep unknown values, `switch-on` becomes an
@@ -61,59 +75,50 @@ mapping, errors, options and the supported features.
 
 <p align="center"><img src="docs/img/zero-copy.svg" alt="The parsed PNG header: magic and ihdr_type borrow ranges of the input buffer, ihdr_len and ihdr.width are decoded integers." width="880"></p>
 
+<p align="center"><img src="docs/img/architecture.svg" alt="A .ksy spec is resolved by kaitai-codegen, then compiled to a zero-copy parser (build.rs, ksc-rs) or interpreted at run time; both give the same tree, used by the kaitai CLI and the Web IDE." width="880"></p>
+
 ## Tools
 
-[Releases](https://github.com/Rog3rSm1th/kaitai-rs/releases) have `kaitai`,
-`ksc-rs` and `kaitai-lsp` for Linux, macOS (Apple silicon) and Windows, and the
-Web IDE to host yourself.
+| Tool | What it does | Get it |
+|---|---|---|
+| **Web IDE** | write a spec and see a file parsed as you type | [online](https://rog3rsm1th.github.io/kaitai-rs/), or [download](https://github.com/Rog3rSm1th/kaitai-rs/releases) it to host it |
+| **`kaitai`** | shows any file of 182 formats; finds the files inside a file | [download](https://github.com/Rog3rSm1th/kaitai-rs/releases), or from source |
+| **`ksc-rs`** | prints the Rust generated for a spec, or a diagram | `cargo install ksc-rs`, or [download](https://github.com/Rog3rSm1th/kaitai-rs/releases) |
+| **`kaitai-lsp`** | errors, documentation and completion in your editor ([setup](crates/kaitai-lsp/README.md)) | `cargo install kaitai-lsp`, or [download](https://github.com/Rog3rSm1th/kaitai-rs/releases) |
+| **Python** | the gallery, or any spec, from Python ([details](crates/kaitai-py/README.md)) | `pip install ./crates/kaitai-py`, from source |
 
-**`kaitai`** detects the format of a file among the 182 standalone gallery
-formats and prints its tree; `--ksy` parses with your own spec instead;
-`--scan` finds the files and zlib/gzip streams hidden inside a file.
+Downloads are for Linux (x86-64, ARM), macOS (Apple silicon) and Windows. They
+are not signed: macOS and Windows may warn on the first run.
+
+### Web IDE
+
+In the spirit of the [Kaitai Web IDE](https://ide.kaitai.io/): drop a file, its
+format is detected and its spec opens in an editor. Everything runs in the
+browser, nothing is uploaded.
+
+- **Write a spec**: the file is parsed again as you type, with completion and
+  documentation; select bytes to make a field of them; see the generated Rust.
+- **Understand a file**: structure and bytes linked both ways, the bytes no
+  field describes, entropy, a data inspector, the files hidden inside.
+- **Change it**: edit values or bytes, fix checksums, compare two files field
+  by field.
+
+### `kaitai`
 
 ```console
-$ cargo install --path crates/kaitai-cli
-$ kaitai -o icon.png
+$ kaitai -o icon.png                # the format is detected
 icon.png: png - PNG (Portable Network Graphics) file (image/png.ksy)
 png
 ├── magic @0x0..0x8: 89 50 4e 47 0d 0a 1a 0a (8 bytes)
 ├── ihdr_len @0x8..0xc: 13 (0xd)
+├── ihdr_type @0xc..0x10: 49 48 44 52 "IHDR" (4 bytes)
 ├── ihdr @0x10..0x1d: ihdr_chunk
 │   ├── width @0x10..0x14: 22 (0x16)
 …
+$ kaitai --ksy my.ksy file.bin      # with your own spec
+$ kaitai --scan firmware.bin        # formats, zlib and gzip streams inside
+$ kaitai -x out/ firmware.bin       # ... extracted
 ```
-
-**The Web IDE** (`web/`, [online](https://rog3rsm1th.github.io/kaitai-rs/))
-runs in the browser, in the spirit of the
-[Kaitai Web IDE](https://ide.kaitai.io/): drop a file, its format is
-detected and its spec opens in an editor; edit the spec and the file is
-parsed again as you type; the structure and the hex view are linked both
-ways; a coverage map shows the bytes no field describes, next to an
-entropy graph and the files found inside; values can be edited in the tree or the hex view and the
-file downloaded. Select bytes to make a field of them, with
-completion and documentation in the editor; checksums can be updated, and
-two files compared field by field. An optional tab shows the generated Rust.
-Nothing is uploaded.
-
-```console
-$ rustup target add wasm32-unknown-unknown
-$ web/build.sh && python3 -m http.server -d web 8000   # http://localhost:8000
-```
-
-**Python**: `pip install ./crates/kaitai-py`, then
-`kaitai_rs.parse(open("x.png", "rb").read()).ihdr.width`: the compiled
-gallery from Python (an ELF binary with its instances in about 1 ms), and
-`kaitai_rs.interpret(spec, data)` for any spec
-([details](crates/kaitai-py/README.md)).
-
-**`kaitai-lsp`**: a language server for `.ksy` files (compiler diagnostics
-as you type, hover, completion) for Neovim, Helix, VS Code…
-([setup](crates/kaitai-lsp/README.md)).
-
-**`ksc-rs`** prints the Rust generated for a spec
-(`cargo run -p ksc-rs -- spec.ksy -I import_dir`), or a diagram of it
-(`--mermaid`, `--dot`), and
-**`kaitai_codegen::interpret`** parses with a spec known only at run time.
 
 ## Status
 
@@ -122,11 +127,14 @@ as you type, hover, completion) for Neovim, Helix, VS Code…
 | [Official format gallery](https://github.com/kaitai-io/kaitai_struct_formats) | **192/192** formats compile, without rustc or clippy warnings; the 185 under permissive licenses are built into the CLI, Web IDE and Python package |
 | [Official test suite](https://github.com/kaitai-io/kaitai_struct_tests), compiled | **314/320** specs pass, none fail; the 6 others need back-pointers or dynamic typing (excluded by design) |
 | Official test suite, interpreter | **316/320**; the 4 others use custom processors (user code) |
+| Writing | **264** of the 280 parsable specs of the test suite are written back byte for byte; real files of 16 formats too, or refused |
 | Real files (17 gallery formats, hundreds of files) | parsed with every instance evaluated; the interpreter gives the same trees; remaining failures come from the formats themselves |
-| Tests | `cargo test` in about a minute, ~92% line coverage |
+| Tests | 727 tests, 91% line coverage (default suite); the Web IDE is tested in Chrome, Firefox and Safari |
 
-Throughput (`cargo run --release -p kaitai-tests --example bench`): a PNG
-with 100k chunks parses at ~450 MB/s, integer reads run at ~9 GB/s.
+Throughput (`cargo run --release -p kaitai-tests --example bench`, 4 cores): a PNG with 100k chunks parses at about 400 MB/s, integer reads run at about 8 GB/s.
+
+kaitai-rs is young (0.1): its API may still change. [CHANGELOG.md](CHANGELOG.md)
+says what did.
 
 ## Documentation
 
@@ -145,18 +153,19 @@ The gallery and the test suite are git submodules:
 cargo test                 # compiler, runtime, conformance (light)
 cargo test --workspace     # + the whole gallery, CLI, WebAssembly
 cargo clippy --workspace --all-targets
+web/build.sh && python3 -m http.server -d web 8000   # the Web IDE, locally
 ```
 
 | Crate | Role |
 |---|---|
-| `kaitai-codegen` | the compiler (`build.rs` API) and the interpreter |
-| `kaitai-rs-macros` | the `ksy!` macro (compiler without `build.rs`) |
-| `kaitai-rt` | runtime used by generated code |
-| `kaitai-ksy`, `kaitai-expr` | `.ksy` model, expression parser |
-| `ksc-rs`, `kaitai-cli` | the `ksc-rs` and `kaitai` binaries |
+| [`kaitai-codegen`](https://crates.io/crates/kaitai-codegen) | the compiler (`build.rs` API) and the interpreter |
+| [`kaitai-rs-macros`](https://crates.io/crates/kaitai-rs-macros) | the `ksy!` macro (compiler without `build.rs`) |
+| [`kaitai-rt`](https://crates.io/crates/kaitai-rt) | runtime used by generated code |
+| [`kaitai-ksy`](https://crates.io/crates/kaitai-ksy), [`kaitai-expr`](https://crates.io/crates/kaitai-expr) | `.ksy` model, expression parser |
+| [`ksc-rs`](https://crates.io/crates/ksc-rs), `kaitai-cli` | the `ksc-rs` and `kaitai` binaries |
 | `kaitai-formats`, `kaitai-wasm` | the compiled gallery and its registry; the Web IDE's WebAssembly module |
 | `kaitai-py` | Python bindings (`import kaitai_rs`) |
-| `kaitai-lsp` | language server for `.ksy` files |
+| [`kaitai-lsp`](https://crates.io/crates/kaitai-lsp) | language server for `.ksy` files |
 | `kaitai-tests`, `kaitai-conformance` | end-to-end tests; the official test suite |
 
 ## License
@@ -170,5 +179,5 @@ language and contains no code of the official compiler. The format gallery
 and the test suite are git submodules, under their own licenses: each
 gallery format has its own (`meta/license`). The CLI, the Web IDE and the
 Python package only build in the formats under permissive licenses
-(`kaitai --licenses` lists them); the `all-formats` feature of
+(`kaitai --licenses` lists them, downloads have their notices); the `all-formats` feature of
 `kaitai-formats` adds the copyleft ones, whose licenses then apply.

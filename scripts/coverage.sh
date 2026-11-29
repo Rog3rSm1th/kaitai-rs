@@ -7,6 +7,8 @@ cd "$(dirname "$0")/.."
 bin="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/host: //p')/bin"
 out="$PWD/target/cov"
 rm -rf "$out/prof" && mkdir -p "$out/prof"
+# Binaries of older code would count as not covered.
+rm -rf "$out/build/debug/deps"/*kaitai* "$out/build/debug/deps"/*ksc_rs* "$out/build/debug/build"/kaitai-* "$out/build/debug/.fingerprint"/kaitai-* "$out/build/debug/.fingerprint"/ksc-rs-*
 export CARGO_TARGET_DIR="$out/build" RUSTFLAGS="-C instrument-coverage" LLVM_PROFILE_FILE="$out/prof/%p-%m.profraw"
 # Build scripts only rerun when their inputs change: force them.
 find "$out/build" -path '*/build/kaitai-*' -name output -delete 2>/dev/null || true
