@@ -34,7 +34,10 @@ function start(cmd, args, profile) {
     if (kill) child.kill();
     if (child.exitCode === null) await Promise.race([new Promise((r) => child.on('exit', r)), sleep(5000)]);
     if (child.exitCode === null) child.kill('SIGKILL');
-    if (profile) rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    // Helper processes may still write in it: not worth failing for.
+    try {
+      if (profile) rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch {}
   };
 }
 
@@ -101,8 +104,10 @@ async function chrome(url) {
     resize: (width, height) => s.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 600 }),
     screenshot: async (path) => writeFileSync(path, (await s.send('Page.captureScreenshot')).data, 'base64'),
     close: async () => {
+      // Lets it end its helper processes.
+      await Promise.race([s.send('Browser.close').catch(() => {}), sleep(2000)]);
       s.close();
-      await stop();
+      await stop(false);
     },
   };
 }

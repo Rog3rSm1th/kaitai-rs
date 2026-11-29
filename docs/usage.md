@@ -504,6 +504,29 @@ are marked on the coverage strip and listed under it (*N embedded files*):
 click one to see its bytes, *Open* to open it as a file of its own (zlib
 and gzip streams inflated first), *Back* to return.
 
+The editor completes keys (those allowed where the caret is), types
+(including the spec's own) and values as you type, or on Ctrl+Space; Enter
+or Tab accepts, Escape closes. Keep the mouse on a key or a type to read what
+it does. This is the help of [`kaitai-lsp`](../crates/kaitai-lsp/README.md).
+
+**A field from bytes**: select bytes in the hex view (drag, Shift+click,
+Shift+arrows), choose a name and a type (guessed from the bytes), *Add field*.
+Right after what the spec reads, or further (the bytes between get a field
+too), it goes at the end of the top-level `seq`; elsewhere it is an instance
+with a `pos`. The spec only changes if the new field reads these bytes.
+Sections must be in block style (one field per line, not `[{…}]`).
+
+**Checksums**: when an edit makes one wrong, *Fix* updates it. Known: PNG,
+gzip, ZIP, OGG, TrueType and EDID checksums, and the file size in RIFF and
+BMP headers when it is past the end (`kaitai_formats::checksums`). Specs do
+not describe them: other formats are left as edited.
+
+**Compare…** parses another file with the same format (or the spec in the
+editor) and lists the fields that differ; click one to see it. List elements
+are compared by position: an element added at the start makes the next ones
+differ. Trees are limited (2000 elements of a list): it says when only a part
+is compared.
+
 *Show Rust code*, in the header (off by default), adds a tab next to the spec with the
 Rust parser generated for it, compiled in the browser with the default
 options: the same code as `ksc-rs spec.ksy`. It follows the edits; when the

@@ -156,6 +156,61 @@ pub unsafe extern "C" fn kaitai_compile(ksy: *const u8, ksy_len: usize, path: *c
     set_result(compile_json(&ksy, &path));
 }
 
+/// Completion at a position of a spec: `{"start": column, "items": [{"label",
+/// "detail"}]}`.
+///
+/// # Safety
+/// The pointer must be valid for its length.
+#[no_mangle]
+pub unsafe extern "C" fn kaitai_complete(ksy: *const u8, ksy_len: usize, line: usize, col: usize) {
+    let ksy = String::from_utf8_lossy(unsafe { slice(ksy, ksy_len) });
+    let c = kaitai_lsp::complete(&ksy, line, col);
+    let mut out = format!("{{\"start\":{},\"items\":[", c.start);
+    for (i, item) in c.items.iter().enumerate() {
+        out.push_str(if i > 0 { ",{\"label\":" } else { "{\"label\":" });
+        json_str(&item.label, &mut out);
+        out.push_str(",\"detail\":");
+        json_str(&item.detail, &mut out);
+        out.push('}');
+    }
+    out.push_str("]}");
+    set_result(out);
+}
+
+/// Documentation of the word at a position of a spec: a JSON string or null.
+///
+/// # Safety
+/// The pointer must be valid for its length.
+#[no_mangle]
+pub unsafe extern "C" fn kaitai_hover(ksy: *const u8, ksy_len: usize, line: usize, col: usize) {
+    let ksy = String::from_utf8_lossy(unsafe { slice(ksy, ksy_len) });
+    let mut out = String::new();
+    match kaitai_lsp::hover(&ksy, line, col) {
+        Some(doc) => json_str(&doc, &mut out),
+        None => out.push_str("null"),
+    }
+    set_result(out);
+}
+
+/// Checksums and sizes to update (`kaitai_formats::checksums`): `[{"offset",
+/// "bytes": [...], "what"}]`.
+///
+/// # Safety
+/// The pointers must be valid for their lengths.
+#[no_mangle]
+pub unsafe extern "C" fn kaitai_checksums(data: *const u8, data_len: usize, id: *const u8, id_len: usize) {
+    let id = String::from_utf8_lossy(unsafe { slice(id, id_len) });
+    let mut out = String::from("[");
+    for (i, c) in kaitai_formats::checksums(&id, unsafe { slice(data, data_len) }).iter().enumerate() {
+        let sep = if i > 0 { "," } else { "" };
+        let _ = write!(out, "{sep}{{\"offset\":{},\"bytes\":{:?},\"what\":", c.offset, c.bytes);
+        json_str(&c.what, &mut out);
+        out.push('}');
+    }
+    out.push(']');
+    set_result(out);
+}
+
 /// # Safety
 /// `p` must be valid for `n` bytes (or `n` is 0).
 unsafe fn slice<'a>(p: *const u8, n: usize) -> &'a [u8] {

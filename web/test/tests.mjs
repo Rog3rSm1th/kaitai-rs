@@ -162,6 +162,155 @@ export const tests = [
     },
   },
   {
+    name: 'completes keys, types and values',
+    async test({ run, eq }) {
+      const labels = `[...$('suggest').children].map((e) => e.firstChild.data)`;
+      // Types at the end of the spec, as a user would.
+      const write = (before, typed) =>
+        run(`ksy.focus(); ksy.value = ${JSON.stringify(before)}; ksy.setSelectionRange(ksy.value.length, ksy.value.length); document.execCommand('insertText', false, ${JSON.stringify(typed)});`);
+      const key = (k, o = {}) => run(`ksy.dispatchEvent(new KeyboardEvent('keydown', { key: '${k}', bubbles: true, cancelable: true, ...${JSON.stringify(o)} }))`);
+      await write('meta:\n  id: t\nseq:\n  - id: a\n    rep', 'e');
+      await eq(`${labels}.join()`, 'repeat,repeat-expr,repeat-until');
+      await key('ArrowDown');
+      await key('Enter');
+      await eq(`[ksy.value.split('\\n').at(-1), $('suggest').hidden]`, ['    repeat-expr', true]);
+      await write('meta:\n  id: t\n  endian: le\ntypes:\n  point: {}\nseq:\n  - id: a\n    type:', ' ');
+      await eq(`${labels}.slice(0, 2)`, ['point', 'u1']);
+      await run(`$('suggest').children[0].dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))`);
+      await eq(`ksy.value.split('\\n').at(-1)`, '    type: point');
+      // Nothing to add: Enter stays a new line.
+      await write('meta:\n  id: t\n  endian: l', 'e');
+      await new Promise((r) => setTimeout(r, 300));
+      await eq(`$('suggest').hidden`, true);
+      await key(' ', { ctrlKey: true });
+      await write('me', 't');
+      await eq(labels, ['meta']);
+      await key('Escape');
+      await eq(`$('suggest').hidden`, true);
+    },
+  },
+  {
+    name: 'documents what is under the mouse',
+    async test({ run, eq }) {
+      await run(setSpec('meta:\n  id: t\n  endian: le\n'));
+      await run(`const r = ksy.getBoundingClientRect(); ksy.dispatchEvent(new MouseEvent('mousemove', { clientX: r.left + 14 + 4.5 * charWidth(), clientY: r.top + 10 + 2.5 * 19, bubbles: true }))`);
+      await eq(`$('hover').hidden ? '' : $('hover').textContent`, 'endian: Default byte order: le, be, or {switch-on, cases} computed from the data');
+      await run(`ksy.dispatchEvent(new MouseEvent('mouseleave'))`);
+      await eq(`$('hover').hidden`, true);
+    },
+  },
+  {
+    name: 'fixes checksums after an edit',
+    async test({ run, eq }) {
+      await run(`revealByte(0x10); ${setValue('300')}`);
+      await eq(`$('fix').hidden ? '' : $('fix').textContent`, 'Fix CRC of IHDR');
+      await run(`$('fix').click()`);
+      await eq(`$('fix').hidden`, true);
+      // Checked independently, bit by bit.
+      const crc = await run(`let c = -1; for (const b of state.file.bytes.slice(12, 29)) { c ^= b; for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0xedb88320 : c >>> 1; } return ~c >>> 0`);
+      await eq(`${at(0x1d)}.v`, String(crc));
+      await run(`undo()`);
+      await run(`undo()`);
+      await eq(`[$('fix').hidden, $('undo').hidden, ${at(0x10)}.v]`, [true, true, '16']);
+    },
+  },
+  {
+    name: 'makes fields from selected bytes',
+    async test({ run, eq }) {
+      const drag = (a, b) =>
+        run(`const at = (o) => { const r = hex.querySelector('.b[data-o="' + o + '"]').getBoundingClientRect(); return { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, bubbles: true, cancelable: true, pointerType: 'mouse' }; };
+        hex.querySelector('.b[data-o="${a}"]').dispatchEvent(new PointerEvent('pointerdown', at(${a})));
+        document.dispatchEvent(new PointerEvent('pointermove', at(${b}))); document.dispatchEvent(new PointerEvent('pointerup', at(${b}))); hex.querySelector('.b[data-o="${b}"]').click();`);
+      const add = (name) => run(`$('nf-name').value = '${name}'; $('new-field').requestSubmit();`);
+      await run(setSpec('meta:\n  id: mine\n  endian: be\nseq:\n  - id: magic\n    size: 8\n\n# the end\n'));
+      await eq(`state.tree.t`, 'mine');
+      // Right after what is read: in `seq`, with a guessed type.
+      await drag(8, 11);
+      await eq(`state.range`, [8, 12]);
+      await eq(`$('nf-type').selectedOptions[0].textContent`, 'u4be = 13');
+      await add('len');
+      await eq(`state.tree.f.map((f) => [f.name, f.node.s])`, [['magic', [0, 8]], ['len', [8, 12]]]);
+      await eq(`ksy.value`, 'meta:\n  id: mine\n  endian: be\nseq:\n  - id: magic\n    size: 8\n  - id: len\n    type: u4be\n\n# the end\n');
+      await eq(`[$('new-field').hidden, pathOf(state.selected)]`, [true, 'len']);
+      // Text, backwards.
+      await drag(15, 12);
+      await eq(`$('nf-type').selectedOptions[0].textContent`, 'text = "IHDR"');
+      await add('kind');
+      await eq(`state.tree.f[2]?.node.v`, 'IHDR');
+      // Further: the bytes between get a field too.
+      await drag(20, 23);
+      await add('height');
+      await eq(`state.tree.f.map((f) => f.name)`, ['magic', 'len', 'kind', 'unknown_10', 'height']);
+      // Before the end of what is read: an instance.
+      await drag(1, 3);
+      await add('png');
+      await eq(`state.tree.f.map((f) => [f.name, f.kind]).at(-1)`, ['png', 'instance']);
+      await eq(`state.tree.f.at(-1).node.v`, 'PNG');
+      // Refused, without touching the spec.
+      const spec = await run(`return ksy.value`);
+      for (const [name, why] of [
+        ['Bad name', 'a name has'],
+        ['len', ''],
+      ]) {
+        await drag(1, 3);
+        await add(name);
+        await eq(`$('toast').classList.contains('show')`, true);
+        await eq(`$('toast').textContent.startsWith('${why}')`, true);
+        await new Promise((r) => setTimeout(r, 300));
+        await eq(`ksy.value`, spec);
+      }
+      await run(`hex.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
+      await eq(`[state.range, $('new-field').hidden]`, [null, true]);
+      await run(`state.cursor = 4; ${['ArrowRight', 'ArrowRight'].map((k) => `hex.dispatchEvent(new KeyboardEvent('keydown', { key: '${k}', shiftKey: true }));`).join('')}`);
+      await eq(`state.range`, [4, 7]);
+    },
+  },
+  {
+    name: 'fields cannot be added to flow sections',
+    async test({ run, eq }) {
+      const spec = 'meta: {id: t}\nseq: [{id: a, size: 4}]\ninstances: {b: {value: 1}}\n';
+      await run(setSpec(spec));
+      await eq(`state.tree.t`, 't');
+      await run(`setRange([4, 5]); $('new-field').requestSubmit()`);
+      await eq(`$('toast').textContent.startsWith('this spec cannot be extended here')`, true);
+      await eq(`ksy.value`, spec);
+    },
+  },
+  {
+    name: 'compares two files',
+    async test({ run, eq }) {
+      const rows = `[...document.querySelectorAll('#diff .item')].map((e) => e.textContent)`;
+      const top = `document.querySelector('#diff .top span')?.textContent`;
+      const compare = (edits) => run(`const b = state.file.bytes.slice(); ${edits} await compareWith('other.png', b)`);
+      await compare('');
+      await eq(top, 'other.png: the same bytes');
+      await compare('b[0x13] = 99; b[0x19] = 2;');
+      await eq(rows, ['ihdr.width: 16 0x10 → 99 0x63', 'ihdr.color_type: truecolor_alpha = 6 → truecolor = 2']);
+      await run(`document.querySelectorAll('#diff .item')[1].click()`);
+      await eq(`pathOf(state.selected)`, 'ihdr.color_type');
+      // Past the bytes kept in the tree (256).
+      await compare('b[0x41 + 600] ^= 1;');
+      await eq(`${rows}.length === 1 && /^chunks\\[1\\]\\.body: .* \\(1 differ\\)$/.test(${rows}[0])`, true);
+      await compare('b[b.length - 1] ^= 1;');
+      await eq(top, 'other.png: the same fields, but other bytes differ');
+      // A missing element.
+      await run(`const b = state.file.bytes; const t = state.tree.f.at(-1).node.v[0].s; await compareWith('short.png', Uint8Array.from([...b.slice(0, t[0]), ...b.slice(t[1])]))`);
+      await eq(`${rows}[0]`, 'chunks: 3 elements → 2 elements');
+      await compare('b[0] = 0;');
+      await eq(`$('toast').textContent.startsWith('other.png cannot be parsed: ')`, true);
+      // The file is still the one opened.
+      await run(`$('instances').click()`);
+      await eq(`[state.tree.t, $('diff').hidden]`, ['png', true]);
+      await run(`revealByte(0x10); ${setValue('300')}`);
+      await eq(`${at(0x10)}.v`, '300');
+      // With an edited spec too.
+      await run(setSpec(PARTIAL));
+      await eq(`state.tree.t`, 'partial');
+      await compare('b[12] = 0x58;');
+      await eq(rows, ['kind: "IHDR" → "XHDR"']);
+    },
+  },
+  {
     name: 'sharing round trip',
     async test({ run }) {
       const text = await run(`return unpackSpec(await packSpec('meta: {id: été}'))`);

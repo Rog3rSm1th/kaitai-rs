@@ -40,6 +40,9 @@ const state = {
   run: 0, // latest parse request
   undo: [], // edits: [offset, previous bytes]
   edited: null, // Uint8Array: 1 where a byte was changed
+  range: null, // selected bytes [start, end)
+  anchor: null, // where the selection started
+  fixes: [], // checksums to update
   nibble: null, // first hex digit typed over the cursor
 };
 
@@ -123,7 +126,8 @@ async function loadFile(name, bytes, format, parent) {
   state.undo = [];
   state.edited = new Uint8Array(bytes.length);
   state.nibble = null;
-  $('undo').hidden = $('save-file').hidden = true;
+  $('undo').hidden = $('save-file').hidden = $('fix').hidden = true;
+  setRange(null);
   entropy = null;
   state.cursor = null;
   state.hit = null;
@@ -182,7 +186,12 @@ const ksy = $('ksy');
 let editTimer = 0;
 
 function setEditor(text) {
-  ksy.value = text;
+  // The same spec again (the file was edited): stay where the reader is.
+  if (ksy.value !== text) {
+    ksy.value = text;
+    ksy.setSelectionRange(0, 0);
+    $('spec-body').scrollTop = 0;
+  }
   highlight(null);
   rustChanged();
 }
@@ -190,11 +199,14 @@ function setEditor(text) {
 ksy.addEventListener('input', () => {
   highlight(null);
   rustChanged();
+  hideHover();
+  if (document.activeElement === ksy) suggest();
   setMode(state.ksy.original === null ? 'custom' : 'live');
   clearTimeout(editTimer);
   editTimer = setTimeout(runSpec, 250);
 });
 ksy.addEventListener('keydown', (e) => {
+  if (suggestKey(e)) return;
   if (e.key === 'Tab' && !e.altKey && !e.ctrlKey && !e.metaKey) {
     e.preventDefault();
     document.execCommand('insertText', false, '  ');
@@ -351,6 +363,149 @@ function highlight(errLine) {
     .join('\n') + '\n';
   $('gutter').innerHTML = lines.map((_, i) => (i + 1 === errLine ? `<span class="err">${i + 1}</span>` : i + 1)).join('\n');
 }
+
+// ---------- editor help: completion, documentation ----------
+
+const help = { items: [], at: 0, start: 0, line: 0, run: 0, timer: 0, char: 0 };
+
+/// Line and column (in characters) of an offset of the editor.
+function lineCol(at) {
+  const before = ksy.value.slice(0, at).split('\n');
+  return [before.length - 1, [...before[before.length - 1]].length];
+}
+
+/// Width of a character of the editor.
+function charWidth() {
+  if (!help.char) {
+    const probe = el('span', '', 'x'.repeat(100));
+    probe.style.cssText = `position:absolute;visibility:hidden;font:${getComputedStyle(ksy).font}`;
+    document.body.append(probe);
+    help.char = probe.getBoundingClientRect().width / 100;
+    probe.remove();
+  }
+  return help.char;
+}
+
+/// Places a box under a character of the editor, inside the window.
+function placeAt(box, line, col) {
+  const r = ksy.getBoundingClientRect();
+  const x = r.left + 14 + col * charWidth();
+  const y = r.top + 10 + line * 19;
+  box.hidden = false;
+  const b = box.getBoundingClientRect();
+  box.style.left = `${Math.max(4, Math.min(x, innerWidth - b.width - 4))}px`;
+  box.style.top = `${y + 21 + b.height > innerHeight ? Math.max(4, y - b.height - 2) : y + 21}px`;
+}
+
+/// Shows what can be typed at the caret. `force`: even with nothing typed.
+async function suggest(force) {
+  const run = ++help.run;
+  const at = ksy.selectionStart;
+  const text = ksy.value;
+  const [line, col] = lineCol(at);
+  const r = await call({ type: 'complete', ksy: text, line, col });
+  if (run !== help.run || r.crash || ksy.value !== text || ksy.selectionStart !== at) return;
+  const typed = col - r.start;
+  // After a key (`type: `), or once something is typed.
+  const asked = force || typed > 0 || /\w: $/.test(text.slice(0, at));
+  if (!asked || !r.items.length) return hideSuggest();
+  Object.assign(help, { items: r.items, at: 0, start: r.start, line });
+  showSuggest();
+}
+
+function showSuggest() {
+  const box = $('suggest');
+  box.textContent = '';
+  help.items.forEach((it, i) => {
+    const row = el('div', i === help.at ? 'on' : '', it.label);
+    row.setAttribute('role', 'option');
+    row.setAttribute('aria-selected', i === help.at);
+    row.append(el('span', '', it.detail.replace(/`/g, '')));
+    // Not `click`: the editor must keep the focus.
+    row.onmousedown = (e) => {
+      e.preventDefault();
+      help.at = i;
+      accept();
+    };
+    box.append(row);
+  });
+  placeAt(box, help.line, help.start);
+  box.children[help.at].scrollIntoView({ block: 'nearest' });
+}
+
+function hideSuggest() {
+  help.run++;
+  $('suggest').hidden = true;
+}
+
+/// Types the rest of the selected suggestion.
+function accept() {
+  const { label } = help.items[help.at];
+  const [, col] = lineCol(ksy.selectionStart);
+  const rest = [...label].slice(col - help.start).join('');
+  hideSuggest();
+  ksy.focus();
+  // Undoable; the `input` event it sends parses the spec.
+  if (!document.execCommand('insertText', false, rest)) {
+    ksy.setRangeText(rest, ksy.selectionStart, ksy.selectionEnd, 'end');
+    ksy.dispatchEvent(new Event('input'));
+  }
+  hideSuggest();
+}
+
+/// Whether a key was for the suggestions.
+function suggestKey(e) {
+  if (e.key === ' ' && e.ctrlKey) {
+    e.preventDefault();
+    suggest(true);
+    return true;
+  }
+  if ($('suggest').hidden) return false;
+  const n = help.items.length;
+  if (e.key === 'ArrowDown') help.at = (help.at + 1) % n;
+  else if (e.key === 'ArrowUp') help.at = (help.at + n - 1) % n;
+  else if (e.key === 'Enter' || e.key === 'Tab') {
+    e.preventDefault();
+    accept();
+    return true;
+  } else {
+    if (['Escape', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) hideSuggest();
+    return e.key === 'Escape';
+  }
+  e.preventDefault();
+  showSuggest();
+  return true;
+}
+ksy.addEventListener('blur', hideSuggest);
+ksy.addEventListener('mousedown', hideSuggest);
+$('spec-body').addEventListener('scroll', () => {
+  // Typing scrolls: they follow.
+  if (!$('suggest').hidden) placeAt($('suggest'), help.line, help.start);
+  hideHover();
+});
+
+function hideHover() {
+  clearTimeout(help.timer);
+  help.timer = 0;
+  $('hover').hidden = true;
+}
+
+async function showHover(line, col) {
+  const timer = help.timer;
+  const doc = await call({ type: 'hover', ksy: ksy.value, line, col });
+  if (typeof doc !== 'string' || timer !== help.timer) return;
+  $('hover').innerHTML = esc(doc).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>');
+  placeAt($('hover'), line, col);
+}
+
+ksy.addEventListener('mousemove', (e) => {
+  hideHover();
+  const r = ksy.getBoundingClientRect();
+  const line = Math.floor((e.clientY - r.top - 10) / 19);
+  const col = Math.floor((e.clientX - r.left - 14) / charWidth());
+  if (line >= 0 && col >= 0) help.timer = setTimeout(() => showHover(line, col), 350);
+});
+ksy.addEventListener('mouseleave', hideHover);
 
 // ---------- generated Rust (optional tab) ----------
 
@@ -558,7 +713,9 @@ function showFailure(r) {
 
 function showTree(tree, error, errorAt) {
   state.tree = tree;
-  $('export').disabled = !tree;
+  $('export').disabled = $('compare').disabled = !tree;
+  // It was about the tree before.
+  $('diff').hidden = true;
   state.errorAt = errorAt ?? null;
   state.selected = null;
   state.rows = new Map();
@@ -783,10 +940,12 @@ function renderHex(reset) {
   const sel = state.selected?.s;
   const hov = state.hover;
   const bs = bands();
+  const range = state.range;
   const hit = state.hit;
   const gap = state.gap;
   const fr = state.foundRange;
   const cls = (i) => {
+    if (range && range[0] <= i && i < range[1]) return ' rng';
     if (i === state.cursor) return state.errorAt === i ? ' bad cur' : ' cur';
     if (state.edited?.[i]) return ' edited';
     if (i === state.errorAt) return ' bad';
@@ -831,7 +990,7 @@ window.addEventListener('resize', () => {
 });
 hex.addEventListener('click', (e) => {
   const o = e.target.dataset?.o;
-  if (o === undefined) return;
+  if (o === undefined || state.range) return;
   state.cursor = Number(o);
   state.nibble = null;
   revealByte(state.cursor);
@@ -846,7 +1005,9 @@ hex.addEventListener('keydown', (e) => {
   if (e.key in moves) {
     e.preventDefault();
     state.nibble = null;
+    if (e.shiftKey) state.anchor ??= state.cursor;
     state.cursor = Math.min(bytes.length - 1, Math.max(0, state.cursor + moves[e.key]));
+    setRange(e.shiftKey ? [state.anchor, state.cursor] : null);
     scrollHexTo(state.cursor);
     inspect();
     renderHex(false);
@@ -866,8 +1027,263 @@ hex.addEventListener('keydown', (e) => {
     }
   } else if (e.key === 'Escape') {
     state.nibble = null;
-    renderHex(false);
+    setRange(null);
   }
+});
+
+// ---------- a field from selected bytes ----------
+
+/// Selects the bytes between two offsets, both included (in any order).
+function setRange(ends) {
+  if (!ends) state.anchor = null;
+  state.range = ends && [Math.min(...ends), Math.max(...ends) + 1];
+  $('new-field').hidden = !state.range;
+  if (state.range) {
+    const [a, b] = state.range;
+    $('nf-range').textContent = `0x${a.toString(16)}–0x${b.toString(16)} · ${b - a} byte${b - a > 1 ? 's' : ''}`;
+    $('nf-name').value = `field_${a.toString(16)}`;
+    $('nf-type').textContent = '';
+    for (const [label, yaml] of fieldTypes(state.file.bytes.subarray(a, b))) {
+      const o = el('option', '', label);
+      o.value = JSON.stringify(yaml);
+      $('nf-type').append(o);
+    }
+  }
+  renderHex(false);
+}
+
+/// Types the bytes can have, the most likely first: [label, keys].
+function fieldTypes(bytes) {
+  const n = bytes.length;
+  const raw = ['bytes', [`size: ${n}`]];
+  const out = [];
+  if ([1, 2, 4, 8].includes(n)) {
+    const spec = /^\s*endian:\s*(le|be)\b/m.exec(ksy.value)?.[1];
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, n);
+    const read = (t, le) => dv[`get${n === 8 && t !== 'f' ? 'Big' : ''}${{ u: 'Uint', s: 'Int', f: 'Float' }[t]}${n * 8}`](0, le);
+    // Without a default order, the one that gives the smallest number.
+    const first = spec || (read('u', true) <= read('u', false) ? 'le' : 'be');
+    for (const order of n === 1 ? [''] : [first, first === 'le' ? 'be' : 'le']) {
+      for (const t of n >= 4 ? 'usf' : 'us') out.push([`${t}${n}${order} = ${read(t, order === 'le')}`, [`type: ${t}${n}${order}`]]);
+    }
+  }
+  let end = n;
+  while (end > 0 && bytes[end - 1] === 0) end--;
+  const text = bytes.subarray(0, end);
+  if (end && text.every((b) => b >= 0x20 && b < 0x7f)) {
+    const str = [`text = ${JSON.stringify(String.fromCharCode(...text.subarray(0, 24)))}`, ['type: str', `size: ${n}`, 'encoding: ASCII', ...(end < n ? ['terminator: 0'] : [])]];
+    // Text is the best guess from 3 letters on.
+    end >= 3 && end >= n - 1 ? out.unshift(str) : out.push(str);
+  }
+  out.push(raw);
+  if (n <= 16) out.push(['signature', [`contents: [${Array.from(bytes, (b) => '0x' + HEX[b]).join(', ')}]`]]);
+  return out;
+}
+
+/// The spec with an item at the end of its top-level `seq` or `instances`
+/// (block style only: null otherwise).
+function insertField(text, section, lines) {
+  const all = text.replace(/\n*$/, '').split('\n');
+  const at = all.findIndex((l) => new RegExp(`^${section}\\s*:`).test(l));
+  const body = (pad) => lines.map((l) => pad + l);
+  if (at < 0) return [...all, `${section}:`, ...body('  ')].join('\n') + '\n';
+  if (!new RegExp(`^${section}\\s*:\\s*(#.*)?$`).test(all[at])) return null;
+  let end = at + 1;
+  let pad = null;
+  for (let i = at + 1; i < all.length; i++) {
+    const l = all[i];
+    if (!l.trim() || l.trim().startsWith('#')) continue;
+    if (!/^\s/.test(l) && !(section === 'seq' && l.startsWith('-'))) break;
+    pad ??= /^\s*/.exec(l)[0];
+    end = i + 1;
+  }
+  all.splice(end, 0, ...body(pad ?? '  '));
+  return all.join('\n') + '\n';
+}
+
+/// Adds the selected bytes to the spec: in `seq` when they follow what it
+/// reads (after a field for the bytes between, if any), else as an instance.
+async function addField(name, keys) {
+  if (!/^[a-z][a-z0-9_]*$/.test(name)) throw new Error('a name has lowercase letters, digits and _, and starts with a letter');
+  const [a, b] = state.range;
+  const item = (id, k) => [`- id: ${id}`, ...k.map((l) => `  ${l}`)];
+  const candidates = [];
+  const seq = state.tree?.k === 'struct' ? state.tree.f.filter((f) => f.kind === 'seq' && f.node.s) : [];
+  const end = state.tree ? Math.max(0, ...seq.map((f) => f.node.s[1])) : 0;
+  if (state.errorAt === null && a >= end) {
+    const gap = a > end ? item(`unknown_${end.toString(16)}`, [`size: ${a - end}`]) : [];
+    candidates.push(['seq', [...gap, ...item(name, keys)]]);
+  }
+  candidates.push(['instances', [`${name}:`, `  pos: 0x${a.toString(16)}`, ...keys.map((l) => `  ${l}`)]]);
+  let why = 'this spec cannot be extended here (its sections must be in block style)';
+  for (const [section, lines] of candidates) {
+    const text = insertField(ksy.value, section, lines);
+    if (!text) continue;
+    // Kept only if the field is there, and reads these bytes.
+    const r = await call({ type: 'interpret', ksy: text, path: state.ksy.path, instances: true });
+    const f = r.tree?.f?.find((f) => f.name === name);
+    if (f?.node.s && f.node.s[0] === a && f.node.s[1] === b && !r.error) {
+      ksy.value = text;
+      ksy.dispatchEvent(new Event('input'));
+      clearTimeout(editTimer);
+      setRange(null);
+      if (section === 'instances') $('instances').checked = true;
+      await runSpec();
+      revealByte(a);
+      const line = text.slice(0, text.indexOf(`${section === 'seq' ? 'id: ' : ''}${name}`)).split('\n').length;
+      $('spec-body').scrollTop = line * 19 - $('spec-body').clientHeight / 2;
+      return;
+    }
+    why = r.spec_error || r.error || (f?.node.k === 'error' ? f.node.v : why);
+  }
+  throw new Error(why);
+}
+
+$('new-field').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    await addField($('nf-name').value.trim(), JSON.parse($('nf-type').value));
+  } catch (err) {
+    toast(err.message);
+  }
+});
+$('nf-cancel').addEventListener('click', () => setRange(null));
+
+// Dragging, or Shift and a click, selects.
+hex.addEventListener('pointerdown', (e) => {
+  const o = e.target.dataset?.o;
+  if (o === undefined || e.button) return;
+  if (e.shiftKey && state.cursor != null) {
+    e.preventDefault();
+    state.anchor ??= state.cursor;
+    setRange([state.anchor, Number(o)]);
+    return;
+  }
+  if (state.range) setRange(null);
+  // Scrolling, with a finger.
+  if (e.pointerType === 'touch') return;
+  const from = Number(o);
+  const move = (ev) => {
+    const to = document.elementFromPoint(ev.clientX, ev.clientY)?.dataset?.o;
+    if (to !== undefined && (Number(to) !== from || state.range)) {
+      getSelection().removeAllRanges();
+      setRange([from, Number(to)]);
+    }
+  };
+  const up = () => {
+    document.removeEventListener('pointermove', move);
+    document.removeEventListener('pointerup', up);
+  };
+  document.addEventListener('pointermove', move);
+  document.addEventListener('pointerup', up);
+});
+
+// ---------- checksums ----------
+
+/// Offers to update what the edits made wrong.
+async function checkSums() {
+  const file = state.file;
+  const edits = state.undo.length;
+  const fixes = state.format && edits ? await call({ type: 'checksums', format: state.format.id }) : [];
+  if (state.file !== file || state.undo.length !== edits || fixes.crash) return;
+  state.fixes = fixes;
+  $('fix').hidden = !fixes.length;
+  $('fix').textContent = `Fix ${fixes.length === 1 ? fixes[0].what : `${fixes.length} checksums`}`;
+  $('fix').title = `Update what the edits made wrong: ${fixes.map((f) => f.what).join(', ')}`;
+}
+$('fix').addEventListener('click', () => {
+  for (const f of state.fixes || []) applyEdit(f.offset, Uint8Array.from(f.bytes));
+});
+
+// ---------- comparing two files ----------
+
+/// Differences between two trees: [{path, node, a, b}], `node` in the first
+/// (or the nearest there is).
+function diffTrees(a, b, bytes, path = '', out = [], near = a) {
+  const text = (n) => summary(n).map((e) => e.textContent).join('');
+  const add = (x, y) => out.push({ path: path || state.tree.t, node: near, a: x, b: y });
+  if (!a || !b) add(a ? text(a) : 'absent', b ? text(b) : 'absent');
+  else if (a.k !== b.k) add(text(a), text(b));
+  else if (a.k === 'struct') {
+    if (a.t !== b.t) add(text(a), text(b));
+    else {
+      const key = (f, i, l) => `${f.name} ${l.slice(0, i).filter((g) => g.name === f.name).length}`;
+      const other = new Map(b.f.map((f, i, l) => [key(f, i, l), f]));
+      a.f.forEach((f, i, l) => {
+        const g = other.get(key(f, i, l));
+        diffTrees(f.node, g?.node, bytes, `${path}${path && '.'}${f.name}`, out, f.node);
+      });
+    }
+  } else if (a.k === 'list') {
+    const [n, m] = [listLen(a), listLen(b)];
+    if (n !== m) add(`${n} elements`, `${m} elements`);
+    for (let i = 0; i < Math.min(a.v.length, b.v.length); i++) {
+      if (a.v[i].k !== 'more' && b.v[i].k !== 'more') diffTrees(a.v[i], b.v[i], bytes, `${path}[${i}]`, out, a.v[i]);
+    }
+  } else if (a.k === 'bytes' && a.len === b.len && a.s && b.s) {
+    // The tree only has the first bytes.
+    const [x, y] = [bytes[0].subarray(...a.s), bytes[1].subarray(...b.s)];
+    const n = x.length === y.length ? x.reduce((n, v, i) => n + (v !== y[i]), 0) : 0;
+    if (n || a.v !== b.v) add(text(a), `${text(b)}${n ? ` (${n} differ)` : ''}`);
+  } else if (a.v !== b.v || a.n !== b.n) add(text(a), text(b));
+  return out;
+}
+
+const partial = (n) => n.k === 'truncated' || n.k === 'more' || children(n).some((k) => partial(k.node));
+
+async function compareWith(name, data) {
+  const inst = $('instances').checked;
+  const file = state.file;
+  const gallery = state.ksy.original !== null && ksy.value === state.ksy.original;
+  const message = gallery
+    ? { type: 'parse', format: state.format.id, instances: inst }
+    : { type: 'interpret', ksy: ksy.value, path: state.ksy.path, instances: inst };
+  const r = await call({ type: 'other', data, name, message });
+  if (state.file !== file || !state.tree) return;
+  if (!r.tree) return toast(`${name} cannot be parsed: ${r.crash || r.spec_error || r.tried?.[0]?.error || r.error}`);
+  const diffs = diffTrees(state.tree, r.tree, [file.bytes, data]);
+  const box = $('diff');
+  box.textContent = '';
+  box.hidden = false;
+  const top = el('div', 'top');
+  const same = file.bytes.length === data.length && file.bytes.every((v, i) => v === data[i]);
+  let text = `${name}: ${same ? 'the same bytes' : diffs.length ? `${diffs.length} difference${diffs.length > 1 ? 's' : ''}` : 'the same fields, but other bytes differ'}`;
+  if (r.error) text += ' · partly parsed';
+  if (partial(state.tree) || partial(r.tree)) text += ' · only the part of the tree shown is compared';
+  top.append(el('span', '', text));
+  const close = el('button', 'ghost', '✕');
+  close.title = 'Close the comparison';
+  close.onclick = () => (box.hidden = true);
+  top.append(close);
+  box.append(top);
+  for (const d of diffs.slice(0, 500)) {
+    const row = el('div', 'item');
+    row.append(el('span', 'name', d.path), ': ', el('span', 'old', d.a), ' → ', el('span', 'new', d.b));
+    row.onclick = () => revealNode(d.node);
+    box.append(row);
+  }
+  if (diffs.length > 500) box.append(el('div', 'dim', `… ${diffs.length - 500} more`));
+}
+
+/// Selects a node, expanding what contains it.
+function revealNode(target) {
+  const path = [];
+  const find = (n) => {
+    path.push(n);
+    if (n === target || children(n).some((k) => find(k.node))) return true;
+    path.pop();
+    return false;
+  };
+  if (!state.tree || !find(state.tree)) return;
+  for (const n of path.slice(0, -1)) expand(state.rows.get(n));
+  select(target, true);
+}
+
+$('compare').addEventListener('click', () => $('compare-file').click());
+$('compare-file').addEventListener('change', async (e) => {
+  const f = e.target.files[0];
+  if (f) await compareWith(f.name, new Uint8Array(await f.arrayBuffer()));
+  e.target.value = '';
 });
 
 // ---------- editing ----------
@@ -928,6 +1344,7 @@ async function reparse() {
   // What is inside may have changed too (slow on large files: when idle).
   clearTimeout(state.rescan);
   state.rescan = setTimeout(scanFile, 400);
+  await checkSums();
 }
 
 $('undo').addEventListener('click', undo);

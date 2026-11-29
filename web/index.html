@@ -319,6 +319,30 @@ button:disabled { opacity: 0.4; cursor: default; }
 #rust-error { margin: 10px; padding: 8px 12px; background: var(--error-soft); color: var(--error); font-size: 12.5px; overflow-wrap: anywhere; white-space: pre-wrap; }
 #rust-view.stale { opacity: 0.45; }
 
+/* Editor help */
+#suggest, #hover { position: fixed; z-index: 5; background: var(--panel); border: 1px solid var(--border-strong); max-width: min(520px, 92vw); font: 12px/20px var(--mono); }
+#suggest { max-height: 204px; overflow: auto; }
+#suggest > div { display: flex; gap: 12px; padding: 0 8px; cursor: pointer; white-space: nowrap; }
+#suggest > div > span { color: var(--muted); overflow: hidden; text-overflow: ellipsis; font-family: system-ui, sans-serif; }
+#suggest > .on { background: var(--accent-soft); color: var(--accent-text); }
+#suggest > .on > span { color: inherit; }
+#hover { padding: 5px 9px; font-family: system-ui, sans-serif; pointer-events: none; }
+#hover code { font-family: var(--mono); }
+
+/* New field, comparison */
+#new-field { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 14px; border-top: 1px solid var(--border); background: var(--accent-soft); color: var(--accent-text); font-size: 12.5px; }
+#new-field input { font: 12px var(--mono); padding: 3px 6px; border: 1px solid var(--border-strong); border-radius: 2px; background: var(--panel); color: var(--text); }
+#new-field select { max-width: 170px; }
+#new-field select, #new-field button { padding: 2px 8px; font-size: 12px; }
+.rng { background: var(--accent); color: var(--on-accent); }
+#diff { max-height: 40%; overflow: auto; border-bottom: 1px solid var(--border); background: var(--panel-2); font: 12px/20px var(--mono); padding: 4px 10px 6px; }
+#diff .top { display: flex; gap: 8px; align-items: center; font: 12.5px/22px system-ui, sans-serif; color: var(--muted); }
+#diff .top span { flex: 1; }
+#diff .item { cursor: pointer; overflow-wrap: anywhere; }
+#diff .item:hover { background: var(--row-hover); }
+#diff .old { color: var(--error); }
+#diff .new { color: var(--ok); }
+
 /* Overview: coverage and entropy */
 #overview { border-bottom: 1px solid var(--border); padding: 6px 14px 4px; background: var(--panel-2); }
 .ov-lanes { position: relative; height: 34px; }
@@ -461,13 +485,17 @@ body.dragging main { outline: 2px dashed var(--accent); outline-offset: -6px; bo
   <div class="split" data-split="1"></div>
   <section class="panel">
     <h2>Structure <span class="grow" id="tree-name"></span><span class="chip" id="tree-chip" hidden></span>
+      <button class="ghost" id="compare" title="Compare with another file of this format, field by field" disabled>Compare…</button>
+      <input type="file" id="compare-file" hidden>
       <button class="ghost" id="export" title="Download the tree as JSON" disabled>JSON</button></h2>
+    <div id="diff" hidden></div>
     <div class="body" id="tree"></div>
   </section>
   <div class="split" data-split="2"></div>
   <section class="panel">
     <h2>Hex <button class="ghost" id="back" title="Back to the file this one was found in" hidden>‹ Back</button><span class="grow" id="hex-name"></span>
       <input id="search" type="search" placeholder="Find: 89 50 4e or text" aria-label="Find bytes or text" spellcheck="false">
+      <button class="ghost" id="fix" title="Update the checksums and sizes the edits made wrong" hidden></button>
       <button class="ghost" id="undo" title="Undo the last edit (Ctrl+Z)" hidden>Undo</button>
       <button class="ghost" id="save-file" title="Download the edited file" hidden>Download</button>
     </h2>
@@ -481,13 +509,22 @@ body.dragging main { outline: 2px dashed var(--accent); outline-offset: -6px; bo
         <span class="ov-key"><i class="k-cov"></i>fields <i class="k-gap"></i>undescribed <i class="k-ent"></i>entropy</span></div>
       <div id="found" hidden></div>
     </div>
-    <div class="body" id="hex" tabindex="0" title="Click a byte; type hex digits to overwrite it, arrows to move">
+    <div class="body" id="hex" tabindex="0" title="Click a byte; type hex digits to overwrite it, arrows to move; drag or Shift to select bytes and make a field of them">
       <div class="hexhead" id="hexhead"></div>
       <div class="spacer" id="spacer"></div>
     </div>
+    <form id="new-field" hidden>
+      <span id="nf-range"></span>
+      <input id="nf-name" aria-label="Field name" spellcheck="false" autocomplete="off" size="14">
+      <select id="nf-type" aria-label="Field type"></select>
+      <button type="submit">Add field</button>
+      <button type="button" class="ghost" id="nf-cancel" aria-label="Clear the selection">✕</button>
+    </form>
     <div id="inspector" aria-label="Data inspector"></div>
   </section>
 </main>
+<div id="suggest" role="listbox" aria-label="Suggestions" hidden></div>
+<div id="hover" role="tooltip" hidden></div>
 <div id="toast" role="status"></div>
 <footer>
   <div id="details">Select a field to see its bytes; click a byte to find its field.</div>

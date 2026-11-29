@@ -5,6 +5,9 @@
 // {type: 'parse', format, instances} (compiled gallery parsers),
 // {type: 'interpret', ksy, path, instances} (.ksy interpreter),
 // {type: 'compile', ksy, path} (the Rust generated for a spec),
+// {type: 'complete' | 'hover', ksy, line, col} (help for the editor),
+// {type: 'checksums', format} (those of the data that are wrong),
+// {type: 'other', data, message}: `message`, on other data than the file,
 // {type: 'scan'} (files and compressed streams inside the data).
 // Replies carry JSON; {crash: message} when the module trapped.
 let wasm = null;
@@ -66,6 +69,23 @@ function handle(msg) {
       return 'null';
     case 'parse':
       return withStrings([file.name, msg.format], (a, b, c, d) => wasm.kaitai_parse(...data, a, b, c, d, inst));
+    case 'complete':
+      return withStrings([msg.ksy], (p, n) => wasm.kaitai_complete(p, n, msg.line, msg.col));
+    case 'hover':
+      return withStrings([msg.ksy], (p, n) => wasm.kaitai_hover(p, n, msg.line, msg.col));
+    case 'checksums':
+      return withStrings([msg.format], (p, n) => wasm.kaitai_checksums(...data, p, n));
+    case 'other': {
+      const [own, ownFile] = [data, file];
+      file = { data: msg.data, name: msg.name };
+      data = put(msg.data);
+      try {
+        return handle(msg.message);
+      } finally {
+        wasm.kaitai_free(...data);
+        [data, file] = [own, ownFile];
+      }
+    }
     case 'scan':
       return withStrings([], () => wasm.kaitai_scan(...data));
     case 'compile':
