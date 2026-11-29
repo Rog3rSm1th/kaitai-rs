@@ -91,3 +91,33 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - run: web/build.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: mkdir shots && node web/test/run.mjs chrome firefox --shots shots
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: web-ide-screenshots
+          path: shots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: web
+
+  safari:
+    name: Web IDE in Safari
+    needs: wasm
+    runs-on: macos-latest
+    # Safari's automation is less reliable: informative.
+    continue-on-error: true
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: web
+          path: web
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: sudo safaridriver --enable
+      - run: node web/test/run.mjs safari

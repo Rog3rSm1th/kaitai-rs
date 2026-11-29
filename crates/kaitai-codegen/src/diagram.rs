@@ -204,6 +204,7 @@ fn elem(c: &Compiler, e: &ElemTy) -> String {
         ElemTy::Str(spec, enc) => {
             let enc = match enc {
                 Enc::Utf8 => "UTF-8",
+                Enc::Ascii => "ASCII",
                 Enc::Decoded(e) | Enc::Label(e) => e,
             };
             bytes(&format!("str ({enc})"), spec)

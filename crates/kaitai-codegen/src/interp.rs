@@ -1176,7 +1176,7 @@ fn read_prim(st: &mut Stream, m: &str) -> R<V> {
 fn decode(b: &[u8], enc: &Enc) -> R<String> {
     use kaitai_rt::Encoding as K;
     Ok(match enc {
-        Enc::Utf8 => kaitai_rt::bytes_to_str(b)?.to_string(),
+        Enc::Utf8 | Enc::Ascii => kaitai_rt::bytes_to_str(b)?.to_string(),
         Enc::Label(l) => kaitai_rt::decode_label(b, l)?.into_owned(),
         Enc::Decoded(name) => {
             let e = match *name {

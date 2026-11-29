@@ -17,6 +17,8 @@ function call(msg) {
     worker.postMessage({ ...msg, id });
   });
 }
+/// Whether nothing is being loaded or computed (for tests).
+const ready = () => pending.size === 0 && $('format').options.length > 1;
 worker.onmessage = ({ data }) => {
   const resolve = pending.get(data.id);
   pending.delete(data.id);
@@ -923,6 +925,9 @@ async function reparse() {
   if (node && names.length) select(node, true);
   inspect();
   renderHex(false);
+  // What is inside may have changed too (slow on large files: when idle).
+  clearTimeout(state.rescan);
+  state.rescan = setTimeout(scanFile, 400);
 }
 
 $('undo').addEventListener('click', undo);

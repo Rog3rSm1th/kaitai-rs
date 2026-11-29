@@ -328,7 +328,7 @@ impl Compiler<'_> {
             ElemTy::Str(spec, enc) => {
                 let s = quote!(::core::convert::AsRef::<str>::as_ref(#x));
                 let b = match enc {
-                    Enc::Utf8 => quote!(#s.as_bytes()),
+                    Enc::Utf8 | Enc::Ascii => quote!(#s.as_bytes()),
                     Enc::Decoded(e) => {
                         let e = ident(e);
                         quote!(&#rt::encode(#s, #rt::Encoding::#e)?[..])

@@ -624,6 +624,7 @@ impl Compiler<'_> {
                 "str:{}",
                 match enc {
                     Enc::Utf8 => "UTF-8",
+                    Enc::Ascii => "ASCII",
                     Enc::Decoded(e) | Enc::Label(e) => e,
                 }
             ),
@@ -839,6 +840,8 @@ fn parse_endian(v: &Value, what: &str) -> Result<TypeEndian> {
 enum Enc {
     /// UTF-8 or ASCII: borrowed as `&'a str`.
     Utf8,
+    /// The same, declared as ASCII (editors must not write anything else).
+    Ascii,
     /// Decoded into a `Cow<'a, str>`; the name of a `kaitai_rt::Encoding` variant.
     Decoded(&'static str),
     /// Decoded by `encoding_rs` (`kaitai_rt::decode_label`), into a
@@ -978,7 +981,8 @@ fn check_encoding(enc: &str, what: &str) -> Result<Enc> {
         });
     }
     Ok(match enc.to_ascii_uppercase().replace('_', "-").as_str() {
-        "UTF-8" | "UTF8" | "ASCII" | "US-ASCII" => Enc::Utf8,
+        "UTF-8" | "UTF8" => Enc::Utf8,
+        "ASCII" | "US-ASCII" => Enc::Ascii,
         "ISO-8859-1" | "ISO8859-1" | "LATIN1" | "LATIN-1" => Enc::Decoded("Latin1"),
         "WINDOWS-1252" | "CP1252" => Enc::Decoded("Windows1252"),
         "WINDOWS-1251" | "CP1251" => Enc::Decoded("Windows1251"),

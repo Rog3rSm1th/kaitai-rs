@@ -719,7 +719,7 @@ impl Compiler<'_> {
             ElemTy::Bits(..) => (quote!((*#r as i64)), ETy::Int),
             ElemTy::Bytes(BytesSpec { source: BytesSource::Owned, .. }) => (quote!((&(#r)[..])), ETy::Bytes),
             ElemTy::Bytes(_) => (quote!((*#r)), ETy::Bytes),
-            ElemTy::Str(_, Enc::Utf8) => (quote!((*#r)), ETy::Str),
+            ElemTy::Str(_, Enc::Utf8 | Enc::Ascii) => (quote!((*#r)), ETy::Str),
             ElemTy::Str(_, Enc::Decoded(_) | Enc::Label(_)) => (quote!((&**#r)), ETy::Str),
             ElemTy::User { id, .. } => (r, ETy::User(*id)),
             ElemTy::Enum { id, .. } => (quote!((#r).to_i64()), ETy::Enum(*id)),
@@ -1158,7 +1158,7 @@ impl Compiler<'_> {
                         (quote!(::kaitai_rt::substring(#b, #from, #to)?), ETy::Str)
                     }
                     (ETy::Bytes, "to_s", [Expr::Str(enc)]) => match check_encoding(enc, what)? {
-                        Enc::Utf8 => (quote!(::kaitai_rt::bytes_to_str(#b)?), ETy::Str),
+                        Enc::Utf8 | Enc::Ascii => (quote!(::kaitai_rt::bytes_to_str(#b)?), ETy::Str),
                         Enc::Label(l) => {
                             self.temp_bytes.set(true);
                             (quote!((&*::kaitai_rt::decode_label(#b, #l)?)), ETy::Str)
@@ -1552,7 +1552,7 @@ impl Compiler<'_> {
             }
             (ETy::Array(el), "min" | "max") if matches!(**el, ElemTy::Str(..)) => {
                 let s = match &**el {
-                    ElemTy::Str(_, Enc::Utf8) => quote!(*x),
+                    ElemTy::Str(_, Enc::Utf8 | Enc::Ascii) => quote!(*x),
                     _ => quote!(&**x),
                 };
                 let f = if name == "min" { quote!(min) } else { quote!(max) };

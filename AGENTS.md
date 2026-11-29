@@ -28,7 +28,7 @@ plus a `.ksy` interpreter, a CLI and a WebAssembly Web IDE.
 | `crates/kaitai-py` | Python bindings (PyO3, `import kaitai_rs`): `pip install ./crates/kaitai-py`, tests in `tests/test_kaitai.py` |
 | `crates/kaitai-lsp` | `.ksy` language server (stdio JSON-RPC, no framework): diagnostics from the compiler, hover/completion from `src/docs.rs` |
 | `crates/kaitai-wasm` | C-ABI WebAssembly interface (no wasm-bindgen) for `web/` |
-| `web/` | Web IDE (plain HTML/JS, no build step): `index.html`, `app.js`, `worker.js`; `build.sh` builds the module |
+| `web/` | Web IDE (plain HTML/JS, no build step): `index.html`, `app.js`, `worker.js`; `build.sh` builds the module; `test/`: tests in real browsers (no dependencies) |
 | `vendor/` | Git submodules: `kaitai_struct_formats` (gallery), `kaitai_struct_tests` (KST). Never edit them. |
 | `scripts/coverage.sh` | Line coverage of `cargo test` (build scripts included) |
 
@@ -47,6 +47,7 @@ cargo run --release -p kaitai-tests --example bench                     # throug
 KAITAI_INTERP=1 cargo run -p kaitai-formats --example real_files -- 30  # real files, compiled vs interpreted
 KAITAI_FILES=png cargo run -p kaitai-formats --example real_files       # per-file status of one format
 web/build.sh && python3 -m http.server -d web 8000                     # Web IDE (needs wasm32-unknown-unknown)
+node web/test/run.mjs           # Web IDE tests in Chrome and Firefox (Node 22; 20: --experimental-websocket), after web/build.sh
 scripts/coverage.sh             # needs `rustup component add llvm-tools`
 ```
 
@@ -71,6 +72,8 @@ inputs change: `touch crates/<crate>/build.rs` to force it.
   an error. Every `kst_write_*` test passes (written over zeros, it parses
   to the same object) and `KAITAI_WRITE=1 … real_files` reports no `lossy`; `KAITAI_WRITE=1 cargo clippy -p
   kaitai-formats` stays clean.
+- **Web IDE**: `node web/test/run.mjs` passes in Chrome and Firefox; what it
+  does is tested there (`web/test/tests.mjs`).
 - **Interpreter = compiled**: `KAITAI_INTERP=1 … real_files` reports no
   `interpreter differs` line.
 - Unsupported features must **fail compilation with an explicit message**,
