@@ -1,0 +1,25 @@
+# Changelog
+
+## 0.1.0
+
+First release.
+
+- **Compiler**: `.ksy` → Rust from `build.rs`, the `ksy!` macro or `ksc-rs`;
+  zero-copy parsers, without `Rc`, `RefCell` nor `unsafe`, `no_std`-ready.
+  The 192 formats of the official gallery compile; 314 of the 320 specs of
+  the official test suite pass, the 6 others are refused when compiling.
+- **Interpreter** for specs known at run time: 316 of 320.
+- **Writing** (`Options::write`): what cannot be told to be right is an
+  error. 264 of the 280 parsable specs of the test suite are written back
+  byte for byte.
+- `Options::serde`, `cache`, `lazy`; diagrams (Mermaid, Graphviz).
+- **`kaitai`**: shows a file of any of 182 formats, finds the files inside a
+  file (`--scan`), extracts them.
+- **Web IDE**: live spec editing with completion, coverage and entropy of the
+  file, editing, fields from selected bytes, checksums, comparison, generated
+  Rust. Everything runs in the browser.
+- **`kaitai-lsp`**: errors, documentation and completion in editors.
+- **Python** bindings (`pip install ./crates/kaitai-py`).
+
+Known limits: custom processors cannot be written back nor interpreted; the
+Web IDE was not tried on iOS; the crates are not on crates.io.

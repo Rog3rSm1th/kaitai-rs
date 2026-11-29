@@ -72,7 +72,7 @@ fn main() {
     );
     for f in &files {
         println!("cargo:rerun-if-changed={}", f.display());
-        let rel = f.strip_prefix(&gallery).unwrap_or(f).display().to_string();
+        let rel = f.strip_prefix(&gallery).unwrap_or(f).display().to_string().replace('\\', "/");
         let out = kaitai_codegen::compile_file_with(f, &opts).unwrap_or_else(|e| panic!("{rel}: {e}"));
         // The format, and every file its code includes, must be allowed.
         if !allowed(f) || !out.dependencies.iter().all(|d| allowed(d)) {
@@ -108,7 +108,7 @@ fn main() {
     }
     registry.push_str("];\n");
     for f in &embedded {
-        let rel = f.strip_prefix(&gallery).unwrap_or(f).display().to_string();
+        let rel = f.strip_prefix(&gallery).unwrap_or(f).display().to_string().replace('\\', "/");
         writeln!(sources, "    ({rel:?}, include_str!({:?})),", f.display().to_string()).unwrap();
         let l = license(f).unwrap_or_else(|| "unknown".into());
         writeln!(notices, "    ({rel:?}, {l:?}),").unwrap();

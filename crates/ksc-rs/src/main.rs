@@ -20,6 +20,10 @@ fn main() -> ExitCode {
             "--lazy" => opts.lazy = true,
             "--mermaid" => diagram = Some(kaitai_codegen::DiagramFormat::Mermaid),
             "--dot" => diagram = Some(kaitai_codegen::DiagramFormat::Dot),
+            "-V" | "--version" => {
+                println!("ksc-rs {}", env!("CARGO_PKG_VERSION"));
+                return ExitCode::SUCCESS;
+            }
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return ExitCode::SUCCESS;

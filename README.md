@@ -63,6 +63,10 @@ mapping, errors, options and the supported features.
 
 ## Tools
 
+[Releases](https://github.com/Rog3rSm1th/kaitai-rs/releases) have `kaitai`,
+`ksc-rs` and `kaitai-lsp` for Linux, macOS (Apple silicon) and Windows, and the
+Web IDE to host yourself.
+
 **`kaitai`** detects the format of a file among the 182 standalone gallery
 formats and prints its tree; `--ksy` parses with your own spec instead;
 `--scan` finds the files and zlib/gzip streams hidden inside a file.

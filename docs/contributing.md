@@ -190,3 +190,14 @@ inlining otherwise. Measure with `examples/bench.rs` (kaitai-tests).
 - `app.js`: editor (textarea over a highlighted `<pre>`), tree (rows built
   lazily), virtualized hex view, splitters, theme. No framework, no build.
 - `web/build.sh` uses the size-optimized `wasm` profile (`Cargo.toml`).
+
+## Releasing
+
+1. Set `version` in `Cargo.toml`, and describe it in `CHANGELOG.md`.
+2. Dry run: the *Release* workflow from the Actions tab builds and tests every
+   archive, and creates nothing. Locally: `python3 scripts/package.py <target>`.
+3. Tag `v<version>` and push the tag: the archives go to a **draft** release.
+4. Review it, and publish it by hand.
+
+Archives hold `THIRD-PARTY.txt`, the notices of the crates and formats built in
+(`scripts/third_party.py`); a crate without a license file fails the build.

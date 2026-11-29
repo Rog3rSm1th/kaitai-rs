@@ -1,0 +1,100 @@
+# Builds and tests the archives of a release. On a tag `v<version>`, they go
+# to a draft release, to be reviewed and published by hand. From the Actions
+# tab (workflow_dispatch): a dry run, nothing is created.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  binaries:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # musl: runs on any distribution.
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+    steps:
+      # The formats embedded must be the same bytes everywhere.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: The tag is the version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: test "$GITHUB_REF_NAME" = "v$(cargo metadata --no-deps --format-version=1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "kaitai-cli"))')"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: cargo test --locked --no-fail-fast -p kaitai-rt -p kaitai-ksy -p kaitai-expr -p kaitai-codegen -p kaitai-tests -p kaitai-formats -p kaitai-cli -p kaitai-lsp
+      - run: python scripts/package.py ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: web/build.sh
+      - run: node web/test/run.mjs chrome firefox
+      - run: cargo build --release --locked -p kaitai-cli
+      - run: python3 scripts/package.py web
+        env:
+          KAITAI: target/release/kaitai
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: dist/*.zip
+          if-no-files-found: error
+
+  draft:
+    name: draft release
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [binaries, web]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cd dist && sha256sum kaitai-rs-* > SHA256SUMS && cat SHA256SUMS && test "$(wc -l < SHA256SUMS)" = 5
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          awk -v v="## ${GITHUB_REF_NAME#v}" '$0 == v {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
+          test -s notes.md
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "kaitai-rs $GITHUB_REF_NAME" --notes-file notes.md dist/*

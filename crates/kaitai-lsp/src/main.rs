@@ -21,6 +21,13 @@ struct Server {
 }
 
 fn main() {
+    match std::env::args().nth(1).as_deref() {
+        Some("-V" | "--version") => return println!("kaitai-lsp {}", env!("CARGO_PKG_VERSION")),
+        Some("-h" | "--help") => {
+            return println!("kaitai-lsp: a language server for .ksy specs (JSON-RPC on stdin and stdout)")
+        }
+        _ => {}
+    }
     let mut server = Server { docs: HashMap::new(), import_paths: Vec::new(), out: std::io::stdout() };
     let mut input = std::io::stdin().lock();
     while let Some(msg) = read_message(&mut input) {
@@ -193,7 +200,12 @@ fn uri_path(uri: &str) -> PathBuf {
         out.push(b[i]);
         i += 1;
     }
-    PathBuf::from(String::from_utf8_lossy(&out).into_owned())
+    let path = String::from_utf8_lossy(&out).into_owned();
+    // `file:///C:/a` is `C:/a`.
+    match path.as_bytes() {
+        [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => PathBuf::from(&path[1..]),
+        _ => PathBuf::from(path),
+    }
 }
 
 #[cfg(test)]
@@ -203,5 +215,6 @@ mod tests {
     #[test]
     fn helpers() {
         assert_eq!(uri_path("file:///a/b%20c.ksy"), PathBuf::from("/a/b c.ksy"));
+        assert_eq!(uri_path("file:///C%3A/a.ksy"), PathBuf::from("C:/a.ksy"));
     }
 }

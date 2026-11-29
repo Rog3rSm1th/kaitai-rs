@@ -33,6 +33,7 @@ options:
       --color <when>  auto (default), always or never
   -l, --list          list the supported formats
       --licenses      show the licenses of the built-in gallery formats
+  -V, --version       show the version
   -h, --help          show this help";
 
 struct Args {
@@ -100,6 +101,10 @@ fn parse_args() -> Result<Args, String> {
                     "auto" => None,
                     other => return Err(format!("unknown --color value `{other}`")),
                 }
+            }
+            "-V" | "--version" => {
+                println!("kaitai {}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
             }
             "-h" | "--help" => {
                 println!("{USAGE}");
