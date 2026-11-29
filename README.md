@@ -85,7 +85,8 @@ detected and its spec opens in an editor; edit the spec and the file is
 parsed again as you type; the structure and the hex view are linked both
 ways; a coverage map shows the bytes no field describes, next to an
 entropy graph and the files found inside; values can be edited in the tree or the hex view and the
-file downloaded. Nothing is uploaded.
+file downloaded. An optional tab shows the generated Rust. Nothing is
+uploaded.
 
 ```console
 $ rustup target add wasm32-unknown-unknown

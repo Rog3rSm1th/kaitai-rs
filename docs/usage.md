@@ -490,6 +490,12 @@ are marked on the coverage strip and listed under it (*N embedded files*):
 click one to see its bytes, *Open* to open it as a file of its own (zlib
 and gzip streams inflated first), *Back* to return.
 
+*Show Rust code*, in the header (off by default), adds a tab next to the spec with the
+Rust parser generated for it, compiled in the browser with the default
+options: the same code as `ksc-rs spec.ksy`. It follows the edits; when the
+spec does not compile, the error is shown over the previous code, dimmed.
+Nothing is compiled while the tab is not shown.
+
 *Save* downloads the spec, *JSON* the tree. *Share* puts a link to the spec
 in the address bar (and the clipboard): the spec is compressed in the part
 after `#`, which browsers never send to the server; the file is not shared.

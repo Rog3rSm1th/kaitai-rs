@@ -144,6 +144,17 @@ pub unsafe extern "C" fn kaitai_interpret(
     set_result(interpret_json(&ksy, &path, unsafe { slice(data, data_len) }, instances != 0));
 }
 
+/// The Rust parser generated for a `.ksy` source (see [`compile_json`]).
+///
+/// # Safety
+/// The pointers must be valid for their lengths.
+#[no_mangle]
+pub unsafe extern "C" fn kaitai_compile(ksy: *const u8, ksy_len: usize, path: *const u8, path_len: usize) {
+    let ksy = String::from_utf8_lossy(unsafe { slice(ksy, ksy_len) });
+    let path = String::from_utf8_lossy(unsafe { slice(path, path_len) });
+    set_result(compile_json(&ksy, &path));
+}
+
 /// # Safety
 /// `p` must be valid for `n` bytes (or `n` is 0).
 unsafe fn slice<'a>(p: *const u8, n: usize) -> &'a [u8] {
@@ -173,13 +184,7 @@ pub fn interpret_json(ksy: &str, path: &str, data: &[u8], instances: bool) -> St
     let r = OPTIONS.with(|o| kaitai_codegen::interpret(ksy, path, data, o, &mut ctx));
     let mut out = String::new();
     match r {
-        Err(e) => {
-            out.push_str("{\"spec_error\":");
-            json_str(&e.to_string(), &mut out);
-            // serde_yaml reports `at line N column M`.
-            let line = e.to_string().split("at line ").nth(1).and_then(|r| r.split(' ').next()?.parse::<u32>().ok());
-            out.push_str(&format!(",\"line\":{}}}", line.map_or("null".into(), |l| l.to_string())));
-        }
+        Err(e) => spec_error(&e, &mut out),
         Ok(i) => {
             out.push_str("{\"tree\":");
             out.push_str(&i.tree.to_json());
@@ -188,20 +193,52 @@ pub fn interpret_json(ksy: &str, path: &str, data: &[u8], instances: bool) -> St
                 Some(e) => json_str(e, &mut out),
                 None => out.push_str("null"),
             }
-            out.push_str(&format!(
-                ",\"error_at\":{},\"warnings\":[",
-                i.error_at.map_or("null".into(), |p| p.to_string())
-            ));
-            for (k, w) in i.warnings.iter().enumerate() {
-                if k > 0 {
-                    out.push(',');
-                }
-                json_str(w, &mut out);
-            }
-            out.push_str("]}");
+            let _ = write!(out, ",\"error_at\":{}", i.error_at.map_or("null".into(), |p| p.to_string()));
+            warnings(&i.warnings, &mut out);
         }
     }
     out
+}
+
+/// Compiles `ksy` (at `path`, for relative imports) to Rust, with the
+/// default options, as `build.rs` does. Result: `{"code": "...", "warnings":
+/// [...]}`, or `{"spec_error": msg, "line": n | null}`.
+pub fn compile_json(ksy: &str, path: &str) -> String {
+    let r = OPTIONS.with(|o| match path {
+        "" => kaitai_codegen::compile_str_with(ksy, o),
+        p => kaitai_codegen::compile_str_at(ksy, std::path::Path::new(p), o),
+    });
+    let mut out = String::new();
+    match r {
+        Err(e) => spec_error(&e, &mut out),
+        Ok(o) => {
+            out.push_str("{\"code\":");
+            json_str(&o.code, &mut out);
+            warnings(&o.warnings, &mut out);
+        }
+    }
+    out
+}
+
+fn spec_error(e: &kaitai_codegen::Error, out: &mut String) {
+    let msg = e.to_string();
+    out.push_str("{\"spec_error\":");
+    json_str(&msg, out);
+    // serde_yaml reports `at line N column M`.
+    let line = msg.split("at line ").nth(1).and_then(|r| r.split(' ').next()?.parse::<u32>().ok());
+    let _ = write!(out, ",\"line\":{}}}", line.map_or("null".into(), |l| l.to_string()));
+}
+
+/// The last member of a result: its warnings.
+fn warnings(list: &[String], out: &mut String) {
+    out.push_str(",\"warnings\":[");
+    for (k, w) in list.iter().enumerate() {
+        if k > 0 {
+            out.push(',');
+        }
+        json_str(w, out);
+    }
+    out.push_str("]}");
 }
 
 pub fn formats_json() -> String {
@@ -283,6 +320,17 @@ pub fn parse_json(data: &[u8], name: &str, format: &str, instances: bool) -> Str
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn compile_json() {
+        let j = super::compile_json("meta: {id: t, endian: le}\nseq: [{id: n, type: u2}]", "");
+        assert!(j.starts_with("{\"code\":") && j.contains("pub n: u16") && j.ends_with(",\"warnings\":[]}"), "{j}");
+        // Imports come from the gallery.
+        let j = super::compile_json(kaitai_formats::source("image/png.ksy").unwrap(), "/gallery/image/png.ksy");
+        assert!(j.contains("pub struct Png<'a>"), "{j}");
+        let j = super::compile_json("meta: {id: t}\nseq: [{id: n, type: nope}]", "");
+        assert!(j.starts_with("{\"spec_error\":") && j.ends_with(",\"line\":null}"), "{j}");
+    }
+
     #[test]
     fn scan_json() {
         let mut data = vec![0u8; 64];

@@ -309,6 +309,16 @@ button:disabled { opacity: 0.4; cursor: default; }
 #inspector .head th { color: var(--faint); font-weight: 500; }
 #inspector .none { color: var(--faint); }
 
+/* Spec / Rust tabs */
+#tabs { display: flex; align-items: center; padding: 0 8px; border-bottom: 1px solid var(--border); background: var(--panel-2); }
+#tabs [role="tab"] { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--muted); padding: 6px 10px; }
+#tabs [role="tab"][aria-selected="true"] { border-bottom-color: var(--accent); color: var(--text); font-weight: 600; }
+#tabs [role="tab"]:focus-visible { outline-offset: -2px; }
+#rust-info { flex: 1; min-width: 0; padding: 0 8px; text-align: right; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#rust-code { pointer-events: auto; }
+#rust-error { margin: 10px; padding: 8px 12px; background: var(--error-soft); color: var(--error); font-size: 12.5px; overflow-wrap: anywhere; white-space: pre-wrap; }
+#rust-view.stale { opacity: 0.45; }
+
 /* Overview: coverage and entropy */
 #overview { border-bottom: 1px solid var(--border); padding: 6px 14px 4px; background: var(--panel-2); }
 .ov-lanes { position: relative; height: 34px; }
@@ -369,6 +379,7 @@ body.dragging main { outline: 2px dashed var(--accent); outline-offset: -6px; bo
   <select id="format" aria-label="Format"><option value="">Detect format</option></select>
   <div class="sep"></div>
   <label class="toggle"><input type="checkbox" id="instances" checked> Instances</label>
+  <label class="toggle" title="Add a tab with the Rust parser generated for the spec"><input type="checkbox" id="rust-on" autocomplete="off"> Show Rust code</label>
   <div id="status">Loading parsers…</div>
   <button class="ghost" id="theme" title="Toggle theme" aria-label="Toggle theme">
     <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
@@ -384,7 +395,14 @@ body.dragging main { outline: 2px dashed var(--accent); outline-offset: -6px; bo
       <button class="ghost" id="save" title="Download the spec (.ksy)">Save</button>
       <button class="ghost" id="share" title="Copy a link to this spec (the file is not shared)">Share</button>
     </h2>
-    <div class="body" id="spec-body">
+    <div id="tabs" role="tablist" aria-label="Spec views" hidden>
+      <button role="tab" id="tab-spec" aria-controls="spec-body" aria-selected="true">Spec</button>
+      <button role="tab" id="tab-rust" aria-controls="rust-body" aria-selected="false" tabindex="-1">Rust</button>
+      <span class="grow" id="rust-info"></span>
+      <button class="ghost" id="rust-copy" title="Copy the Rust code" hidden disabled>Copy</button>
+      <button class="ghost" id="rust-save" title="Download the Rust code (.rs)" hidden disabled>Download</button>
+    </div>
+    <div class="body" id="spec-body" role="tabpanel" aria-labelledby="tab-spec">
       <div class="editor">
         <div class="gutter" id="gutter">1</div>
         <div class="code">
@@ -392,6 +410,13 @@ body.dragging main { outline: 2px dashed var(--accent); outline-offset: -6px; bo
           <textarea id="ksy" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="ksy spec"
             placeholder="Open a file to see the spec of its format,&#10;or press New to write one."></textarea>
         </div>
+      </div>
+    </div>
+    <div class="body" id="rust-body" role="tabpanel" aria-labelledby="tab-rust" tabindex="0" hidden>
+      <div id="rust-error" hidden></div>
+      <div class="editor" id="rust-view">
+        <div class="gutter" id="rust-gutter"></div>
+        <div class="code"><pre id="rust-code"></pre></div>
       </div>
     </div>
     <div id="spec-status">Edit the spec: the file is parsed again as you type.</div>

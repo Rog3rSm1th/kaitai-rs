@@ -182,10 +182,12 @@ let editTimer = 0;
 function setEditor(text) {
   ksy.value = text;
   highlight(null);
+  rustChanged();
 }
 
 ksy.addEventListener('input', () => {
   highlight(null);
+  rustChanged();
   setMode(state.ksy.original === null ? 'custom' : 'live');
   clearTimeout(editTimer);
   editTimer = setTimeout(runSpec, 250);
@@ -347,6 +349,110 @@ function highlight(errLine) {
     .join('\n') + '\n';
   $('gutter').innerHTML = lines.map((_, i) => (i + 1 === errLine ? `<span class="err">${i + 1}</span>` : i + 1)).join('\n');
 }
+
+// ---------- generated Rust (optional tab) ----------
+
+const RUST_TOKEN =
+  /(\/\/.*$)|("(?:[^"\\]|\\.)*"|b?'(?:[^'\\]|\\.)')|('[a-z_]\w*\b(?!'))|(\b\d[\w]*(?:\.\d\w*)?)|(\b(?:as|break|const|continue|crate|else|enum|fn|for|if|impl|in|let|loop|match|mod|move|mut|pub|ref|return|self|Self|static|struct|super|trait|type|use|where|while|true|false)\b)/g;
+const rust = { shown: false, code: '', key: null, run: 0, timer: 0 };
+
+function highlightRust(line) {
+  let html = '';
+  let last = 0;
+  for (const m of line.matchAll(RUST_TOKEN)) {
+    const cls = m[1] ? 'tk-com' : m[2] ? 'tk-str' : m[3] || m[4] ? 'tk-num' : 'tk-kw';
+    html += esc(line.slice(last, m.index)) + `<span class="${cls}">${esc(m[0])}</span>`;
+    last = m.index + m[0].length;
+  }
+  return html + esc(line.slice(last));
+}
+
+/// Enables or disables the tab; nothing is compiled unless it is shown.
+function enableRust(on) {
+  $('rust-on').checked = on;
+  $('tabs').hidden = !on;
+  if (!on) showTab(false);
+}
+
+function showTab(showRust) {
+  rust.shown = showRust;
+  for (const [id, active] of [['spec', !showRust], ['rust', showRust]]) {
+    $(`${id}-body`).hidden = !active;
+    $(`tab-${id}`).setAttribute('aria-selected', active);
+    $(`tab-${id}`).tabIndex = active ? 0 : -1;
+  }
+  $('rust-copy').hidden = $('rust-save').hidden = $('rust-info').hidden = !showRust;
+  if (showRust) compileRust();
+  else clearTimeout(rust.timer);
+}
+
+/// The spec changed: what is shown no longer matches it.
+function rustChanged() {
+  if (!rust.shown) return;
+  clearTimeout(rust.timer);
+  rust.timer = setTimeout(compileRust, 250);
+}
+
+async function compileRust() {
+  const key = JSON.stringify([state.ksy.path, ksy.value]);
+  if (key === rust.key) return;
+  const run = ++rust.run;
+  if (!ksy.value.trim()) {
+    rust.key = key;
+    return showRust('', 'No spec yet');
+  }
+  // A compilation is under way: what is shown matches no spec.
+  rust.key = null;
+  $('rust-info').textContent = 'Compiling…';
+  const t0 = performance.now();
+  const r = await call({ type: 'compile', ksy: ksy.value, path: state.ksy.path });
+  if (run !== rust.run) return;
+  rust.key = key;
+  const error = r.crash ? `The compiler crashed (${r.crash}).` : r.spec_error;
+  if (error) return showRust(null, 'Does not compile', error);
+  const lines = r.code.split('\n').length - 1;
+  const n = r.warnings.length;
+  showRust(r.code, `${lines.toLocaleString()} lines · ${Math.round(performance.now() - t0)} ms${n ? ` · ${n} warning${n > 1 ? 's' : ''}` : ''}`);
+  $('rust-info').title = r.warnings.join('\n');
+}
+
+/// `code`: null keeps the previous code, dimmed, under the error.
+function showRust(code, info, error) {
+  $('rust-info').textContent = info;
+  $('rust-info').title = '';
+  $('rust-error').hidden = !error;
+  $('rust-error').textContent = error || '';
+  $('rust-view').classList.toggle('stale', !!error);
+  if (code !== null) {
+    rust.code = code;
+    const lines = code ? code.replace(/\n$/, '').split('\n') : [];
+    $('rust-code').innerHTML = lines.map(highlightRust).join('\n');
+    $('rust-gutter').textContent = lines.map((_, i) => i + 1).join('\n');
+  }
+  // Never hand out code that is not the one of the spec.
+  $('rust-copy').disabled = $('rust-save').disabled = !!error || !rust.code;
+}
+
+$('rust-on').addEventListener('change', (e) => {
+  enableRust(e.target.checked);
+  if (e.target.checked) showTab(true);
+});
+$('tab-spec').addEventListener('click', () => showTab(false));
+$('tab-rust').addEventListener('click', () => showTab(true));
+$('tabs').addEventListener('keydown', (e) => {
+  if (e.target.getAttribute('role') !== 'tab' || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+  showTab(!rust.shown);
+  $(rust.shown ? 'tab-rust' : 'tab-spec').focus();
+});
+$('rust-copy').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(rust.code);
+    toast('Rust code copied');
+  } catch {
+    toast('Cannot access the clipboard');
+  }
+});
+$('rust-save').addEventListener('click', () => download(`${specId()}.rs`, rust.code, 'text/x-rust'));
 
 // ---------- tree ----------
 

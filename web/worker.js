@@ -4,6 +4,7 @@
 // {type: 'data', data, name} (kept for the next calls),
 // {type: 'parse', format, instances} (compiled gallery parsers),
 // {type: 'interpret', ksy, path, instances} (.ksy interpreter),
+// {type: 'compile', ksy, path} (the Rust generated for a spec),
 // {type: 'scan'} (files and compressed streams inside the data).
 // Replies carry JSON; {crash: message} when the module trapped.
 let wasm = null;
@@ -67,6 +68,8 @@ function handle(msg) {
       return withStrings([file.name, msg.format], (a, b, c, d) => wasm.kaitai_parse(...data, a, b, c, d, inst));
     case 'scan':
       return withStrings([], () => wasm.kaitai_scan(...data));
+    case 'compile':
+      return withStrings([msg.ksy, msg.path], wasm.kaitai_compile);
     case 'interpret':
       return withStrings([msg.ksy, msg.path], (a, b, c, d) => wasm.kaitai_interpret(a, b, c, d, ...data, inst));
   }
