@@ -79,8 +79,9 @@ fn diagnostics_hover_completion() {
     assert!(c.recv()["result"]["contents"]["value"].as_str().unwrap().contains("Size in bytes"));
     c.send(json!({"jsonrpc": "2.0", "id": 3, "method": "textDocument/completion",
         "params": {"textDocument": {"uri": uri}, "position": {"line": 0, "character": 0}}}));
-    let items = c.recv()["result"].as_array().unwrap().len();
-    assert!(items > 40, "{items} completion items");
+    let items = c.recv()["result"].clone();
+    let labels: Vec<_> = items.as_array().unwrap().iter().map(|i| i["label"].as_str().unwrap()).collect();
+    assert_eq!(labels, ["meta", "doc", "doc-ref", "seq", "instances", "types", "enums", "params"]);
     c.send(json!({"jsonrpc": "2.0", "id": 4, "method": "workspace/symbol", "params": {}}));
     assert_eq!(c.recv()["error"]["code"], -32601);
 

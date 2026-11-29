@@ -7,12 +7,11 @@
 //! Imports are looked up next to the file, then in the directories given as
 //! `initializationOptions.importPaths`.
 
-mod docs;
-
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
+use kaitai_lsp::{complete, hover, locate, Kind};
 use serde_json::{json, Value};
 
 struct Server {
@@ -100,7 +99,7 @@ impl Server {
                 return true;
             }
             "textDocument/hover" => self.hover(params),
-            "textDocument/completion" => completion(),
+            "textDocument/completion" => self.completion(params),
             "shutdown" => Value::Null,
             "exit" => return false,
             _ if id.is_none() => return true, // other notifications
@@ -149,18 +148,32 @@ impl Server {
             self.docs.get(params["textDocument"]["uri"].as_str().unwrap_or("")).map(String::as_str).unwrap_or("");
         let (line, col) =
             (params["position"]["line"].as_u64().unwrap_or(0), params["position"]["character"].as_u64().unwrap_or(0));
-        let Some(line) = text.lines().nth(line as usize) else { return Value::Null };
-        match word_at(line, col as usize).and_then(docs::describe) {
+        match hover(text, line as usize, col as usize) {
             Some(doc) => json!({"contents": {"kind": "markdown", "value": doc}}),
             None => Value::Null,
         }
     }
-}
 
-fn completion() -> Value {
-    let keys = docs::KEYS.iter().map(|(k, d)| json!({"label": k, "kind": 10, "detail": d}));
-    let types = docs::TYPES.iter().map(|(t, d)| json!({"label": t, "kind": 7, "detail": d}));
-    Value::Array(keys.chain(types).collect())
+    fn completion(&self, params: &Value) -> Value {
+        let text =
+            self.docs.get(params["textDocument"]["uri"].as_str().unwrap_or("")).map(String::as_str).unwrap_or("");
+        let (line, col) =
+            (params["position"]["line"].as_u64().unwrap_or(0), params["position"]["character"].as_u64().unwrap_or(0));
+        let items = complete(text, line as usize, col as usize).items;
+        Value::Array(
+            items
+                .iter()
+                .map(|i| {
+                    let kind = match i.kind {
+                        Kind::Key => 10,
+                        Kind::Type => 7,
+                        Kind::Value => 12,
+                    };
+                    json!({"label": i.label, "kind": kind, "detail": i.detail})
+                })
+                .collect(),
+        )
+    }
 }
 
 /// `file:///a/b%20c.ksy` -> `/a/b c.ksy`.
@@ -183,44 +196,6 @@ fn uri_path(uri: &str) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(&out).into_owned())
 }
 
-/// The identifier (`a-z`, digits, `_`, `-`) around a column.
-fn word_at(line: &str, col: usize) -> Option<&str> {
-    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
-    let col = line.char_indices().nth(col).map_or(line.len(), |(i, _)| i);
-    let start = line[..col].rfind(|c| !is_word(c)).map_or(0, |i| i + 1);
-    let end = line[col..].find(|c| !is_word(c)).map_or(line.len(), |i| col + i);
-    (start < end).then(|| &line[start..end])
-}
-
-/// Where a message is about: `at line N column M` (YAML errors), else the
-/// first `` `name` `` it quotes that is declared in the spec (`id: name`,
-/// `name:`), else the type path (`file::type`), else the top.
-fn locate(text: &str, msg: &str) -> (usize, usize) {
-    if let Some(rest) = msg.split("at line ").nth(1) {
-        let mut nums = rest.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty());
-        if let (Some(l), Some(c)) = (nums.next(), nums.next()) {
-            if let (Ok(l), Ok(c)) = (l.parse::<usize>(), c.parse::<usize>()) {
-                return (l.saturating_sub(1), c.saturating_sub(1));
-            }
-        }
-    }
-    let quoted = msg.split('`').skip(1).step_by(2);
-    let label = msg.split(':').next().unwrap_or("");
-    let path_names = label.split("::").skip(1).collect::<Vec<_>>();
-    for name in quoted.chain(path_names.into_iter().rev()) {
-        for (i, line) in text.lines().enumerate() {
-            let t = line.trim_start().trim_start_matches("- ").trim();
-            let declared = t.strip_prefix("id:").map(str::trim) == Some(name)
-                || t.strip_suffix(':') == Some(name)
-                || t.starts_with(&format!("{name}:"));
-            if declared {
-                return (i, line.len() - line.trim_start().len());
-            }
-        }
-    }
-    (0, 0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,11 +203,5 @@ mod tests {
     #[test]
     fn helpers() {
         assert_eq!(uri_path("file:///a/b%20c.ksy"), PathBuf::from("/a/b c.ksy"));
-        assert_eq!(word_at("    type: u4be", 11), Some("u4be"));
-        assert_eq!(word_at("  - id: size-eos", 9), Some("size-eos"));
-        let spec = "meta:\n  id: t\nseq:\n  - id: a\n    type: u4\n";
-        assert_eq!(locate(spec, "t: seq[0] `a`: `u4` has no endianness"), (3, 2));
-        assert_eq!(locate(spec, "invalid YAML: x at line 2 column 5"), (1, 4));
-        assert_eq!(locate(spec, "nothing to point at"), (0, 0));
     }
 }
