@@ -20,7 +20,7 @@ const only = option('--only');
 const shots = option('--shots');
 const root = option('--root') || dirname(dirname(fileURLToPath(import.meta.url)));
 const sub = option('--base') || '';
-const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.gz': 'application/gzip' };
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.gz': 'application/gzip', '.woff2': 'font/woff2', '.png': 'image/png' };
 const server = createServer((req, res) => {
   const path = normalize(decodeURIComponent(req.url.split('?')[0]));
   try {
@@ -39,12 +39,14 @@ for (const name of args.length ? args : ['chrome', 'firefox']) {
   if (!browsers[name]) throw new Error(`unknown browser ${name}`);
   const page = await browsers[name]();
   try {
-    for (const t of tests.filter((t) => !only || t.name.includes(only))) {
+    // (Safari cannot emulate a dark system.)
+    for (const t of tests.filter((t) => (!only || t.name.includes(only)) && (!t.dark || page.dark))) {
       ran++;
       const t0 = Date.now();
       page.errors.length = 0;
       try {
         await page.resize(...(t.size || [1500, 950]));
+        await page.dark?.(!!t.dark);
         // A new document each time, even when only the `#…` differs.
         await page.goto('about:blank');
         await page.goto(base + (t.path || ''));

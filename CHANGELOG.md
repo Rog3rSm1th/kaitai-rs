@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Web IDE: the theme of https://rog3rsm1th.github.io/ (ink on paper, JetBrains
+  Mono, a few faded inks); light unless the inverted one is asked for.
+
 ## 0.1.1
 
 - On crates.io: `kaitai-rt`, `kaitai-codegen`, `kaitai-rs-macros`, `ksc-rs`,

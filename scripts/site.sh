@@ -13,6 +13,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 unzip -q "$1/$zip" -d "$tmp"
 mv "$tmp/${zip%.zip}" "$site"
-for f in index.html app.js worker.js kaitai_wasm.wasm kaitai_wasm.wasm.gz LICENSE-MIT LICENSE-APACHE THIRD-PARTY.txt; do
+for f in index.html app.js worker.js kaitai_wasm.wasm kaitai_wasm.wasm.gz LICENSE-MIT LICENSE-APACHE THIRD-PARTY.txt fonts/OFL.txt img/landscape.png \
+  fonts/jetbrains-mono-latin-400-normal.woff2 fonts/jetbrains-mono-latin-700-normal.woff2; do
   test -s "$site/$f" || { echo "$f is missing" >&2; exit 1; }
 done

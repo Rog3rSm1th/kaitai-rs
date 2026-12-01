@@ -102,6 +102,7 @@ async function chrome(url) {
       return unwrap(r.result.value ?? JSON.stringify({ e: JSON.stringify(r) }));
     },
     resize: (width, height) => s.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 600 }),
+    dark: (on) => s.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: on ? 'dark' : 'light' }] }),
     screenshot: async (path) => writeFileSync(path, (await s.send('Page.captureScreenshot')).data, 'base64'),
     close: async () => {
       // Lets it end its helper processes.

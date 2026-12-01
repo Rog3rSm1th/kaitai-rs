@@ -318,6 +318,113 @@ export const tests = [
     },
   },
   {
+    name: 'theme: its font, faded inks, light unless asked',
+    async test({ run, eq }) {
+      await eq(`[...document.fonts].map((f) => f.status)`, ['loaded', 'loaded']);
+      for (const theme of ['light', 'dark']) {
+        // Everything on the page, with a selection, an edit and an error.
+        await run(`revealByte(0x10); ${setValue(theme === 'light' ? '300' : '301')}`);
+        await eq(`${at(0x10)}.v`, theme === 'light' ? '300' : '301');
+        // Nothing flashy: how far from gray a text or a background may be.
+        const flashy = await run(`return [...document.querySelectorAll('body *')].flatMap((e) => { const c = getComputedStyle(e); return [[c.color, 120], [c.backgroundColor, 52], [c.borderTopColor, 120]].filter(([v, max]) => { const [r, g, b, a] = v.match(/[\\d.]+/g).map(Number); return a !== 0 && Math.max(r, g, b) - Math.min(r, g, b) > max; }).map(([v]) => (e.id || e.className || e.tagName) + ' ' + v); })`);
+        if (flashy.length) throw new Error(flashy.slice(0, 5).join('\n'));
+        // What is selected or can be clicked is ink.
+        await eq(`['.row.selected', '#open', '#star', '#compare'].map((q) => { const c = getComputedStyle(document.querySelector(q)); return new Set(c.color.match(/\\d+/g).slice(0, 3)).size; })`, [1, 1, 1, 1]);
+        await eq(`document.documentElement.dataset.theme ?? 'light'`, theme);
+        await run(`$('theme').click()`);
+      }
+      // The editor's text is under the textarea: same widths, bold included.
+      await eq(`['a:', '==', '//'].map((t) => { const w = (h) => { const s = el('span'); s.innerHTML = h; s.style.cssText = 'position:absolute;white-space:pre;font:' + getComputedStyle(ksy).font; document.body.append(s); const r = s.getBoundingClientRect().width; s.remove(); return r; }; return Math.abs(w(t) - w('<b>' + t + '</b>')) < 0.01 && Math.abs(w(t) - 2 * charWidth()) < 0.05; })`, [true, true, true]);
+    },
+  },
+  {
+    name: 'light by default, inverted when asked',
+    async test({ run, eq }, page) {
+      const dark = `getComputedStyle(document.documentElement).backgroundColor !== 'rgb(255, 255, 255)'`;
+      const reload = async () => {
+        await run(`window.old = true; location.reload()`).catch(() => {});
+        await new Promise((r) => setTimeout(r, 300));
+        for (let i = 0; i < 100 && !(await page.run(`return !window.old && typeof ready === 'function' && ready()`).catch(() => false)); i++) await new Promise((r) => setTimeout(r, 100));
+      };
+      // Chosen before this theme existed.
+      await run(`localStorage.clear(); localStorage.setItem('theme', 'dark')`);
+      await reload();
+      await eq(dark, false);
+      await eq(`getComputedStyle(document.documentElement).colorScheme`, 'light only');
+      await run(`$('theme').click()`);
+      await eq(dark, true);
+      await reload();
+      await eq(dark, true);
+      await run(`$('theme').click()`);
+      await reload();
+      await eq(dark, false);
+      await run(`localStorage.clear()`);
+    },
+  },
+  {
+    name: 'light on a dark system',
+    dark: true,
+    async test({ eq }) {
+      await eq(`matchMedia('(prefers-color-scheme: dark)').matches`, true);
+      await eq(`getComputedStyle(document.documentElement).backgroundColor`, 'rgb(255, 255, 255)');
+      await eq(`getComputedStyle($('tree')).color`, 'rgb(0, 0, 0)');
+    },
+  },
+  ...[[1500, 950], [320, 640]].map((size) => ({
+    name: `says what it is, at ${size[0]}px`,
+    size,
+    async test({ run, eq }) {
+      await eq(`$('about').open`, false);
+      await run(`$('about-open').focus(); $('about-open').click()`);
+      await eq(`$('about').open && $('about').matches(':modal')`, true);
+      const n = (await run(`return document.querySelector('#about p').textContent`)).replace('.ksy', 'ksy').split(/\.(?:\s|$)/).filter(Boolean).length;
+      if (n < 1 || n > 3) throw new Error(`${n} sentences`);
+      // All of it on the screen, with the focus inside.
+      await eq(`(() => { const r = $('about').getBoundingClientRect(); return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && $('about').scrollHeight <= $('about').clientHeight; })()`, true);
+      await eq(`$('about').contains(document.activeElement)`, true);
+      // A click inside keeps it, outside or the button closes it.
+      await run(`const r = $('about').getBoundingClientRect(); $('about').dispatchEvent(new MouseEvent('click', { clientX: r.left + 5, clientY: r.top + 5, bubbles: true }))`);
+      await eq(`$('about').open`, true);
+      await run(`$('about').dispatchEvent(new MouseEvent('click', { clientX: 1, clientY: 1, bubbles: true }))`);
+      await eq(`$('about').open`, false);
+      await run(`$('about-open').click(); document.querySelector('#about button').click()`);
+      await eq(`$('about').open`, false);
+      // The focus comes back, next to the title.
+      await eq(`document.activeElement.id`, 'about-open');
+      await eq(`(() => { const r = $('about-open').getBoundingClientRect(); const b = document.querySelector('.brand').getBoundingClientRect(); return r.width >= 18 && b.left < r.left && r.right <= b.right && b.height < 45; })()`, true);
+    },
+  })),
+  {
+    name: 'links at the bottom',
+    async test({ eq }) {
+      await eq(`['blog', 'star'].map((id) => [$(id).href, $(id).target, $(id).rel])`, [
+        ['https://rog3rsm1th.github.io/', '_blank', 'noopener noreferrer'],
+        ['https://github.com/Rog3rSm1th/kaitai-rs', '_blank', 'noopener noreferrer'],
+      ]);
+      // Next to each other, in the corner.
+      await eq(`(() => { const [b, s] = ['blog', 'star'].map((id) => $(id).getBoundingClientRect()); return b.right < s.left && s.left - b.right < 40 && innerWidth - s.right < 40 && Math.abs((b.top + b.bottom) / 2 - (s.top + s.bottom) / 2) < 4; })()`, true);
+    },
+  },
+  {
+    name: 'panels: a tenth see-through, blurred',
+    async test({ run, eq }) {
+      for (const theme of ['light', 'dark']) {
+        const paper = theme === 'light' ? 255 : 0;
+        await eq(`[...document.querySelectorAll('.panel')].map((e) => { const c = getComputedStyle(e); return [c.backgroundColor, (c.backdropFilter ?? c.webkitBackdropFilter)]; })`, Array(3).fill([`rgba(${paper}, ${paper}, ${paper}, 0.9)`, 'blur(7px)']));
+        // Nothing opaque fills them.
+        await eq(`['#spec-body', '#tree', '#hex', '#overview', '#inspector', '#gutter', '#spec-status', '.panel > h2'].filter((q) => { const m = getComputedStyle(document.querySelector(q)).backgroundColor.match(/[\\d.]+/g).map(Number); return (m[3] ?? 1) > 0.1; })`, []);
+        await run(`$('theme').click()`);
+      }
+    },
+  },
+  {
+    name: 'units keep their case',
+    async test({ eq }) {
+      await eq(`$('ov-cov').innerText`, '93.7% described · 1 undescribed range (76 B)');
+      await eq(`$('found-toggle').innerText.trim()`, '1 embedded file ▾');
+    },
+  },
+  {
     name: 'both themes are readable',
     async test({ run }) {
       for (const theme of ['light', 'dark']) {
@@ -350,8 +457,8 @@ function contrast() {
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
   };
   const ratio = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
-  const pairs = ['text', 'muted', 'name', 'type', 'value', 'string', 'number', 'comment', 'error', 'warn', 'ok', 'accent'].map((c) => [c, 'panel']);
-  pairs.push(['text', 'bg'], ['muted', 'panel-2'], ['accent-text', 'accent-soft'], ['on-accent', 'accent'], ['error', 'error-soft']);
+  const pairs = ['text', 'muted', 'faint', 'name', 'type', 'value', 'string', 'number', 'comment', 'error', 'warn', 'ok', 'accent'].flatMap((c) => [[c, 'panel'], [c, 'worst']]);
+  pairs.push(['text', 'bg'], ['accent-text', 'accent-soft'], ['on-accent', 'accent'], ['error', 'error-soft']);
   for (let k = 1; k <= 6; k++) pairs.push(['text', `band-${k}`]);
   return pairs.filter(([a, b]) => ratio(`--${a}`, `--${b}`) < 4.5).map(([a, b]) => `${a} on ${b}: ${ratio(`--${a}`, `--${b}`).toFixed(1)}`);
 }
@@ -361,7 +468,7 @@ function layout() {
   const out = [];
   const w = document.documentElement.clientWidth;
   if (document.documentElement.scrollWidth > w) out.push(`the page scrolls sideways: ${document.documentElement.scrollWidth} > ${w}`);
-  for (const e of document.querySelectorAll('header *, .panel > h2, .panel > h2 > *, #overview, .ov-info > *, footer, #star')) {
+  for (const e of document.querySelectorAll('header *, .panel > h2, .panel > h2 > *, #overview, .ov-info > *, footer, #star, #blog')) {
     const r = e.getBoundingClientRect();
     if (r.width && !e.closest('#status') && (r.right > w + 1 || r.left < -1)) out.push(`${e.id || e.className || e.tagName} is outside the screen: ${Math.round(r.left)}..${Math.round(r.right)} of ${w}`);
   }

@@ -23,10 +23,7 @@ format once in a `.ksy` file, get a fast Rust parser for it.
 - **Batteries**: a `.ksy` interpreter, a CLI that opens any file of the
   official format gallery, a language server, and a Web IDE.
 
-<p align="center"><a href="https://rog3rsm1th.github.io/kaitai-rs/"><picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/web-ide-dark.png">
-  <img src="docs/img/web-ide-light.png" alt="The Web IDE: the PNG spec, the structure of the parsed file, and its bytes, with the fields of the header in color, the coverage and entropy of the file, and a GIF found after its end." width="880">
-</picture></a></p>
+<p align="center"><a href="https://rog3rsm1th.github.io/kaitai-rs/"><img src="docs/img/web-ide.png" alt="The Web IDE: the PNG spec, the structure of the parsed file, and its bytes, with the fields of the header in color, the coverage and entropy of the file, and a GIF found after its end." width="880"></a></p>
 
 ## Quick start
 

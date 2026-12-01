@@ -62,6 +62,8 @@ for f in ("LICENSE-MIT", "LICENSE-APACHE", "CHANGELOG.md"):
 if target == "web":
     for f in ("index.html", "app.js", "worker.js", "kaitai_wasm.wasm", "kaitai_wasm.wasm.gz"):
         shutil.copy(os.path.join("web", f), dest(f))
+    for d in ("fonts", "img"):
+        shutil.copytree(os.path.join("web", d), dest(d))
     kaitai = os.environ["KAITAI"]  # a binary of the same version, for the notices
 else:
     subprocess.run(["cargo", "build", "--release", "--locked", "--target", target, "-j", os.environ.get("JOBS", "4")]
@@ -79,8 +81,10 @@ zipped = bool(exe) or target == "web"
 archive = os.path.join("dist", name + (".zip" if zipped else ".tar.gz"))
 if zipped:
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
-        for f in sorted(os.listdir(dest(""))):
-            z.write(dest(f), f"{name}/{f}")
+        for folder, _, files in sorted(os.walk(dest(""))):
+            for f in sorted(files):
+                path = os.path.join(folder, f)
+                z.write(path, os.path.relpath(path, "dist"))
 else:
     # Not the user's name and id.
     anonymous = lambda i: (setattr(i, "uid", 0), setattr(i, "gid", 0), setattr(i, "uname", ""), setattr(i, "gname", ""), i)[-1]

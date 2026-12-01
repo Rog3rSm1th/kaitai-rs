@@ -67,25 +67,41 @@ function el(tag, cls, text) {
 
 // ---------- theme ----------
 
+// Light, unless the inverted theme was chosen here: not the system's, nor what
+// was chosen before this theme (`theme`).
+const THEME = 'ink-theme';
+
 function setTheme(t) {
   if (t) document.documentElement.dataset.theme = t;
   else delete document.documentElement.dataset.theme;
   try {
-    t ? localStorage.setItem('theme', t) : localStorage.removeItem('theme');
+    t ? localStorage.setItem(THEME, t) : localStorage.removeItem(THEME);
   } catch {}
 }
 try {
-  const t = localStorage.getItem('theme');
-  if (t) document.documentElement.dataset.theme = t;
+  if (localStorage.getItem(THEME) === 'dark') document.documentElement.dataset.theme = 'dark';
 } catch {}
 $('theme').addEventListener('click', () => {
-  const dark = document.documentElement.dataset.theme
-    ? document.documentElement.dataset.theme === 'dark'
-    : matchMedia('(prefers-color-scheme: dark)').matches;
-  setTheme(dark ? 'light' : 'dark');
+  const dark = document.documentElement.dataset.theme === 'dark';
+  setTheme(dark ? null : 'dark');
   drawOverview();
 });
-matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => drawOverview());
+// Widths measured before the font was there are wrong.
+document.fonts?.ready.then(() => {
+  help.char = 0;
+  renderHex(false);
+});
+
+// ---------- about ----------
+
+$('about-open').addEventListener('click', () => $('about').showModal());
+// Outside of it: the dialog itself is the target only on its backdrop and edges.
+$('about').addEventListener('click', (e) => {
+  const r = $('about').getBoundingClientRect();
+  const inside = r.left <= e.clientX && e.clientX <= r.right && r.top <= e.clientY && e.clientY <= r.bottom;
+  // (Enter on a button clicks at 0, 0.)
+  if (e.target === $('about') && !inside) $('about').close();
+});
 
 // ---------- formats ----------
 
@@ -1596,9 +1612,11 @@ function drawOverview() {
   g.clearRect(0, 0, w, h);
   const covH = Math.round(11 * dpr);
   const n = bytes.length;
-  // Coverage lane: the band of the field, red where any byte is undescribed.
+  // Coverage lane: the band of the field, dithered where any byte is
+  // undescribed (as the landscape).
   g.fillStyle = color('--border');
   g.fillRect(0, 0, w, covH);
+  const dot = Math.max(1, Math.round(2 * dpr));
   if (coverage) {
     for (let x = 0; x < w; x++) {
       const a = Math.floor((x * n) / w);
@@ -1609,24 +1627,27 @@ function drawOverview() {
         if (!coverage[i]) gap = true;
         else band ||= coverage[i];
       }
-      g.fillStyle = gap ? color('--error') : bands[band - 1];
+      g.fillStyle = gap ? color('--panel') : bands[band - 1];
       g.fillRect(x, 0, 1, covH);
+      if (gap) {
+        g.fillStyle = color('--error');
+        for (let y = (Math.floor(x / dot) % 2) * dot; y < covH; y += 2 * dot) g.fillRect(x, y, 1, Math.min(dot, covH - y));
+      }
     }
   }
-  // Files found inside: a tick at their start, a line under their bytes.
+  // Files found inside: a line under their bytes.
   g.fillStyle = color('--text');
   for (const f of state.found || []) {
     const x0 = Math.floor((f.offset / n) * w);
-    const x1 = Math.max(x0 + 1, Math.floor(((f.offset + f.len) / n) * w));
-    g.fillRect(x0, 0, Math.max(1, Math.round(dpr)), covH);
-    g.fillRect(x0, covH - Math.max(1, Math.round(1.5 * dpr)), x1 - x0, Math.max(1, Math.round(1.5 * dpr)));
+    const x1 = Math.max(x0 + dot, Math.floor(((f.offset + f.len) / n) * w));
+    g.fillRect(x0, covH + Math.round(dpr), x1 - x0, dot);
   }
   // Entropy lane: 0 to 8 bits per byte.
-  const top = covH + Math.round(3 * dpr);
+  const top = covH + Math.round(4 * dpr);
   const laneH = h - top;
   g.fillStyle = color('--panel');
   g.fillRect(0, top, w, laneH);
-  g.fillStyle = color('--accent');
+  g.fillStyle = color('--entropy');
   for (let x = 0; x < w; x++) {
     const bh = Math.max(1, Math.round((entropy[x] / 8) * laneH));
     g.fillRect(x, h - bh, 1, bh);

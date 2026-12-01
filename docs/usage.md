@@ -484,7 +484,7 @@ UTF-8, little- and big-endian side by side. *Find* searches bytes (`89 50
 Shift+Enter to the previous one.
 
 The strip above the hex view shows the whole file: on top, which bytes the
-fields describe (colored by top-level field, red where no field reads the
+fields describe (colored by top-level field, dithered where no field reads the
 bytes, with the share described and *next gap* to jump to the next
 undescribed range); below, the entropy (0 to 8 bits per byte), high in
 compressed or encrypted data. The frame marks the part shown in the hex
