@@ -1,9 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.1.2
 
-- Web IDE: the theme of https://rog3rsm1th.github.io/ (ink on paper, JetBrains
-  Mono, a few faded inks); light unless the inverted one is asked for.
+The Web IDE only: the crates are the same as in 0.1.1, and stay at that version
+on crates.io.
+
+- The theme of https://rog3rsm1th.github.io/: ink on paper, JetBrains Mono, a few
+  faded inks, panels slightly see-through over a dithered landscape.
+- Light by default; the inverted theme when asked for.
+- A "?" says what the site is.
 
 ## 0.1.1
 
