@@ -609,7 +609,8 @@ impl Compiler<'_> {
     /// `tree::Field::ty`: how a scalar field is encoded, for editors
     /// (empty for anything else).
     fn edit_type(&self, f: &Field) -> String {
-        if f.param || f.process.is_some() || f.cond.is_some() || !matches!(f.repeat, Repeat::None) {
+        // Under `if:`, a value that is there is encoded as any other.
+        if f.param || f.process.is_some() || !matches!(f.repeat, Repeat::None) {
             return String::new();
         }
         let mut e = &f.elem;
@@ -620,6 +621,8 @@ impl Compiler<'_> {
             ElemTy::Prim(p) if p.dyn_methods.is_none() && !p.method.is_empty() => {
                 p.method.trim_start_matches("read_").to_string()
             }
+            ElemTy::Bits(n, Endian::Le) => format!("b{n}le"),
+            ElemTy::Bits(n, _) => format!("b{n}"),
             ElemTy::Str(_, enc) => format!(
                 "str:{}",
                 match enc {

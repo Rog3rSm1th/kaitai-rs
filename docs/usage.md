@@ -432,6 +432,7 @@ kaitai tree --json file.png     # JSON (same format as Value::to_json)
 kaitai hex file.png             # its bytes, colored and named by field (see below)
 kaitai hex -s 0x100 -l 64 f.png # ... from 0x100, 64 bytes
 kaitai get file.png ihdr.width  # one value (see below)
+kaitai peek -s 0x27 -l 8 f.bin  # bytes read every way (see below)
 kaitai check my.ksy             # a spec's errors and warnings, by line
 kaitai guide                    # how to study a file with these commands
 kaitai scan firmware.bin        # what is inside (see below)
@@ -539,6 +540,26 @@ kaitai: rgb.png: parsing stopped (at offset 0x2a, after `chunks[1].type`): unexp
 - With `-k`, where parsing stops: the offset, and the field it is in or after.
 - `hex` works without a spec (raw bytes), and shows bytes no field describes
   unless there are more than 4 KiB of them in a row.
+- `peek FILE -s OFFSET -l LEN` (16 bytes by default) reads some bytes every
+  common way, for a format no spec describes yet: u1 to u8 (and signed) and
+  f4/f8 in both byte orders, the values that fit in the file marked as
+  possible offsets or lengths, plausible Unix dates (1990-2040), ASCII,
+  UTF-8 and UTF-16 text, and the one-byte xor keys that give words:
+
+```console
+$ kaitai peek -s 0x27 -l 8 log2.lgr
+8 bytes at 0x27: 5b 58 29 3f 39 28 3f 2e
+numbers (from the first byte):
+  u1 91
+  u2le 22619   u2be 23384
+  u4le 1059674203 (as Unix time: 2003-07-31 17:56:43 UTC)   u4be 1532504383 (as Unix time: 2018-07-25 07:39:43 UTC)
+  …
+text:
+  ASCII     "[X)?9(?."
+xor with one byte (keys giving mostly letters):
+  0x5a  "\x01\x02secret"  (score 75%)
+  …
+```
 
 ### Scanning for embedded files
 

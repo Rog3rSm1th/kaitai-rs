@@ -856,7 +856,8 @@ function details() {
   }
   // Scalar `seq` fields can be edited in place.
   const entry = state.rows.get(n)?._entry;
-  if (entry?.ty && n.s && entry.kind === 'seq' && ['int', 'float', 'enum', 'str'].includes(n.k)) {
+  const encodable = /^([us][1248](le|be)?|f[48](le|be)|str:.+)$/.test(entry?.ty ?? '');
+  if (encodable && n.s && entry.kind === 'seq' && ['int', 'float', 'enum', 'str'].includes(n.k)) {
     const form = el('form');
     const input = el('input');
     input.value = n.k === 'enum' ? n.n : n.v;

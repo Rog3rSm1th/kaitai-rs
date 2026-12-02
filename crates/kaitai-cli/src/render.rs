@@ -53,6 +53,16 @@ pub fn tree(v: &Value, style: &Style) -> String {
     out
 }
 
+/// `0.0`, `21.5`, `1e300`: never written as an integer.
+fn float(f: f64) -> String {
+    let s = f.to_string();
+    if f.is_finite() && !s.contains(['.', 'e']) {
+        format!("{s}.0")
+    } else {
+        s
+    }
+}
+
 /// Of one size in a list: numbers, not strings or bytes.
 fn fixed(v: &Value) -> bool {
     matches!(v, Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Enum { .. } | Value::More(_))
@@ -68,7 +78,7 @@ fn summary(v: &Value, style: &Style) -> String {
         Value::Int(i) if (-9..=9).contains(i) => style.value(&i.to_string()),
         Value::Int(i) if *i >= 0 => format!("{} {}", style.value(&i.to_string()), style.dim(&format!("(0x{i:x})"))),
         Value::Int(i) => style.value(&i.to_string()),
-        Value::Float(f) => style.value(&f.to_string()),
+        Value::Float(f) => style.value(&float(*f)),
         Value::Bool(b) => style.value(&b.to_string()),
         Value::Str(s) => {
             let shown: String = if style.all { s.clone() } else { s.chars().take(MAX_CHARS).collect() };
@@ -251,7 +261,7 @@ fn flat_into(
 pub fn plain(v: &Value) -> Option<String> {
     Some(match v {
         Value::Int(i) => i.to_string(),
-        Value::Float(f) => f.to_string(),
+        Value::Float(f) => float(*f),
         Value::Bool(b) => b.to_string(),
         Value::Str(s) => s.clone(),
         Value::Bytes { head, .. } => head.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" "),

@@ -37,13 +37,24 @@ pub fn leaves(tree: &Value, len: usize) -> Vec<Leaf> {
     let mut out: Vec<Leaf> = Vec::with_capacity(fields.len());
     let mut covered = std::collections::BTreeMap::new();
     let mut end = 0;
+    let mut last = None;
     for mut l in fields {
+        // Fields of the same bytes (the bits of one byte): one, named after all.
+        if last == Some((l.start, l.end)) {
+            if let Some(prev) = out.last_mut() {
+                prev.path = merge(&prev.path, &l.path);
+                continue;
+            }
+        }
+        last = Some((l.start, l.end));
         l.start = l.start.max(end);
         l.end = l.end.min(len);
         if l.start < l.end {
             end = l.end;
             covered.insert(l.start, l.end);
             out.push(l);
+        } else {
+            last = None;
         }
     }
     // Innermost first.
@@ -56,6 +67,22 @@ pub fn leaves(tree: &Value, len: usize) -> Vec<Leaf> {
     }
     out.sort_by_key(|l| l.start);
     out
+}
+
+/// `flags.a` and `flags.b`: `flags.{a,b}`; then `flags.{a,b,c}`.
+fn merge(acc: &str, new: &str) -> String {
+    fn split(p: &str) -> (&str, &str) {
+        p.rfind('.').map_or(("", p), |i| (&p[..i], &p[i + 1..]))
+    }
+    let (parent, name) = split(new);
+    let dot = if parent.is_empty() { "" } else { "." };
+    if let Some(inner) = acc.strip_suffix('}').and_then(|a| a.strip_prefix(&format!("{parent}{dot}{{"))) {
+        return format!("{parent}{dot}{{{inner},{name}}}");
+    }
+    match split(acc) {
+        (p, first) if p == parent => format!("{parent}{dot}{{{first},{name}}}"),
+        _ => format!("{acc} {new}"),
+    }
 }
 
 /// The parts of `r` outside the disjoint ranges of `covered` (start -> end).
@@ -172,7 +199,7 @@ pub fn dump(data: &[u8], leaves: &[Leaf], opts: &Options, style: &Style) -> Stri
     let digits = format!("{:x}", data.len().max(1)).len().max(8);
     let mut line = range.start - range.start % PER_LINE;
     while line < range.end {
-        let _ = writeln!(out, "{}", render_line(data, leaves, line, &range, digits, style));
+        let _ = writeln!(out, "{}", render_line(data, leaves, line, &range, digits, opts.all, style));
         // A long field is shown by its first and last lines.
         if let Some((last, what)) = run(leaves, line, range.end).filter(|_| !opts.all) {
             if last >= line + 3 * PER_LINE {
@@ -193,6 +220,7 @@ fn render_line(
     line: usize,
     range: &Range<usize>,
     digits: usize,
+    all: bool,
     style: &Style,
 ) -> String {
     let mut hex = String::new();
@@ -234,7 +262,7 @@ fn render_line(
             None => String::new(),
         }
     } else {
-        label(leaves, &names, style)
+        label(leaves, &names, all, style)
     };
     let s = format!("{}  {hex} {text}  {names}", style.dim(&format!("{line:0digits$x}")));
     s.trim_end().to_string()
@@ -242,7 +270,7 @@ fn render_line(
 
 /// The names of fields starting on a line: `ihdr.width .height` (a leading
 /// dot: same parent as the one before), cut at [`MAX_NAMES`] characters.
-fn label(leaves: &[Leaf], names: &[usize], style: &Style) -> String {
+fn label(leaves: &[Leaf], names: &[usize], all: bool, style: &Style) -> String {
     let parent = |p: &str| p.rfind('.').map(|i| p[..i].to_string());
     let mut out = Vec::new();
     let mut width = 0;
@@ -254,8 +282,8 @@ fn label(leaves: &[Leaf], names: &[usize], style: &Style) -> String {
             (Some(Some(a)), Some(b)) if a == b => path[b.len()..].to_string(),
             _ => path.clone(),
         };
-        if width + shown.len() > MAX_NAMES && n > 0 {
-            out.push(style.dim(&format!("+{}", names.len() - n)));
+        if width + shown.len() > MAX_NAMES && n > 0 && !all {
+            out.push(style.dim(&format!("+{} more (-a)", names.len() - n)));
             break;
         }
         width += shown.len() + 1;
@@ -373,6 +401,17 @@ mod tests {
     }
 
     #[test]
+    fn bits_of_one_byte() {
+        let bits = |n| (n, Value::Bool(true), Some((1, 2)));
+        let flags = st(vec![bits("a"), bits("b"), bits("c")]);
+        let tree = st(vec![("magic", Value::Int(0), Some((0, 1))), ("flags", flags, Some((1, 2)))]);
+        let got: Vec<String> = leaves(&tree, 2).into_iter().map(|l| l.path).collect();
+        assert_eq!(got, ["magic", "flags.{a,b,c}"]);
+        assert_eq!(merge("x", "y"), "{x,y}");
+        assert_eq!(merge("a.x", "b.y"), "a.x b.y");
+    }
+
+    #[test]
     fn structs_fill_their_gaps() {
         // A struct of 10 bytes, one field of 2: the struct has the rest;
         // inside it, a smaller struct claims its own bytes first.
@@ -417,8 +456,8 @@ mod tests {
             (0..12).map(|i| Leaf { start: i, end: i + 1, path: format!("header.field_{i}") }).collect();
         let plain = Style { color: false, all: false, offsets: false };
         assert_eq!(
-            label(&many, &(0..12).collect::<Vec<_>>(), &plain),
-            "header.field_0 .field_1 .field_2 .field_3 .field_4 .field_5 +6"
+            label(&many, &(0..12).collect::<Vec<_>>(), false, &plain),
+            "header.field_0 .field_1 .field_2 .field_3 .field_4 .field_5 +6 more (-a)"
         );
         // Lines 0x20 and 0x30 are inside `body`: the first is shown.
         assert_eq!(lines[1], "00000010  51 52 53 54 55 56 57 58  59 5a 41 42 43 44 45 46  QRSTUVWXYZABCDEF  … body");

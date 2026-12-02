@@ -123,7 +123,7 @@ fn dumps_bytes() {
         lines[1],
         "00000000  89 50 4e 47 0d 0a 1a 0a  00 00 00 0d 49 48 44 52  .PNG........IHDR  magic ihdr_len ihdr_type"
     );
-    assert!(lines[2].ends_with("ihdr.width .height .bit_depth .color_type .compression_method +3"), "{out}");
+    assert!(lines[2].ends_with("ihdr.width .height .bit_depth .color_type .compression_method +3 more (-a)"), "{out}");
     assert_eq!(lines[5], "45 of 53 bytes described by the spec (84.9%)");
     assert_eq!(lines[6], "not described: 0x2d..0x35 (8 bytes)");
     // A range.

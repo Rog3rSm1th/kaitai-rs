@@ -515,8 +515,51 @@ types:
         type: u4
 ```
 
+Arguments are expressions: `xor(key)` with a key read before, `xor(key +
+1)`. To transform only some cases of a switch-on, give those cases a type
+that holds the processed field:
+
+```yaml
+meta:
+  id: process_some_cases
+  endian: be
+seq:
+  - id: key
+    type: u1
+  - id: records
+    type: record
+    repeat: eos
+types:
+  record:
+    seq:
+      - id: kind
+        type: u1
+      - id: len_body
+        type: u2
+      - id: body
+        size: len_body
+        type:
+          switch-on: kind
+          cases:
+            1: plain_body
+            2: hidden_body       # this one is xored
+  plain_body:
+    seq:
+      - id: text
+        type: str
+        size-eos: true
+        encoding: ASCII
+  hidden_body:
+    seq:
+      - id: payload
+        size-eos: true
+        process: xor(_root.key)
+        type: plain_body         # parsed from the unxored bytes
+```
+
 Offsets inside processed data are not offsets in the file: `kaitai hex`
-shows the processed field as one block.
+shows the processed field as one block, and `kaitai tree --flat` gives its
+fields a type but no offset.
 
 ## Imports
 

@@ -6,6 +6,7 @@ mod checksum;
 mod hex;
 mod identify;
 mod path;
+mod peek;
 mod render;
 
 use std::io::{IsTerminal, Write};
@@ -19,6 +20,7 @@ const USAGE: &str = "\
 usage: kaitai <file>...          what each file is, with its key facts
        kaitai tree <file>        its structure, field by field
        kaitai hex <file>         its bytes, colored and named by field
+       kaitai peek <file>        bytes read every way: numbers, dates, text, xor (-s, -l)
        kaitai get <file> <path>  one value (`ihdr.width`, `chunks[2]`, `chunks[type=iend]`)
        kaitai scan <file>        the files and compressed streams inside it
        kaitai check <spec.ksy>   errors and warnings of a spec, by line
@@ -40,9 +42,9 @@ options of `kaitai tree`:
   -a, --all           show every array element, full byte arrays, null fields
   -o, --offsets       show the byte range of each field
 
-options of `kaitai hex`:
+options of `kaitai hex` and `kaitai peek`:
   -s, --start <n>     from offset <n> (decimal, or hex with 0x)
-  -l, --length <n>    only <n> bytes
+  -l, --length <n>    only <n> bytes (peek: 16 by default)
   -a, --all           every line, even inside long fields
   The bytes no field describes are dim, and listed at the end.
 
@@ -71,6 +73,7 @@ enum Command {
     Identify,
     Tree,
     Hex,
+    Peek,
     Get,
     Scan,
     Check,
@@ -119,6 +122,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     a.command = match it.peek().map(String::as_str) {
         Some("tree") => Command::Tree,
         Some("hex") => Command::Hex,
+        Some("peek") => Command::Peek,
         Some("get") => Command::Get,
         Some("scan") => Command::Scan,
         Some("check") => Command::Check,
@@ -187,11 +191,11 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                 a.raw = true;
             }
             "-s" | "--start" => {
-                only(&arg, &[Command::Hex])?;
+                only(&arg, &[Command::Hex, Command::Peek])?;
                 a.start = number(&value(&arg)?).ok_or("--start expects a number")?;
             }
             "-l" | "--length" => {
-                only(&arg, &[Command::Hex])?;
+                only(&arg, &[Command::Hex, Command::Peek])?;
                 a.length = Some(number(&value(&arg)?).ok_or("--length expects a number")?);
             }
             "-x" | "--extract" => {
@@ -226,7 +230,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         (_, 0) => return Err("no file given".into()),
         (Command::Get, 1) => return Err("no path given: `kaitai get <file> <path>`".into()),
         (Command::Get, 2)
-        | (Command::Tree | Command::Hex | Command::Scan | Command::Check, 1)
+        | (Command::Tree | Command::Hex | Command::Peek | Command::Scan | Command::Check, 1)
         | (Command::Identify, _) => {}
         (Command::Get, _) => return Err(format!("unexpected argument `{}`", a.files[2])),
         (_, _) => return Err(format!("one file at a time (unexpected `{}`)", a.files[1])),
@@ -297,7 +301,7 @@ fn run() -> ExitCode {
         }
         Command::Check => return check(&args.files[0]),
         Command::Identify => return identify_all(&args, color),
-        Command::Tree | Command::Hex | Command::Get | Command::Scan => {}
+        Command::Tree | Command::Hex | Command::Peek | Command::Get | Command::Scan => {}
     }
     let file = &args.files[0];
     let path = Path::new(file);
@@ -310,6 +314,11 @@ fn run() -> ExitCode {
     };
     if args.command == Command::Scan {
         return scan(&args, file, &data);
+    }
+    if args.command == Command::Peek {
+        let style = render::Style { color, all: false, offsets: false };
+        print!("{}", peek::peek(&data, args.start, args.length.unwrap_or(peek::DEFAULT_LEN), &style));
+        return ExitCode::SUCCESS;
     }
     let mut ctx = if args.command == Command::Hex {
         // Every field's bytes: instances included, every element.
@@ -591,6 +600,9 @@ fn identify_all(args: &Args, color: bool) -> ExitCode {
             parts.push(style.dim(&identify::size(data.len() as u64)));
         }
         let mut line = format!("{}  {}", style.name(&pad(file, width)), parts.join(&style.dim(" · ")));
+        if id.id == "data" && id.inside.is_empty() && id.damaged.is_empty() {
+            line.push_str(&style.dim(" → kaitai hex (a format to find out: kaitai guide)"));
+        }
         for (fid, e) in &id.damaged {
             line.push_str(&format!("\n{}  {}", pad("", width), style.error(&format!("not a valid {fid}: {e}"))));
         }

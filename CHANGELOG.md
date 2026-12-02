@@ -24,6 +24,16 @@
   `kaitai guide ksy [topic]` prints it, or its sections about a topic. A test
   compiles each of its specs.
 - `kaitai check` leaves out the warnings of imported specs.
+- `kaitai peek`: some bytes read every common way (integers and floats in
+  both byte orders, possible offsets and lengths, Unix dates, text in ASCII,
+  UTF-8 and UTF-16, one-byte xor keys ranked by how much they give words).
+- From a second agent's try (three files of a format with bit fields and
+  versions): conditional (`if:`) and bit fields have their type in trees
+  (`u4be`, `b1`; the Web IDE edits only the types it can encode); `kaitai
+  hex` names the fields of one byte together (`flags.{a,b,c}`) and says
+  `+N more (-a)`; floats always have a decimal point; `kaitai FILE` points
+  to `kaitai hex` for data; the guide shows expressions as `process`
+  arguments and how to process some cases of a switch-on only.
 - From an AI agent's first try at an unknown format with the CLI alone:
   `kaitai scan -x` also writes the inflated content of zlib and gzip streams
   (`<offset>.inflated`); `kaitai FILE` and `kaitai hex` tell a trailing

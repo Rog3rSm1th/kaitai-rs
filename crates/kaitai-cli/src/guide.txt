@@ -27,7 +27,13 @@ their output is meant to be read by people and by programs alike.
                                     file the spec describes, and its gaps
      kaitai hex -s 0x400 -l 64 FILE one range
      kaitai hex --json FILE         fields and gaps, as data
+     kaitai peek -s 0x27 -l 8 FILE  some bytes read every way: u2..u8 and
+                                    floats in both orders (and which could
+                                    be an offset or a length), Unix dates,
+                                    ASCII/UTF-16 text, one-byte xor keys
    Gaps are where to look: padding, data the spec skips, or appended files.
+   Several samples of a format: their differences are the fields; what is
+   the same in all is magic, version or flags.
 
 4. Is there more inside?
      kaitai scan FILE               files and zlib/gzip streams inside, by offset
