@@ -11,6 +11,13 @@
   it starts, the bytes no field describes, and how much of the file the spec
   describes.
 - `kaitai tree` leaves out absent (`null`) fields, unless `--all`.
+- For agents (and scripts): `kaitai tree --flat` (one line per value: `path =
+  value  [type @offset+size]`), `kaitai get <file> <path>` (one value; `--raw`:
+  its bytes; a wrong path lists the fields there), `kaitai check <spec>`
+  (errors as `file:line:col`), `kaitai guide` (the method), and a skill in
+  `skills/kaitai`. With `-k`, where parsing stops: offset and field.
+  `kaitai hex` shows raw bytes when no spec applies.
+- `Value::to_json_at`: the JSON of a value with its span.
 - Trees give the byte range of instances read from the data: bytes and
   strings (`Ctx::span_of`), structs, switch-ons (`_span()` of their enums),
   under `if:` too. The Web IDE's coverage map counts them, when instances are

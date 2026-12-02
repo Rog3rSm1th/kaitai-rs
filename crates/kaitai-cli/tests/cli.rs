@@ -94,7 +94,10 @@ fn shows_a_tree() {
     std::fs::write(&ksy, "meta: {id: t, endian: be}\nseq:\n  - {id: magic, size: 8}\n  - {id: len, type: u4}\n  - {id: rest, size: 100}\n").unwrap();
     let (code, out, err) = kaitai(&["tree", "-k", ksy.to_str().unwrap(), f]);
     assert_eq!(code, 1, "{out}");
-    assert!(out.contains("len: 13 (0xd)") && err.contains("parsing stopped (at offset 0xc)"), "{out}{err}");
+    assert!(
+        out.contains("len: 13 (0xd)") && err.contains("parsing stopped (at offset 0xc, after `len`)"),
+        "{out}{err}"
+    );
     // A file named like a command.
     std::fs::write(dir.join("tree"), b"x").unwrap();
     let o = Command::new(env!("CARGO_BIN_EXE_kaitai")).arg("./tree").current_dir(&dir).output().unwrap();
@@ -138,6 +141,51 @@ fn dumps_bytes() {
 }
 
 #[test]
+fn commands_for_agents() {
+    let dir = std::env::temp_dir().join(format!("kaitai-cli-agents-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a.png");
+    std::fs::write(&file, png()).unwrap();
+    let f = file.to_str().unwrap();
+
+    // One line per value, paths in full.
+    let (code, out, _) = kaitai(&["tree", "--flat", f]);
+    assert_eq!(code, 0);
+    assert!(out.starts_with("# ") && out.contains("\nihdr.width = 1  [u4be @0x10+4]\n"), "{out}");
+    assert!(out.contains("ihdr.color_type = truecolor_alpha (6)  [u1 @0x19+1]") && !out.contains('─'), "{out}");
+    // One value.
+    assert_eq!(kaitai(&["get", f, "ihdr.width"]).1, "1\n");
+    assert_eq!(kaitai(&["get", f, "ihdr.color_type"]).1, "truecolor_alpha\n");
+    assert_eq!(kaitai(&["get", f, "chunks.0.type_raw"]), kaitai(&["get", f, "chunks[0].type_raw"]));
+    assert_eq!(kaitai(&["get", f, "chunks[0].type_raw"]).1, "49 45 4e 44\n");
+    assert!(kaitai(&["get", f, "ihdr"]).1.starts_with("ihdr.width = 1  [u4be @0x10+4]\n"));
+    assert_eq!(kaitai(&["get", "--raw", f, "ihdr.width"]).1, "\0\0\0\x01");
+    assert_eq!(kaitai(&["get", "--json", f, "ihdr.width"]).1, "{\"s\":[16,20],\"k\":\"int\",\"v\":\"1\"}\n");
+    let (code, _, err) = kaitai(&["get", f, "ihdr.colour"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("no field `colour`; fields: width, height, bit_depth, color_type"), "{err}");
+    assert_eq!(kaitai(&["get", f]).0, 2);
+
+    // Specs: errors by line, and where parsing stops.
+    let bad = dir.join("bad.ksy");
+    std::fs::write(&bad, "meta:\n  id: t\nseq:\n  - id: magic\n    size: 8\n  - id: len\n    type: u4\n").unwrap();
+    let (code, out, _) = kaitai(&["check", bad.to_str().unwrap()]);
+    assert_eq!(code, 1);
+    assert!(out.contains("bad.ksy:6:3: error: t: seq[1] `len`: `u4` has no endianness"), "{out}");
+    let spec = dir.join("t.ksy");
+    std::fs::write(&spec, "meta: {id: t, endian: be}\nseq:\n  - {id: magic, size: 8}\n  - {id: len, type: u4}\n  - {id: rest, size: 100}\n").unwrap();
+    let (code, out, _) = kaitai(&["check", spec.to_str().unwrap()]);
+    assert_eq!((code, out.ends_with("t.ksy: ok\n")), (0, true), "{out}");
+    let (code, _, err) = kaitai(&["tree", "--flat", "-k", spec.to_str().unwrap(), f]);
+    assert_eq!(code, 1);
+    assert!(err.contains("parsing stopped (at offset 0xc, after `len`)"), "{err}");
+
+    let (code, out, _) = kaitai(&["guide"]);
+    assert!(code == 0 && out.starts_with("How to study a file with kaitai") && out.contains("kaitai check my.ksy"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn usage() {
     let (code, out, _) = kaitai(&["formats"]);
     assert_eq!(code, 0);
@@ -156,6 +204,9 @@ fn usage() {
         &["-i", "x"],
         &["scan", "--format", "png", "x"],
         &["formats", "x"],
+        &["guide", "x"],
+        &["get", "a", "b", "c"],
+        &["tree", "--raw", "x"],
     ] {
         assert_eq!(kaitai(bad).0, 2, "{bad:?}");
     }

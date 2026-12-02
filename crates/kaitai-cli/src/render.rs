@@ -53,6 +53,11 @@ pub fn tree(v: &Value, style: &Style) -> String {
     out
 }
 
+/// Of one size in a list: numbers, not strings or bytes.
+fn fixed(v: &Value) -> bool {
+    matches!(v, Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Enum { .. } | Value::More(_))
+}
+
 fn is_scalar(v: &Value) -> bool {
     !matches!(v, Value::Struct(_) | Value::List(_))
 }
@@ -161,6 +166,103 @@ fn children(v: &Value, prefix: &str, style: &Style, out: &mut String) {
     }
 }
 
+/// The tree as one line per value, for reading by tools and agents:
+/// `ihdr.width = 24 (0x18)  [u4be @0x10+4]`, paths in full (as `kaitai get`
+/// takes them), no drawing.
+pub fn flat(v: &Value, path: &str, style: &Style) -> String {
+    let mut out = String::new();
+    flat_into(v, path, None, "", false, style, &mut out);
+    out
+}
+
+fn flat_into(
+    v: &Value,
+    path: &str,
+    span: Option<(usize, usize)>,
+    ty: &str,
+    instance: bool,
+    style: &Style,
+    out: &mut String,
+) {
+    let join = |name: &str| if path.is_empty() { name.to_string() } else { format!("{path}.{name}") };
+    match v {
+        Value::Struct(Struct { fields, type_name, .. }) if !fields.is_empty() || path.is_empty() => {
+            for f in fields {
+                if !style.all && matches!(f.value, Value::Null) {
+                    continue;
+                }
+                let inst = matches!(f.kind, FieldKind::Instance);
+                flat_into(&f.value, &join(f.name), f.span, f.ty, inst, style, out);
+            }
+            if fields.is_empty() {
+                let _ = writeln!(out, "{} = {}", style.name("(root)"), style.ty(type_name));
+            }
+        }
+        Value::List(items) if !(items.iter().all(is_scalar) && items.len() <= 16) => {
+            // Numbers of one size each: where each one is.
+            let total = items.iter().map(|it| if let Value::More(n) = it { *n } else { 1 }).sum::<usize>();
+            let size = match span {
+                Some((s, e)) if total > 0 && (e - s) % total == 0 && items.iter().all(fixed) => {
+                    Some((s, (e - s) / total))
+                }
+                _ => None,
+            };
+            for (i, it) in items.iter().enumerate() {
+                match it {
+                    Value::More(n) => {
+                        let _ = writeln!(out, "{}", style.dim(&format!("{path}[{i}..] … {n} more (--all)")));
+                    }
+                    Value::Struct(s) => flat_into(it, &format!("{path}[{i}]"), s.span, "", instance, style, out),
+                    _ => {
+                        let (at, t) = match size {
+                            Some((s, n)) => (Some((s + i * n, s + (i + 1) * n)), ty),
+                            None => (None, ""),
+                        };
+                        flat_into(it, &format!("{path}[{i}]"), at, t, instance, style, out)
+                    }
+                }
+            }
+        }
+        _ => {
+            let ty = match (ty, v) {
+                ("", Value::Bytes { .. }) => "bytes",
+                ("", Value::Str(_)) => "str",
+                ("", Value::Struct(s)) => s.type_name,
+                (t, _) => t,
+            };
+            let mut what = Vec::new();
+            if !ty.is_empty() {
+                what.push(ty.to_string());
+            }
+            if let Some((s, e)) = span {
+                what.push(format!("@{s:#x}+{}", e - s));
+            }
+            if instance {
+                what.push("instance".into());
+            }
+            let what = if what.is_empty() { String::new() } else { style.dim(&format!("  [{}]", what.join(" "))) };
+            let _ = writeln!(out, "{} = {}{what}", style.name(path), summary(v, style));
+        }
+    }
+}
+
+/// A scalar as a program would want it: `24`, `truecolor`, the full hex of
+/// bytes, a string unquoted; `None` for containers.
+pub fn plain(v: &Value) -> Option<String> {
+    Some(match v {
+        Value::Int(i) => i.to_string(),
+        Value::Float(f) => f.to_string(),
+        Value::Bool(b) => b.to_string(),
+        Value::Str(s) => s.clone(),
+        Value::Bytes { head, .. } => head.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" "),
+        Value::Enum { name: Some(n), .. } => n.to_string(),
+        Value::Enum { name: None, value } => value.to_string(),
+        Value::Null => "null".into(),
+        Value::Error(e) => format!("error: {e}"),
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,6 +293,13 @@ mod tests {
                 field("small", FieldKind::Seq, Value::List(vec![Value::Int(1), Value::Int(2)])),
                 field("structs", FieldKind::Processed, Value::List(vec![inner.clone(), Value::More(5)])),
                 field("n", FieldKind::Seq, Value::Null),
+                Field {
+                    name: "many",
+                    kind: FieldKind::Seq,
+                    value: Value::List((0..18).map(Value::Int).collect()),
+                    span: Some((0, 36)),
+                    ty: "u2le",
+                },
                 field("err", FieldKind::Instance, Value::Error("boom".into())),
                 field("deep", FieldKind::Seq, Value::Truncated),
                 field("ctx", FieldKind::Instance, Value::NeedsContext),
@@ -217,6 +326,28 @@ mod tests {
         ] {
             assert!(out.contains(part), "{part:?} not in\n{out}");
         }
+        let flat = flat(&root, "", &Style { color: false, all: false, offsets: false });
+        for part in [
+            "big = 255 (0xff)  [@0x0+4]\n",
+            "f = 0.5  [@0x0+4]\n",
+            "b = true  [@0x0+4 instance]\n",
+            "text = 68 65 6c 6c 6f 20 77 6f 72 6c 64 2c 20 74 68 69 … \"hello world, thi\" (40 bytes)  [bytes @0x0+4]\n",
+            "e = png (1)  [@0x0+4]\n",
+            "small = [1, 2]  [@0x0+4]\n",
+            "structs[0].x = -3  [@0x0+4]\n",
+            "structs[1..] … 5 more (--all)\n",
+            "many[1] = 1  [u2le @0x2+2]\n",
+            "many[17] = 17 (0x11)  [u2le @0x22+2]\n",
+            "err = error: boom  [@0x0+4 instance]\n",
+        ] {
+            assert!(
+                flat.contains(part),
+                "{part:?} not in\n{flat}"
+            );
+        }
+        assert!(!flat.contains("n = null") && !flat.contains('─'));
+        assert_eq!(plain(&Value::Bytes { len: 2, head: vec![1, 0xab] }).as_deref(), Some("01 ab"));
+        assert_eq!(plain(&Value::Enum { name: Some("rgb"), value: 2 }).as_deref(), Some("rgb"));
         let colored = tree(&root, &Style { color: true, all: true, offsets: false });
         assert!(colored.contains("\x1b[36mbig\x1b[0m") && !colored.contains("@0x"));
         assert!(colored.contains(&"x".repeat(130)));

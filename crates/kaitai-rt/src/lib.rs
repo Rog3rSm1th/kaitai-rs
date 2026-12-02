@@ -1507,8 +1507,14 @@ pub mod tree {
         /// "ty"?, "node"}]`, `ty`: see [`Field::ty`]), `list` (`v`: nodes), `null`, `error` (`v`),
         /// `truncated`, `context` and `more` (`v`: elements left out).
         pub fn to_json(&self) -> String {
+            self.to_json_at(None)
+        }
+
+        /// [`Value::to_json`] of a value read from `span` (that of its
+        /// field): its `s` is the span.
+        pub fn to_json_at(&self, span: Option<(usize, usize)>) -> String {
             let mut out = String::new();
-            json_node(self, None, &mut out);
+            json_node(self, span, &mut out);
             out
         }
     }

@@ -79,7 +79,7 @@ mapping, errors, options and the supported features.
 | Tool | What it does | Get it |
 |---|---|---|
 | **Web IDE** | write a spec and see a file parsed as you type | [online](https://rog3rsm1th.github.io/kaitai-rs/), or [download](https://github.com/Rog3rSm1th/kaitai-rs/releases) it to host it |
-| **`kaitai`** | shows any file of 182 formats; finds the files inside a file | [download](https://github.com/Rog3rSm1th/kaitai-rs/releases), or from source |
+| **`kaitai`** | says what files are, shows their fields and bytes, finds the files inside; made for agents too ([skill](skills/kaitai/SKILL.md)) | [download](https://github.com/Rog3rSm1th/kaitai-rs/releases), or from source |
 | **`ksc-rs`** | prints the Rust generated for a spec, or a diagram | `cargo install ksc-rs`, or [download](https://github.com/Rog3rSm1th/kaitai-rs/releases) |
 | **`kaitai-lsp`** | errors, documentation and completion in your editor ([setup](crates/kaitai-lsp/README.md)) | `cargo install kaitai-lsp`, or [download](https://github.com/Rog3rSm1th/kaitai-rs/releases) |
 | **Python** | the gallery, or any spec, from Python ([details](crates/kaitai-py/README.md)) | `pip install ./crates/kaitai-py`, from source |
@@ -115,7 +115,13 @@ $ kaitai tree -o icon.png           # the structure, field by field
 $ kaitai hex icon.png               # the bytes, named by field; those no field describes
 $ kaitai tree -k my.ksy file.bin    # with your own spec
 $ kaitai scan -x out/ firmware.bin  # the files and streams inside, extracted
+$ kaitai get icon.png ihdr.width     # one value
 ```
+
+For AI agents too: `kaitai tree --flat` gives one line per value (`ihdr.width =
+22  [u4be @0x10+4]`), `kaitai get` one value, `kaitai check` a spec's errors by
+line, and `kaitai guide` the method; [`skills/kaitai`](skills/kaitai/SKILL.md)
+is a skill to drop into an agent (`~/.claude/skills/` for Claude Code).
 
 ## Status
 

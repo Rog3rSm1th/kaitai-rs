@@ -431,6 +431,9 @@ kaitai tree -f zip file.jar     # with a gallery format (`kaitai formats` lists 
 kaitai tree --json file.png     # JSON (same format as Value::to_json)
 kaitai hex file.png             # its bytes, colored and named by field (see below)
 kaitai hex -s 0x100 -l 64 f.png # ... from 0x100, 64 bytes
+kaitai get file.png ihdr.width  # one value (see below)
+kaitai check my.ksy             # a spec's errors and warnings, by line
+kaitai guide                    # how to study a file with these commands
 kaitai scan firmware.bin        # what is inside (see below)
 kaitai scan -x out/ fw.bin      # ... and extract it to out/
 kaitai licenses                 # the licenses of the built-in formats
@@ -495,6 +498,42 @@ field shows its first and last lines (`-a`: all). `--json` prints `{"size",
 Exit codes: 0 ok, 1 a file cannot be read, not recognized (`tree`) or parse
 error, 2 usage error. A file named like a command is given as a path:
 `kaitai ./tree`.
+
+### For agents (and scripts)
+
+The commands work for people and programs alike; an agent can study a file
+with them alone (`kaitai guide` prints the method; [`skills/kaitai`](../skills/kaitai/SKILL.md)
+is the same as a skill to install, e.g. in `~/.claude/skills/`):
+
+```console
+$ kaitai tree --flat rgb.png | head -4
+# rgb.png: png - PNG (Portable Network Graphics) file (image/png.ksy)
+magic = 89 50 4e 47 0d 0a 1a 0a (8 bytes)  [bytes @0x0+8]
+ihdr_len = 13 (0xd)  [u4be @0x8+4]
+ihdr_type = 49 48 44 52 "IHDR" (4 bytes)  [bytes @0xc+4]
+$ kaitai get rgb.png ihdr.width
+24
+$ kaitai get rgb.png ihdr.colour
+kaitai: rgb.png: no field `colour`; fields: width, height, bit_depth, color_type, compression_method, filter_method, interlace_method (in `ihdr`)
+$ kaitai check my.ksy
+my.ksy:6:3: error: t: seq[1] `len`: `u4` has no endianness and `meta/endian` is missing
+$ kaitai tree --flat -k off.ksy rgb.png
+kaitai: rgb.png: parsing stopped (at offset 0x2a, after `chunks[1].type`): unexpected end of stream at position 42: 5749 byte(s) requested, 218 available
+```
+
+- `tree --flat`: one line per value, `path = value  [type @offset+size]`,
+  paths as `kaitai get` takes them; null fields left out (`--all`), long lists
+  cut (`items[32..] … 120 more (--all)`).
+- `get FILE PATH`: a value as is (`24`, `truecolor`, hex for bytes, a string
+  unquoted), a struct or list as flat lines; `--raw` writes the bytes it was
+  read from, `--json` its node with its span. Paths: `a.b`, `list[2]` or
+  `list.2` (no brackets for the shell), `list[field=value]` (first match;
+  `prefix*`). A wrong path says which fields exist there.
+- `check SPEC`: `file:line:col: error|warning: ...`, then `file: ok`; exit 1 on
+  errors. Imports resolve next to the spec, then in the gallery.
+- With `-k`, where parsing stops: the offset, and the field it is in or after.
+- `hex` works without a spec (raw bytes), and shows bytes no field describes
+  unless there are more than 4 KiB of them in a row.
 
 ### Scanning for embedded files
 

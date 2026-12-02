@@ -1,0 +1,42 @@
+---
+name: kaitai
+description: Identify binary files and study their structure with the `kaitai` CLI (kaitai-rs) - what a file is, its fields with offsets, single values, bytes not described, files hidden inside, and writing a .ksy spec for an unknown format. Use when asked what a file is, how a binary format is laid out, to extract a value or embedded file, or to reverse engineer a file format.
+---
+
+# kaitai
+
+`kaitai` knows the ~180 formats of the Kaitai Struct gallery (images, archives,
+executables, fonts, audio, filesystems, network captures...) and reads any
+other format from a `.ksy` spec. Run `kaitai guide` for the full method; in
+short:
+
+```sh
+kaitai FILE...                        # what each file is, key facts, what is inside
+kaitai tree --flat FILE               # one line per value: path = value  [type @offset+size]
+kaitai get FILE ihdr.width            # one value; chunks.2.body; 'chunks[type=iend]'
+kaitai get --raw FILE PATH > out.bin  # its bytes
+kaitai hex FILE                       # bytes named by field; then the gaps no field describes
+kaitai hex -s 0x400 -l 64 FILE        # a range (works without a spec too)
+kaitai scan FILE                      # files and zlib/gzip streams inside, by offset
+kaitai scan -x DIR FILE               # ... extracted
+kaitai check my.ksy                   # a spec's errors: my.ksy:LINE:COL
+kaitai hex -k my.ksy FILE             # what a spec reads, and what it does not
+```
+
+Working with it:
+
+- Prefer `tree --flat` and `get` to the drawn tree: full paths, offsets,
+  sizes, and fewer tokens. Long lists are cut (`items[32..] … 120 more
+  (--all)`): ask for elements with `get` instead of `--all`.
+- A wrong path answers with the fields that exist there.
+- Quote paths with brackets (`'chunks[0]'`), or write `chunks.0`.
+- `(by extension)` after a format means only the file name points to it.
+- For an unknown format: `kaitai hex FILE` (raw bytes), write a small spec,
+  `kaitai check`, then `kaitai hex -k spec.ksy FILE` and grow the spec where
+  the gaps are. When parsing stops, kaitai says at which offset and after
+  which field.
+- `--json` is available for `kaitai FILE...`, tree, hex, get and scan.
+- Exit codes: 0 ok, 1 failed, 2 usage error.
+
+Install: a binary from https://github.com/Rog3rSm1th/kaitai-rs/releases, or
+from a clone (with `--recursive`): `cargo install --path crates/kaitai-cli`.

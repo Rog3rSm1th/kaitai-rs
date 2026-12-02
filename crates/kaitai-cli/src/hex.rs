@@ -9,6 +9,9 @@ use kaitai_rt::tree::{Struct, Value};
 use crate::render::Style;
 
 const PER_LINE: usize = 16;
+/// Bytes no field describes are what one studies: shown, unless there are
+/// more than this in a row.
+const SHOWN_GAP: usize = 4096;
 /// Colors given to fields in turn (red is for errors, dim for the rest).
 const COLORS: [&str; 5] = ["36", "33", "35", "32", "34"];
 /// Characters of field names shown after a line, at most.
@@ -156,7 +159,8 @@ fn run(leaves: &[Leaf], line: usize, limit: usize) -> Option<(usize, String)> {
             let next = leaves.partition_point(|l| l.start < line);
             let end = leaves.get(next).map_or(usize::MAX, |l| l.start);
             let before = line == 0 || owner(leaves, line - 1).is_none();
-            (before && end >= line + PER_LINE).then(|| (last(end), "not described".to_string()))
+            let long = end.min(limit).saturating_sub(line) > SHOWN_GAP;
+            (before && long).then(|| (last(end), "not described".to_string()))
         }
     }
 }
@@ -433,10 +437,13 @@ mod tests {
         assert_eq!(lines.len(), 4, "{out}");
         assert!(lines[1].starts_with("00000010") && lines[1].ends_with("… big"));
         assert_eq!(lines[2].trim(), "… 208 more bytes of big");
-        // Not described either.
+        // Bytes not described are shown, unless there are many.
         let tree = st(vec![("a", Value::Int(0), Some((0, 2)))]);
         let out = dump(&data, &leaves(&tree, 0x100), &Options { range: 0..0x100, all: false }, &plain);
-        assert_eq!(out.lines().nth(2).unwrap().trim(), "… 208 more bytes not described");
+        assert_eq!(out.lines().count(), 16);
+        let big = vec![0u8; 0x2000];
+        let out = dump(&big, &leaves(&tree, 0x2000), &Options { range: 0..0x2000, all: false }, &plain);
+        assert_eq!(out.lines().nth(2).unwrap().trim(), "… 8144 more bytes not described");
         assert!(lines[3].starts_with("000000f0"));
         let all = dump(&data, &l, &Options { range: 0..0x100, all: true }, &plain);
         assert_eq!(all.lines().count(), 16);

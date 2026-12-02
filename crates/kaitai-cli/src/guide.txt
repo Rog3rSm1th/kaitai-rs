@@ -1,0 +1,81 @@
+How to study a file with kaitai
+
+kaitai knows the formats of the Kaitai Struct gallery (`kaitai formats`), and
+reads any other with a .ksy spec you write. Each step below is one command;
+their output is meant to be read by people and by programs alike.
+
+1. What is it?
+     kaitai FILE...
+   One line per file: the format and its key facts, what is hidden inside
+   (with offsets), and why a file with a known signature does not parse.
+   `(by extension)`: only the name points to that format, check it.
+
+2. How is it built?
+     kaitai tree --flat FILE        one line per value:
+                                    path = value  [type @offset+size]
+     kaitai tree --flat -i FILE     also instances (values read elsewhere)
+     kaitai get FILE PATH           one value: ihdr.width, chunks.2.body,
+                                    'chunks[type=iend]' (first match),
+                                    'segments[marker=sof*]' (prefix)
+     kaitai get --raw FILE PATH > out.bin    the bytes of a value
+   Quote paths with brackets: shells expand them. `chunks.2` = `chunks[2]`.
+   A wrong path says which fields exist there. Long lists are cut:
+   `items[32..] … 120 more (--all)`.
+
+3. What do the bytes say?
+     kaitai hex FILE                bytes named by field, then how much of the
+                                    file the spec describes, and its gaps
+     kaitai hex -s 0x400 -l 64 FILE one range
+     kaitai hex --json FILE         fields and gaps, as data
+   Gaps are where to look: padding, data the spec skips, or appended files.
+
+4. Is there more inside?
+     kaitai scan FILE               files and zlib/gzip streams inside, by offset
+     kaitai scan -x DIR FILE        extract them, then start again at step 1
+
+5. An unknown format: write a spec, check it, compare.
+     kaitai check my.ksy            errors and warnings as my.ksy:LINE:COL
+     kaitai hex -k my.ksy FILE      what the spec reads, and what it does not
+     kaitai tree --flat -k my.ksy FILE
+   When parsing stops, kaitai says at which offset and after which field.
+   Start small and grow the spec where the gaps are:
+
+     meta:
+       id: my_format
+       endian: le          # or be
+     seq:
+       - id: magic
+         contents: [0x4d, 0x59]      # fixed bytes: checked
+       - id: version
+         type: u2
+       - id: num_entries
+         type: u4
+       - id: entries
+         type: entry
+         repeat: expr
+         repeat-expr: num_entries
+       - id: rest
+         size-eos: true              # everything left: refine it later
+     types:
+       entry:
+         seq:
+           - id: name
+             type: strz              # NUL-terminated
+             encoding: UTF-8
+           - id: len_data
+             type: u4
+           - id: data
+             size: len_data
+     instances:
+       footer:                       # read at an offset, not in sequence
+         pos: _io.size - 8
+         size: 8
+
+   Types: u1 u2 u4 u8, s1..s8, f4 f8 (with le/be, or meta/endian), b1..b64
+   (bits), str/strz with `encoding`, bytes with `size` or `size-eos`. A gallery
+   spec can be imported (`meta: {imports: [/image/png]}`) and used as a type.
+   Kaitai Struct's reference: https://doc.kaitai.io/user_guide.html
+
+Exit codes: 0 ok, 1 a file or spec failed, 2 usage error. Colors are only
+used on a terminal (`--color never` to be sure). `--json` is available for
+`kaitai FILE...`, tree, hex, get and scan.

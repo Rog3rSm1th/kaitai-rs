@@ -407,46 +407,8 @@ fn scalar(v: &Value, names: &[(&str, &str)]) -> Option<String> {
     })
 }
 
-/// One step of a path: `name`, `name[3]`, `name[field=value]`.
-fn step<'a>(v: &'a Value, seg: &str) -> Option<&'a Value> {
-    let (name, sel) = match seg.split_once('[') {
-        Some((n, s)) => (n, Some(s.strip_suffix(']')?)),
-        None => (seg, None),
-    };
-    let Value::Struct(s) = v else { return None };
-    let v = &s.fields.iter().find(|f| f.name == name)?.value;
-    match sel {
-        None => Some(v),
-        Some(sel) => {
-            let Value::List(items) = v else { return None };
-            match sel.parse::<usize>() {
-                Ok(i) => items.get(i).filter(|v| !matches!(v, Value::More(_))),
-                Err(_) => items.iter().find(|it| matches(it, sel)),
-            }
-        }
-    }
-}
-
-/// Whether a list element has `field=value` (enum name, `prefix*`, or number).
-fn matches(item: &Value, sel: &str) -> bool {
-    let Some((field, want)) = sel.split_once('=') else { return false };
-    let Value::Struct(s) = item else { return false };
-    let Some(f) = s.fields.iter().find(|f| f.name == field) else { return false };
-    let text = match &f.value {
-        Value::Enum { name: Some(n), .. } => n.to_string(),
-        Value::Enum { name: None, value } => value.to_string(),
-        Value::Int(i) => i.to_string(),
-        Value::Str(s) => s.clone(),
-        _ => return false,
-    };
-    match want.strip_suffix('*') {
-        Some(prefix) => text.starts_with(prefix),
-        None => text == want,
-    }
-}
-
 fn get<'a>(tree: &'a Value, path: &str) -> Option<&'a Value> {
-    path.split('.').try_fold(tree, step).filter(|v| !matches!(v, Value::Null | Value::Error(_)))
+    crate::path::resolve(tree, path).ok().map(|f| f.value).filter(|v| !matches!(v, Value::Null | Value::Error(_)))
 }
 
 /// Elements of the list at `path`; with a `[field=value]` at its end, those
@@ -458,7 +420,7 @@ fn count(tree: &Value, path: &str) -> Option<u128> {
     };
     let Value::List(items) = get(tree, base)? else { return None };
     let n = match sel {
-        Some(sel) => items.iter().filter(|it| matches(it, sel)).count(),
+        Some(sel) => items.iter().filter(|it| crate::path::matches(it, sel)).count(),
         None => items.iter().map(|it| if let Value::More(n) = it { *n } else { 1 }).sum(),
     };
     Some(n as u128)

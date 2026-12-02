@@ -4,6 +4,7 @@
 
 mod hex;
 mod identify;
+mod path;
 mod render;
 
 use std::io::{IsTerminal, Write};
@@ -17,17 +18,21 @@ const USAGE: &str = "\
 usage: kaitai <file>...          what each file is, with its key facts
        kaitai tree <file>        its structure, field by field
        kaitai hex <file>         its bytes, colored and named by field
+       kaitai get <file> <path>  one value (`ihdr.width`, `chunks[2]`, `chunks[type=iend]`)
        kaitai scan <file>        the files and compressed streams inside it
+       kaitai check <spec.ksy>   errors and warnings of a spec, by line
        kaitai formats            the formats kaitai knows
+       kaitai guide              how to study an unknown file with these commands
        kaitai licenses           the licenses of these formats
 
-options of `kaitai <file>...`, `kaitai tree` and `kaitai hex`:
+options of `kaitai <file>...`, `tree`, `hex` and `get`:
   -f, --format <id>   use this format instead of detecting it (see `kaitai formats`)
   -k, --ksy <spec>    use this .ksy spec (interpreted; imports are looked up next
                       to it, then in the gallery)
       --json          print JSON
 
 options of `kaitai tree`:
+      --flat          one line per value: `path = value  [type @offset+size]`
   -i, --instances     also evaluate instances (values computed from others)
   -d, --depth <n>     expand nested structs down to depth <n> (default 64)
   -a, --all           show every array element, full byte arrays, null fields
@@ -39,6 +44,9 @@ options of `kaitai hex`:
   -a, --all           every line, even inside long fields
   The bytes no field describes are dim, and listed at the end.
 
+options of `kaitai get`:
+      --raw           write the bytes the value was read from
+
 options of `kaitai scan`:
   -x, --extract <dir> write what is found to <dir>
       --json          print JSON
@@ -49,13 +57,20 @@ options of `kaitai scan`:
 
 A file named like a command is given as a path: `kaitai ./tree`.";
 
+/// `kaitai guide`: how to study a file with these commands, for people and
+/// agents alike.
+const GUIDE: &str = include_str!("guide.txt");
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Command {
     Identify,
     Tree,
     Hex,
+    Get,
     Scan,
+    Check,
     Formats,
+    Guide,
     Licenses,
 }
 
@@ -73,6 +88,8 @@ struct Args {
     extract: Option<String>,
     start: usize,
     length: Option<usize>,
+    flat: bool,
+    raw: bool,
 }
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
@@ -90,12 +107,17 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         extract: None,
         start: 0,
         length: None,
+        flat: false,
+        raw: false,
     };
     let mut it = args.into_iter().peekable();
     a.command = match it.peek().map(String::as_str) {
         Some("tree") => Command::Tree,
         Some("hex") => Command::Hex,
+        Some("get") => Command::Get,
         Some("scan") => Command::Scan,
+        Some("check") => Command::Check,
+        Some("guide") => Command::Guide,
         Some("formats") => Command::Formats,
         Some("licenses") => Command::Licenses,
         _ => Command::Identify,
@@ -122,17 +144,17 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         match arg.as_str() {
             "--" => paths_only = true,
             "-f" | "--format" => {
-                only(&arg, &[Command::Identify, Command::Tree, Command::Hex])?;
+                only(&arg, &[Command::Identify, Command::Tree, Command::Hex, Command::Get])?;
                 let id = value(&arg)?;
                 let f = kaitai_formats::find(&id).ok_or(format!("unknown format `{id}` (see `kaitai formats`)"))?;
                 a.format = Some(f);
             }
             "-k" | "--ksy" => {
-                only(&arg, &[Command::Identify, Command::Tree, Command::Hex])?;
+                only(&arg, &[Command::Identify, Command::Tree, Command::Hex, Command::Get])?;
                 a.ksy = Some(value(&arg)?);
             }
             "--json" => {
-                only(&arg, &[Command::Identify, Command::Tree, Command::Hex, Command::Scan])?;
+                only(&arg, &[Command::Identify, Command::Tree, Command::Hex, Command::Get, Command::Scan])?;
                 a.json = true;
             }
             "-i" | "--instances" => {
@@ -150,6 +172,14 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "-o" | "--offsets" => {
                 only(&arg, &[Command::Tree])?;
                 a.offsets = true;
+            }
+            "--flat" => {
+                only(&arg, &[Command::Tree])?;
+                a.flat = true;
+            }
+            "--raw" => {
+                only(&arg, &[Command::Get])?;
+                a.raw = true;
             }
             "-s" | "--start" => {
                 only(&arg, &[Command::Hex])?;
@@ -183,10 +213,16 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         }
     }
     match (a.command, a.files.len()) {
-        (Command::Formats | Command::Licenses, 0) => {}
-        (Command::Formats | Command::Licenses, _) => return Err(format!("unexpected argument `{}`", a.files[0])),
+        (Command::Formats | Command::Licenses | Command::Guide, 0) => {}
+        (Command::Formats | Command::Licenses | Command::Guide, _) => {
+            return Err(format!("unexpected argument `{}`", a.files[0]))
+        }
         (_, 0) => return Err("no file given".into()),
-        (Command::Tree | Command::Hex | Command::Scan, 1) | (Command::Identify, _) => {}
+        (Command::Get, 1) => return Err("no path given: `kaitai get <file> <path>`".into()),
+        (Command::Get, 2)
+        | (Command::Tree | Command::Hex | Command::Scan | Command::Check, 1)
+        | (Command::Identify, _) => {}
+        (Command::Get, _) => return Err(format!("unexpected argument `{}`", a.files[2])),
         (_, _) => return Err(format!("one file at a time (unexpected `{}`)", a.files[1])),
     }
     Ok(a)
@@ -240,8 +276,13 @@ fn run() -> ExitCode {
             formats();
             return ExitCode::SUCCESS;
         }
+        Command::Guide => {
+            print!("{GUIDE}");
+            return ExitCode::SUCCESS;
+        }
+        Command::Check => return check(&args.files[0]),
         Command::Identify => return identify_all(&args, color),
-        Command::Tree | Command::Hex | Command::Scan => {}
+        Command::Tree | Command::Hex | Command::Get | Command::Scan => {}
     }
     let file = &args.files[0];
     let path = Path::new(file);
@@ -258,6 +299,8 @@ fn run() -> ExitCode {
     let mut ctx = if args.command == Command::Hex {
         // Every field's bytes: instances included, every element.
         Ctx { instances: true, max_bytes: 0, ..Ctx::default() }
+    } else if args.command == Command::Get {
+        Ctx { instances: true, depth: args.depth, max_bytes: usize::MAX, ..Ctx::default() }
     } else {
         Ctx {
             instances: args.instances,
@@ -267,7 +310,16 @@ fn run() -> ExitCode {
             ..Ctx::default()
         }
     };
-    let Some(parsed) = parse_file(&args, file, &data, &mut ctx) else { return ExitCode::FAILURE };
+    let parsed = match parse_file(&args, file, &data, &mut ctx) {
+        Some(p) => p,
+        // The bytes of an unknown file are what one studies first.
+        None if args.command == Command::Hex && args.ksy.is_none() && args.format.is_none() => {
+            eprintln!("kaitai: {file}: no spec, raw bytes (write one, then `kaitai hex -k spec.ksy`)");
+            let tree = Value::Struct(kaitai_rt::tree::Struct { type_name: "", fields: Vec::new(), span: None });
+            Parsed { header: format!("{file}: no spec"), tree, stopped: None }
+        }
+        None => return ExitCode::FAILURE,
+    };
     let mut out = std::io::stdout().lock();
     let style = render::Style { color, all: args.all, offsets: args.offsets };
     if args.command == Command::Hex {
@@ -281,8 +333,37 @@ fn run() -> ExitCode {
             let _ = write!(out, "{}", hex::dump(&data, &leaves, &opts, &style));
             let _ = writeln!(out, "{}", hex::summary(&leaves, data.len(), &style));
         }
+    } else if args.command == Command::Get {
+        let found = match path::resolve(&parsed.tree, &args.files[1]) {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("kaitai: {file}: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        if args.raw {
+            let Some((s, e)) = found.span else {
+                eprintln!("kaitai: {file}: `{}` was not read from the file as such", args.files[1]);
+                return ExitCode::FAILURE;
+            };
+            let _ = out.write_all(&data[s..e]);
+        } else if args.json {
+            let _ = writeln!(out, "{}", found.value.to_json_at(found.span));
+        } else {
+            match render::plain(found.value) {
+                Some(v) => {
+                    let _ = writeln!(out, "{v}");
+                }
+                None => {
+                    let _ = write!(out, "{}", render::flat(found.value, &args.files[1], &style));
+                }
+            }
+        }
     } else if args.json {
         let _ = writeln!(out, "{}", parsed.tree.to_json());
+    } else if args.flat {
+        let _ = writeln!(out, "{}", style.dim(&format!("# {}", parsed.header)));
+        let _ = write!(out, "{}", render::flat(&parsed.tree, "", &style));
     } else {
         let _ = writeln!(out, "{}", style.header(&parsed.header));
         let _ = write!(out, "{}", render::tree(&parsed.tree, &style));
@@ -294,6 +375,49 @@ fn run() -> ExitCode {
             eprintln!("kaitai: {file}: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// `, in `x.y`` or `, after `x.y``: where an offset is among the fields read.
+fn where_in(tree: &Value, at: usize, len: usize) -> String {
+    let leaves = hex::leaves(tree, len);
+    if let Some(l) = leaves.iter().find(|l| l.start <= at && at < l.end) {
+        return format!(", in `{}`", l.path);
+    }
+    match leaves.iter().rev().find(|l| l.end <= at) {
+        Some(l) => format!(", after `{}`", l.path),
+        None => String::new(),
+    }
+}
+
+/// `kaitai check`: a spec's errors and warnings, as `file:line:col: ...`.
+fn check(ksy: &str) -> ExitCode {
+    let src = match std::fs::read_to_string(ksy) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("kaitai: cannot read {ksy}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let opts = kaitai_codegen::Options {
+        import_paths: vec!["/gallery".into()],
+        files: kaitai_formats::gallery_files(),
+        ..Default::default()
+    };
+    let (errors, warnings) = match kaitai_codegen::compile_str_at(&src, Path::new(ksy), &opts) {
+        Ok(out) => (Vec::new(), out.warnings),
+        Err(e) => (vec![e.0], Vec::new()),
+    };
+    let mut out = std::io::stdout().lock();
+    for (msg, what) in errors.iter().map(|m| (m, "error")).chain(warnings.iter().map(|m| (m, "warning"))) {
+        let (line, col) = kaitai_lsp::locate(&src, msg);
+        let _ = writeln!(out, "{ksy}:{}:{}: {what}: {msg}", line + 1, col + 1);
+    }
+    if errors.is_empty() {
+        let _ = writeln!(out, "{ksy}: ok{}", if warnings.is_empty() { "" } else { " (with warnings)" });
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }
 
@@ -567,7 +691,10 @@ fn interpret(file: &str, ksy: &str, data: &[u8], ctx: &mut Ctx) -> Option<Parsed
                 eprintln!("kaitai: warning: {w}");
             }
             let stopped = out.error.map(|e| {
-                let at = out.error_at.map(|p| format!(" (at offset {p:#x})")).unwrap_or_default();
+                let at = out
+                    .error_at
+                    .map(|p| format!(" (at offset {p:#x}{})", where_in(&out.tree, p, data.len())))
+                    .unwrap_or_default();
                 format!("parsing stopped{at}: {e}")
             });
             Some(Parsed { header: format!("{file}: {ksy}"), tree: out.tree, stopped })
