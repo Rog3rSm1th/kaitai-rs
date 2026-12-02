@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.1.3
+
+The `kaitai` CLI, for people and AI agents: what files are (like `file`),
+their fields and bytes, leads in files no spec describes, the writing of
+specs, and a guide built in. The crates change (byte ranges of instances and
+bit fields in trees, `Ctx::span_of`, `Value::to_json_at`, `Reader::bit_addr`)
+and are published again.
 
 - **Breaking**: `kaitai` has commands. `kaitai <file>...` says what each file
   is, like `file`: the format, its key facts (dimensions, architecture, sample
