@@ -45,6 +45,10 @@ pub fn hints(data: &[u8], all: bool, style: &Style) -> String {
     for (r, key, _) in &xored {
         starts.push((r.start, format!("text xored with {key:#04x}")));
     }
+    // Files and streams inside: offsets in a header point at them.
+    for e in kaitai_formats::scan(d).found {
+        starts.push((e.offset, format!("{} ({} bytes)", e.id, e.len)));
+    }
     let pointers = pointers(d, &starts, &pre);
     let lines = |v: &[(usize, String)]| v.iter().map(|(_, l)| l.clone()).collect::<Vec<_>>();
     section("strings with their length before them (u1, u2 or u4):", lines(&pre));
@@ -146,7 +150,13 @@ fn terminated(d: &[u8]) -> Vec<(usize, String)> {
         if printable(d[at]) && (at == 0 || !printable(d[at - 1])) {
             let end = at + d[at..].iter().take_while(|&&b| printable(b)).count();
             if texty(&d[at..end]) && d.get(end) == Some(&0) {
-                out.push((at, format!("{at:#x}: {} ({} bytes + NUL)", quote(&d[at..end]), end - at)));
+                // `NOTA 00 02` at the start: a magic then a big-endian
+                // version is as likely as a string and its NUL.
+                let or = match d.get(end + 1) {
+                    Some(&b) if b != 0 && at < 16 => format!(", or {} bytes then u2be {:#x} at {end:#x}", end - at, b),
+                    _ => String::new(),
+                };
+                out.push((at, format!("{at:#x}: {} ({} bytes + NUL{or})", quote(&d[at..end]), end - at)));
             }
             at = end.max(at + 1);
         } else {
@@ -198,6 +208,7 @@ fn utf16(d: &[u8]) -> Vec<(usize, String)> {
 /// bytes (one per offset).
 fn sizes(d: &[u8], size: usize) -> Vec<String> {
     let mut out = Vec::new();
+    let mut taken = 0;
     let tail = d.len().saturating_sub(64).max(4096.min(d.len()));
     for at in (0..d.len().min(4096)).chain(tail..d.len()) {
         for (n, name) in [(8usize, "u8"), (4, "u4"), (2, "u2")] {
@@ -207,9 +218,11 @@ fn sizes(d: &[u8], size: usize) -> Vec<String> {
                 let v = it.fold(0u64, |a, &x| (a << 8) | u64::from(x)) as usize;
                 // Random u2 are near any size: only an exact one counts.
                 let near = if n == 2 { v == size && v > 255 } else { v > 64 && v <= size && size - v <= 16 };
-                if near && !out.iter().any(|l: &String| l.starts_with(&format!("{at:#x}:"))) {
+                // One reading of some bytes (a u4be is a shifted u4le too).
+                if near && at >= taken {
                     let rel = if v == size { String::new() } else { format!(" - {}", size - v) };
                     out.push(format!("{at:#x}: {name}{order} {v} = file size{rel}"));
+                    taken = at + n;
                 }
             }
         }
@@ -321,12 +334,13 @@ fn xored(d: &[u8], noise: &[std::ops::Range<usize>]) -> Vec<(std::ops::Range<usi
             while r.start + 3 <= r.end && !word(r.start) {
                 r.start += 1;
             }
-            // A short first word (`Le chat`): after a byte that is not text.
+            // A short first word (`Le chat`): after a byte that is not a
+            // letter (a header ends right before it).
             let short = (1..=2).find(|&n| {
                 r.start > n
                     && d[r.start - 1] ^ k == b' '
                     && (r.start - 1 - n..r.start - 1).all(letter)
-                    && (r.start - 1 - n == 0 || !(d[r.start - 2 - n] ^ k).is_ascii_alphanumeric())
+                    && (r.start - 1 - n == 0 || !(d[r.start - 2 - n] ^ k).is_ascii_alphabetic())
             });
             if let Some(n) = short {
                 r.start -= n + 1;
@@ -390,15 +404,43 @@ fn pointers(d: &[u8], starts: &[(usize, String)], records: &[(usize, String)]) -
     // A format has one byte order: the one most pointers are in.
     let le = hits.iter().filter(|h| h.1 == "le").count();
     let order = if le * 2 >= hits.len() { "le" } else { "be" };
-    let mut out = Vec::new();
-    let mut last_end = 0;
-    for (at, o, v, what) in hits {
+    let mut kept: Vec<(usize, &str, usize, &String)> = Vec::new();
+    for h in hits {
         // Two readings of the same bytes: the first.
-        if o != order || at < last_end {
+        if h.1 != order || kept.last().is_some_and(|k| h.0 < k.0 + 4) {
             continue;
         }
-        last_end = at + 4;
-        out.push(format!("{at:#x}: u4{o} {v:#x} → {what}"));
+        kept.push(h);
+    }
+    let mut out: Vec<String> = kept.iter().map(|(at, o, v, what)| format!("{at:#x}: u4{o} {v:#x} → {what}")).collect();
+    // Pointers at a fixed stride are a table of records; a number of the
+    // header pointing at or just before the first is where it starts.
+    let ats: Vec<usize> = kept.iter().map(|k| k.0).collect();
+    let mut i = 0;
+    while i + 1 < ats.len() {
+        let stride = ats[i + 1] - ats[i];
+        let mut j = i + 1;
+        while j + 1 < ats.len() && ats[j + 1] - ats[j] == stride {
+            j += 1;
+        }
+        // Two may be chance: three at one stride are a table.
+        if (4..=256).contains(&stride) && j - i >= 2 {
+            let first = ats[i];
+            let start = (0..d.len().min(64).saturating_sub(3)).find_map(|h| {
+                let b = [d[h], d[h + 1], d[h + 2], d[h + 3]];
+                let v = if order == "le" { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) } as usize;
+                (v >= 16 && v <= first && first - v < stride).then_some((h, v))
+            });
+            let n = j - i + 1;
+            out.push(match start {
+                Some((h, v)) => format!(
+                    "{v:#x}: a table of {n}+ records of {stride} bytes (u4{order} at {h:#x} points at it), each with an offset at +{}",
+                    first - v
+                ),
+                None => format!("{first:#x}: offsets every {stride} bytes ({n} of them): a table of records"),
+            });
+        }
+        i = j;
     }
     out
 }
@@ -493,6 +535,35 @@ mod tests {
         }
         assert!(!out.contains("UTF-16LE") && !out.contains("u4le 1296"), "{out}");
         assert_eq!(hints(&[1, 2, 3], false, &plain), "no lead found\n");
+        // A magic, then a big-endian number: both readings.
+        let out = hints(b"NOTA\x00\x02\x4d\x01", false, &plain);
+        assert!(out.contains("\"NOTA\" (4 bytes + NUL, or 4 bytes then u2be 0x2 at 0x4)"), "{out}");
+        // A header pointing at a table of records pointing at strings.
+        let mut t = b"TBL0".to_vec();
+        t.extend_from_slice(&32u32.to_le_bytes());
+        t.resize(16, 0);
+        for name in [&b"alpha"[..], b"bravo", b"charlie"] {
+            t.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            t.extend_from_slice(name);
+            t.push(0);
+        }
+        while t.len() < 64 {
+            t.push(0xee);
+        }
+        let table = t.len();
+        t[4..8].copy_from_slice(&(table as u32).to_le_bytes());
+        for at in [16u32, 24, 32] {
+            t.extend_from_slice(b"rc");
+            t.extend_from_slice(&at.to_le_bytes());
+            t.extend_from_slice(&[9, 9]);
+        }
+        let out = hints(&t, false, &plain);
+        assert!(
+            out.contains(
+                "0x40: a table of 3+ records of 8 bytes (u4le at 0x4 points at it), each with an offset at +2"
+            ),
+            "{out}"
+        );
         // Text xored with a key stored before it, and a pointer to a string.
         let mut x = b"HDR\x5c\x10\x00\x00\x00".to_vec();
         x.extend(b"Read me first, then the rest.".iter().map(|b| b ^ 0x5c));

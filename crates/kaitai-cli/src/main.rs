@@ -803,6 +803,7 @@ fn scan(args: &Args, file: &str, data: &[u8]) -> ExitCode {
                     eprintln!("kaitai: cannot write {}: {err}", path.display());
                     return ExitCode::FAILURE;
                 }
+                eprintln!("wrote {}", path.display());
                 written += 1;
             }
         }

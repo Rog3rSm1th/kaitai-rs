@@ -33,6 +33,8 @@ kaitai get -k my.ksy FILE PATH       # 5. one value
 - Values that look absurd (a length of 1946157056, a count of 0 everywhere)
   usually mean a wrong endianness or an offset off by a few bytes.
 - Try the spec on several files of the format: one file proves little.
+- Ranges such as `0x10..0x20` exclude their end: 16 bytes, from 0x10 to
+  0x1f.
 - Formats of the Kaitai Struct gallery are already known: `kaitai formats`
   lists them, `kaitai FILE` detects them. Import them rather than rewriting
   them (see [Imports](#imports)).
@@ -521,8 +523,10 @@ types:
         type: u4
 ```
 
-Arguments are expressions: `xor(key)` with a key read before, `xor(key +
-1)`. To transform only some cases of a switch-on, give those cases a type
+`process` applies to sized bytes and user types, not to `type: str`: for
+processed text, parse the bytes as a type that holds the string
+(`hidden_body` below). Arguments are expressions: `xor(key)` with a key read
+before, `xor(key + 1)`. To transform only some cases of a switch-on, give those cases a type
 that holds the processed field:
 
 ```yaml
@@ -566,6 +570,13 @@ types:
 Offsets inside processed data are not offsets in the file: `kaitai hex`
 shows the processed field as one block, and `kaitai tree --flat` gives its
 fields a type but no offset.
+
+## Checksums
+
+A spec cannot compute a checksum (CRC-32, Adler-32...) to check one: read it
+as a number, with a `doc:` saying what it covers. `kaitai FILE` and `kaitai
+hex FILE` tell when the last 4 bytes of a file are the CRC-32 or Adler-32 of
+what comes before them.
 
 ## Imports
 

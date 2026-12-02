@@ -32,6 +32,14 @@
   16 MiB. Text is told without knowing its language (printable ASCII or
   UTF-8, spaces between words, letters of any script, no table-like
   repetition), in `kaitai peek` too.
+- From a fourth agent's try (French and German texts xored, a zlib stream, an
+  index, a CRC), where a lead misled it: a string ending with a 0 at the start
+  of a file is also told as a magic followed by a big-endian number (`NOTA`
+  then u2be 2); `hints` links numbers to the files and streams found inside,
+  and tells tables of records (offsets at one stride, and the header field
+  pointing at them); `diff` no longer tells the zero high bytes of a number
+  that differs as the same in all; `scan -x` tells the paths it writes; the
+  guide covers processed strings, checksums and the `a..b` notation.
 - `kaitai diff`: samples of one format byte by byte, what is the same in all,
   what differs, and numbers that follow each file's size.
 - `kaitai peek`: some bytes read every common way (integers and floats in

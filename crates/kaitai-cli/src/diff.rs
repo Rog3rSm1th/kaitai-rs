@@ -68,8 +68,15 @@ pub fn diff(files: &[(String, Vec<u8>)], range: Range<usize>, style: &Style) -> 
             at += 1;
         }
     }
+    // Zeros next to bytes that differ are the high bytes of a number that
+    // differs (a u4be offset), not something the same in all.
+    let differs = |at: usize| at < longest && !same_at(at);
     let shown: Vec<String> = same
         .iter()
+        .filter(|r| {
+            let zeros = files[0].1[r.start..r.end].iter().all(|&b| b == 0);
+            !(zeros && r.len() <= 3 && (differs(r.end) || (r.start > 0 && differs(r.start - 1))))
+        })
         .filter(|r| r.len() >= 2)
         .map(|r| {
             let bytes = &files[0].1[r.clone()];

@@ -213,7 +213,7 @@ fn commands_for_agents() {
     std::fs::write(&zf, &z).unwrap();
     let out_dir = dir.join("x");
     let (code, _, err) = kaitai(&["scan", "-x", out_dir.to_str().unwrap(), zf.to_str().unwrap()]);
-    assert!(code == 0 && err.contains("2 files written"), "{err}");
+    assert!(code == 0 && err.contains("2 files written") && err.contains("10.inflated"), "{err}");
     assert_eq!(std::fs::read(out_dir.join("10.inflated")).unwrap(), b"hello");
     assert_eq!(std::fs::read(out_dir.join("10.zlib")).unwrap().len(), 13);
 

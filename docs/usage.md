@@ -546,7 +546,10 @@ kaitai: rgb.png: parsing stopped (at offset 0x2a, after `chunks[1].type`): unexp
   strings with their length before them (u1, u2, u4; both readings when they
   overlap), NUL-terminated and UTF-16 strings, text xored with one byte
   (when the key is also a byte of the header), numbers pointing exactly at
-  another lead (a footer at its index, a record at its data), numbers equal
+  another lead or at a file or stream found inside (a footer at its index,
+  a record at its data, a header at a zlib stream), tables of records (three
+  or more such numbers at one stride, with the header field pointing at the
+  table), numbers equal
   to the file size (or up to 16 less) in its first 4 KiB or last 64 bytes,
   runs of one byte (padding), and parts of high entropy (compressed or
   encrypted). Text found
@@ -604,7 +607,8 @@ offset       bytes  what
   format inside a larger one of the same format (zip entries).
 
 `-x <dir>` writes each one to `<dir>/<offset>.<extension>`, and the
-content of zlib and gzip streams to `<dir>/<offset>.inflated`; `--json` prints
+content of zlib and gzip streams to `<dir>/<offset>.inflated`, telling each
+path; `--json` prints
 `{"found": [{"offset", "len", "id", "inflated"}], "stopped_at"}`. A 300 MB
 binary takes about 6 seconds. On data made to take forever the scan gives
 up, and says where (`stopped_at`). Formats the gallery spec cannot parse from their start are not

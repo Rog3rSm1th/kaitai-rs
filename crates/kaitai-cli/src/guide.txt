@@ -41,6 +41,7 @@ their output is meant to be read by people and by programs alike.
                                     is the same in all (magic, version),
                                     what differs (fields), size fields
    Leads are guesses: check them with `kaitai peek` and in the other files.
+   Ranges `a..b` exclude b.
 
 4. Is there more inside?
      kaitai scan FILE               files and zlib/gzip streams inside, by offset
