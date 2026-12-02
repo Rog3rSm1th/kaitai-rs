@@ -124,6 +124,21 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         flat: false,
         raw: false,
     };
+    // Options of every command may come before it: `kaitai --color never
+    // diff a b` is `kaitai diff --color never a b`.
+    let mut args: Vec<String> = args.into_iter().collect();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--color" => i += 2,
+            "--json" | "-h" | "--help" | "-V" | "--version" => i += 1,
+            _ => break,
+        }
+    }
+    if i > 0 && i < args.len() && COMMANDS.contains(&args[i].as_str()) {
+        let cmd = args.remove(i);
+        args.insert(0, cmd);
+    }
     let mut it = args.into_iter().peekable();
     a.command = match it.peek().map(String::as_str) {
         Some("tree") => Command::Tree,
@@ -247,6 +262,10 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     }
     Ok(a)
 }
+
+/// The words that name a command.
+const COMMANDS: &[&str] =
+    &["tree", "hex", "peek", "diff", "hints", "get", "scan", "check", "guide", "formats", "licenses"];
 
 /// `42` or `0x2a`.
 fn number(s: &str) -> Option<usize> {

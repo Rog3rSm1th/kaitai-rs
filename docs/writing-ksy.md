@@ -440,6 +440,12 @@ types:
 
 - `pos` is relative to the current stream: inside a substream, add `io:
   _root._io` to use offsets of the whole file.
+- `seq` fields can use instances, which are read when first needed: a
+  footer giving the offset of a table (`instances: {footer: {pos: _io.size
+  - 6, type: footer}}`) can size the data before it (`size: footer.ofs_index
+  - _io.pos`).
+- Bytes read by instances count as described in `kaitai hex -k`, as those
+  of `seq` fields do.
 - `value` instances are expressions; give them `if:` to make them optional.
 - `kaitai tree -i` and `kaitai hex` evaluate instances; `kaitai tree` alone
   does not.

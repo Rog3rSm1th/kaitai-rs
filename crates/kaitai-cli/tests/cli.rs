@@ -228,6 +228,13 @@ fn commands_for_agents() {
     assert!(code == 0 && out.contains("same in all: 0x0..0x4 \"MAG1\""), "{out}");
     assert_eq!(kaitai(&["diff", raw.to_str().unwrap()]).0, 2);
 
+    // Options before the command.
+    assert_eq!(
+        kaitai(&["--color", "never", "diff", raw.to_str().unwrap(), raw2.to_str().unwrap()]).1,
+        kaitai(&["diff", "--color", "never", raw.to_str().unwrap(), raw2.to_str().unwrap()]).1
+    );
+    assert_eq!(kaitai(&["--json", "get", f, "ihdr.width"]).0, 0);
+
     let (code, out, _) = kaitai(&["guide"]);
     assert!(code == 0 && out.starts_with("How to study a file with kaitai") && out.contains("kaitai check my.ksy"));
     std::fs::remove_dir_all(&dir).unwrap();

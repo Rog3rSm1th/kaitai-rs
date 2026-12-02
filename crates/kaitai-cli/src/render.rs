@@ -106,6 +106,10 @@ fn summary(v: &Value, style: &Style) -> String {
                     Some(Value::More(n)) => items.len() - 1 + n,
                     _ => items.len(),
                 };
+                // `[0]` would read as a list holding 0.
+                if len == 0 {
+                    return style.ty("[]");
+                }
                 style.ty(&format!("[{len}{kind}]"))
             }
         }
@@ -356,6 +360,7 @@ mod tests {
             );
         }
         assert!(!flat.contains("n = null") && !flat.contains('─'));
+        assert_eq!(summary(&Value::List(Vec::new()), &Style { color: false, all: false, offsets: false }), "[]");
         assert_eq!(plain(&Value::Bytes { len: 2, head: vec![1, 0xab] }).as_deref(), Some("01 ab"));
         assert_eq!(plain(&Value::Enum { name: Some("rgb"), value: 2 }).as_deref(), Some("rgb"));
         let colored = tree(&root, &Style { color: true, all: true, offsets: false });
