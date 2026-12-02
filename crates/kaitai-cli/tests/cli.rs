@@ -103,6 +103,41 @@ fn shows_a_tree() {
 }
 
 #[test]
+fn dumps_bytes() {
+    let dir = std::env::temp_dir().join(format!("kaitai-cli-hex-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a.png");
+    let mut data = png();
+    data.extend_from_slice(b"trailing");
+    std::fs::write(&file, &data).unwrap();
+    let f = file.to_str().unwrap();
+
+    let (code, out, _) = kaitai(&["hex", f]);
+    assert_eq!(code, 0, "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(lines[0].ends_with("(image/png.ksy)"), "{out}");
+    assert_eq!(
+        lines[1],
+        "00000000  89 50 4e 47 0d 0a 1a 0a  00 00 00 0d 49 48 44 52  .PNG........IHDR  magic ihdr_len ihdr_type"
+    );
+    assert!(lines[2].ends_with("ihdr.width .height .bit_depth .color_type .compression_method +3"), "{out}");
+    assert_eq!(lines[5], "45 of 53 bytes described by the spec (84.9%)");
+    assert_eq!(lines[6], "not described: 0x2d..0x35 (8 bytes)");
+    // A range.
+    let (_, out, _) = kaitai(&["hex", "-s", "0x10", "-l", "4", f]);
+    assert_eq!(
+        out.lines().nth(1),
+        Some("00000010  00 00 00 01                                       ....              ihdr.width")
+    );
+    assert!(kaitai(&["hex", "--json", f])
+        .1
+        .starts_with(r#"{"size":53,"described":45,"fields":[{"start":0,"end":8,"path":"magic"}"#));
+    assert!(kaitai(&["hex", "--color", "always", f]).1.contains("\x1b[36m89\x1b[0m"));
+    assert_eq!(kaitai(&["hex", "-s", "x", f]).0, 2);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn usage() {
     let (code, out, _) = kaitai(&["formats"]);
     assert_eq!(code, 0);

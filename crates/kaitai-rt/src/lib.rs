@@ -1471,6 +1471,13 @@ pub mod tree {
             let (base, len) = self.data?;
             (start >= base && start <= end && end <= base + len).then(|| (start - base, end - base))
         }
+
+        /// Offsets in the data of a slice of it; `None` for other bytes
+        /// (decompressed, decoded...).
+        pub fn span_of(&self, bytes: &[u8]) -> Option<(usize, usize)> {
+            let start = bytes.as_ptr() as usize;
+            self.span((start, start + bytes.len()))
+        }
     }
 
     impl Value {

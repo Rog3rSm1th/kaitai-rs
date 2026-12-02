@@ -112,6 +112,7 @@ tone.wav      WAVE audio · PCM · 8000 Hz · 8-bit · 1 channel · 846 bytes
 firmware.bin  data · 4.8 KiB
               contains gzip at 0x400, elf at 0x576 → kaitai scan
 $ kaitai tree -o icon.png           # the structure, field by field
+$ kaitai hex icon.png               # the bytes, named by field; those no field describes
 $ kaitai tree -k my.ksy file.bin    # with your own spec
 $ kaitai scan -x out/ firmware.bin  # the files and streams inside, extracted
 ```

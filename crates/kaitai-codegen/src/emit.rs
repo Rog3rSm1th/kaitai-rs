@@ -884,14 +884,43 @@ impl Compiler<'_> {
                     }
                 }
             };
+            // Bytes and strings read from the data: where they are.
+            let span = match &inst.kind {
+                InstKind::Parse { field, .. } if matches!(field.repeat, Repeat::None) && field.cond.is_none() => {
+                    match &field.elem {
+                        ElemTy::Bytes(_) => Some(quote!(o.span_of(&(r)[..]))),
+                        ElemTy::Str(..) => Some(quote!(o.span_of((r).as_bytes()))),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
             // Arguments bound first: temporaries live as long as the result.
             let names: Vec<_> = (0..margs.len()).map(|i| ident(&format!("_a{i}"))).collect();
-            let value = quote!(#v::or_error((|| -> ::kaitai_rt::Result<#v> {
-                #(let #names = #margs;)*
-                let r = self.#m(#(#names),*)?;
-                Ok(#conv)
-            })()));
-            instances.push(field(&inst.ks_id, kind("Instance"), value));
+            match span {
+                None => {
+                    let value = quote!(#v::or_error((|| -> ::kaitai_rt::Result<#v> {
+                        #(let #names = #margs;)*
+                        let r = self.#m(#(#names),*)?;
+                        Ok(#conv)
+                    })()));
+                    instances.push(field(&inst.ks_id, kind("Instance"), value));
+                }
+                Some(span) => {
+                    let inst_name = &inst.ks_id;
+                    let value = quote!(#v::or_error((|| -> ::kaitai_rt::Result<#v> {
+                        #(let #names = #margs;)*
+                        let r = self.#m(#(#names),*)?;
+                        _s = #span;
+                        Ok(#conv)
+                    })()));
+                    instances.push(quote!({
+                        let mut _s = ::core::option::Option::None;
+                        let _v = #value;
+                        _f.push(::kaitai_rt::tree::Field { name: #inst_name, kind: ::kaitai_rt::tree::FieldKind::Instance, value: _v, span: _s, ty: "" });
+                    }));
+                }
+            }
         }
         let type_name = self.types[tid].path.last().cloned().unwrap_or_else(|| self.types[tid].ns.clone());
         let root_ty = self.tree_root_ty(tid, self.types[tid].needs_lt);

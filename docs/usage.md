@@ -429,6 +429,8 @@ kaitai tree -a file.png         # every element, full byte arrays, null fields
 kaitai tree -k my.ksy file.bin  # with your own spec (interpreted)
 kaitai tree -f zip file.jar     # with a gallery format (`kaitai formats` lists them)
 kaitai tree --json file.png     # JSON (same format as Value::to_json)
+kaitai hex file.png             # its bytes, colored and named by field (see below)
+kaitai hex -s 0x100 -l 64 f.png # ... from 0x100, 64 bytes
 kaitai scan firmware.bin        # what is inside (see below)
 kaitai scan -x out/ fw.bin      # ... and extract it to out/
 kaitai licenses                 # the licenses of the built-in formats
@@ -465,6 +467,29 @@ broken.png    data · 20 bytes
 `--json` prints `[{"file", "size", "id", "label", "facts", "signature_only",
 "by_extension", "errors", "inside"}]`; `-f` and `-k` check files against a
 format or a spec.
+
+`kaitai hex` shows the bytes of a file, each field in its color with its
+name where it starts (`ihdr.width .height`: same parent), the bytes no field
+describes dim, and how much of the file the spec describes:
+
+```console
+$ kaitai hex icon.ico
+icon.ico: ico - Microsoft Windows icon file (image/ico.ksy)
+00000000  00 00 01 00 01 00 10 10  00 00 00 00 18 00 48 03  ..............H.  magic num_images images[0].width .height .num_colors .reserved +3
+00000010  00 00 16 00 00 00 28 00  00 00 10 00 00 00 20 00  ......(....... .  images[0].ofs_img .img
+00000020  00 00 01 00 18 00 00 00  00 00 00 03 00 00 c4 0e  ................  … images[0].img
+          … 784 more bytes of images[0].img
+00000340  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  ................  … images[0].img
+00000350  00 00 00 00 00 00 00 00  00 00 00 00 00 00        ..............    … images[0].img
+862 of 862 bytes described by the spec (100%)
+$ kaitai hex tone.mp3 | tail -2
+49 of 691 bytes described by the spec (7.1%)
+not described: 0x31..0x2b3 (642 bytes)
+```
+
+Instances count (bytes and strings read elsewhere in the file too); a long
+field shows its first and last lines (`-a`: all). `--json` prints `{"size",
+"described", "fields": [{"start", "end", "path"}], "gaps": [[start, end]]}`.
 
 Exit codes: 0 ok, 1 a file cannot be read, not recognized (`tree`) or parse
 error, 2 usage error. A file named like a command is given as a path:

@@ -7,7 +7,13 @@
   rate...), what is hidden inside, why a file with a known signature does not
   parse. The tree is `kaitai tree`, the scan `kaitai scan`, the list `kaitai
   formats`, the licenses `kaitai licenses`; `--check` is gone (`kaitai <file>`).
+- `kaitai hex`: the bytes of a file, each field in its color and named where
+  it starts, the bytes no field describes, and how much of the file the spec
+  describes.
 - `kaitai tree` leaves out absent (`null`) fields, unless `--all`.
+- Trees give the byte range of instances that are bytes or strings of the
+  data (`Ctx::span_of`): the Web IDE's coverage map counts them too, when
+  instances are shown.
 - ZIP, JPEG, GIF, Ogg and ID3 files are detected by their first bytes, whatever
   their name (a `.jar`, a `.docx`), also in the Web IDE and the Python bindings.
 
