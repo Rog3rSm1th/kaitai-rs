@@ -102,7 +102,8 @@ pub fn size_fields(files: &[(String, Vec<u8>)], range: Range<usize>) -> Vec<Stri
         return out;
     }
     for at in range {
-        for (n, name) in [(2usize, "u2"), (4, "u4"), (8, "u8")] {
+        // The widest reading first, then no narrower one at that offset.
+        for (n, name) in [(8usize, "u8"), (4, "u4"), (2, "u2")] {
             for (order, big) in [("le", false), ("be", true)] {
                 let values: Option<Vec<i64>> = files
                     .iter()
@@ -115,7 +116,8 @@ pub fn size_fields(files: &[(String, Vec<u8>)], range: Range<usize>) -> Vec<Stri
                     .collect();
                 let Some(values) = values else { continue };
                 let delta = values[0] - sizes[0];
-                if delta.abs() <= 64 && values.iter().zip(&sizes).all(|(v, s)| v - s == delta) {
+                let taken = out.iter().any(|l: &String| l.contains(&format!(" at {at:#x} ")));
+                if !taken && delta.abs() <= 64 && values.iter().zip(&sizes).all(|(v, s)| v - s == delta) {
                     let rel = match delta {
                         0 => String::new(),
                         d if d < 0 => format!(" - {}", -d),
@@ -151,6 +153,7 @@ mod tests {
         assert_eq!(lines[2], "                             ^^ ^^                          ^^ ^^");
         assert!(out.contains("same in all: 0x0..0x4 \"MAG1\", 0x6..0xe \"...hello\""), "{out}");
         assert!(out.contains("u4le at 0x5 = file size in all: a size field"), "{out}");
+        assert!(!out.contains("u2le at 0x5"), "{out}");
         assert!(out.ends_with("sizes: 14, 20\n"));
     }
 }
