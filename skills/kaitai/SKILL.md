@@ -15,7 +15,7 @@ kaitai study A B C                    # unknown files: all of the below at once 
 kaitai FILE...                        # what each file is, key facts, what is inside
 kaitai tree --flat FILE               # one line per value: path = value  [type @offset+size]
 kaitai get FILE ihdr.width            # one value; chunks.2.body; 'chunks[type=iend]'
-kaitai get --raw FILE PATH > out.bin  # its bytes
+kaitai get --raw FILE PATH > out.bin  # its bytes (--inflate: a zip entry's content)
 kaitai hex FILE                       # bytes named by field; then the gaps no field describes
 kaitai hex -s 0x400 -l 64 FILE        # a range (works without a spec too)
 kaitai peek -s 0x27 -l 8 FILE         # bytes read every way: ints, floats, dates, text, xor
@@ -33,6 +33,9 @@ Working with it:
   sizes, and fewer tokens. Long lists are cut (`items[32..] … 120 more
   (--all)`): ask for elements with `get` instead of `--all`.
 - A wrong path answers with the fields that exist there.
+- `kaitai tree` leaves out instances (much of WAV, ELF sections...): add
+  `-i`; `get`, `hex` and `tree -i` evaluate everything, ELF section names
+  included (`'header.section_headers[name=.text].ofs_body'`).
 - Quote paths with brackets (`'chunks[0]'`), or write `chunks.0`.
 - `(by extension)` after a format means only the file name points to it.
 - Unsure what some bytes are: `kaitai peek` instead of a script. A new

@@ -20,7 +20,7 @@ pub fn resolve<'a>(tree: &'a Value, path: &str) -> Result<Found<'a>, String> {
     };
     let mut at = Found { value: tree, span: root_span };
     let mut done = String::new();
-    for seg in path.split('.').filter(|s| !s.is_empty()) {
+    for seg in segments(path) {
         at = step(at.value, seg).map_err(|e| match done.as_str() {
             "" => e,
             d => format!("{e} (in `{d}`)"),
@@ -31,6 +31,25 @@ pub fn resolve<'a>(tree: &'a Value, path: &str) -> Result<Found<'a>, String> {
         done.push_str(seg);
     }
     Ok(at)
+}
+
+/// The steps of a path: split at dots, not those between brackets
+/// (`sections[name=.text].size`).
+fn segments(path: &str) -> Vec<&str> {
+    let (mut out, mut depth, mut start) = (Vec::new(), 0, 0);
+    for (i, c) in path.char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' => depth -= 1,
+            '.' if depth == 0 => {
+                out.push(&path[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&path[start..]);
+    out.into_iter().filter(|s| !s.is_empty()).collect()
 }
 
 /// One step: `name`, `name[3]`, `name[field=value]`, or `3` in a list.
@@ -91,8 +110,9 @@ pub fn matches(item: &Value, sel: &str) -> bool {
         _ => return false,
     };
     match want.strip_suffix('*') {
-        Some(prefix) => text.starts_with(prefix),
-        None => text == want,
+        // `type=iend` finds `IEND`: case is no matter for names.
+        Some(prefix) => text.to_lowercase().starts_with(&prefix.to_lowercase()),
+        None => text.eq_ignore_ascii_case(want),
     }
 }
 
@@ -144,6 +164,8 @@ mod tests {
         assert_eq!(get("").unwrap().1, Some((0, 9)));
         assert_eq!(get("items[1].kind"), Ok((Value::Enum { name: Some("two"), value: 1 }, Some((2, 3)))));
         assert!(get("items[kind=tw*]").is_ok());
+        assert!(get("items[kind=TWO]").is_ok(), "case is no matter");
+        assert_eq!(segments("a[x=.b].c"), ["a[x=.b]", "c"]);
         assert_eq!(get("items.1.kind"), get("items[1].kind"));
         assert_eq!(get("items.7").unwrap_err(), "`[7]`: the list has 2 elements (3 more not loaded) (in `items`)");
         assert_eq!(get("b").unwrap_err(), "no field `b`; fields: a, items");

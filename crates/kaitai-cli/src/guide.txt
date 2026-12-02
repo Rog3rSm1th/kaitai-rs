@@ -21,6 +21,7 @@ their output is meant to be read by people and by programs alike.
                                     'chunks[type=iend]' (first match),
                                     'segments[marker=sof*]' (prefix)
      kaitai get --raw FILE PATH > out.bin    the bytes of a value
+     kaitai get --inflate FILE PATH > f      ... inflated (a zip entry)
    Quote paths with brackets: shells expand them. `chunks.2` = `chunks[2]`.
    A wrong path says which fields exist there. Long lists are cut:
    `items[32..] … 120 more (--all)`.

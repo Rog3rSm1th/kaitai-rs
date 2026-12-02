@@ -57,6 +57,7 @@ options of `kaitai hex`, `kaitai peek` and `kaitai diff`:
 
 options of `kaitai get`:
       --raw           write the bytes the value was read from
+      --inflate       the same, inflated (zlib, gzip or raw deflate: a zip entry)
 
 options of `kaitai scan`:
   -x, --extract <dir> write what is found to <dir>
@@ -108,6 +109,7 @@ struct Args {
     length: Option<usize>,
     flat: bool,
     raw: bool,
+    inflate: bool,
 }
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
@@ -127,6 +129,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         length: None,
         flat: false,
         raw: false,
+        inflate: false,
     };
     // Options of every command may come before it: `kaitai --color never
     // diff a b` is `kaitai diff --color never a b`.
@@ -217,6 +220,11 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "--raw" => {
                 only(&arg, &[Command::Get])?;
                 a.raw = true;
+            }
+            "--inflate" => {
+                only(&arg, &[Command::Get])?;
+                a.raw = true;
+                a.inflate = true;
             }
             "-s" | "--start" => {
                 only(&arg, &[Command::Hex, Command::Peek, Command::Diff])?;
@@ -429,7 +437,19 @@ fn run() -> ExitCode {
                 eprintln!("kaitai: {file}: `{}` was not read from the file as such", args.files[1]);
                 return ExitCode::FAILURE;
             };
-            let _ = out.write_all(&data[s..e]);
+            if args.inflate {
+                match inflate(&data[s..e]) {
+                    Some(d) => {
+                        let _ = out.write_all(&d);
+                    }
+                    None => {
+                        eprintln!("kaitai: {file}: `{}` is not zlib, gzip or deflate data", args.files[1]);
+                        return ExitCode::FAILURE;
+                    }
+                }
+            } else {
+                let _ = out.write_all(&data[s..e]);
+            }
         } else if args.json {
             let _ = writeln!(out, "{}", found.value.to_json_at(found.span));
         } else {
@@ -450,6 +470,14 @@ fn run() -> ExitCode {
     } else {
         let _ = writeln!(out, "{}", style.header(&parsed.header));
         let _ = write!(out, "{}", render::tree(&parsed.tree, &style));
+    }
+    // Much of some formats is in instances (WAV chunks, ELF sections).
+    if args.command == Command::Tree && !args.instances && !args.json {
+        let _ = writeln!(
+            out,
+            "{}",
+            style.dim("(instances, values read elsewhere in the file, are left out: -i shows them)")
+        );
     }
     match parsed.stopped {
         None => ExitCode::SUCCESS,
@@ -588,7 +616,15 @@ fn parse_file(args: &Args, file: &str, data: &[u8], ctx: &mut Ctx) -> Option<Par
     let mut errors = Vec::new();
     for f in &tried {
         match (f.parse)(data, ctx) {
-            Ok(tree) => {
+            Ok(mut tree) => {
+                // Compiled parsers keep no parent: values that need one (ELF
+                // section names) come from the interpreter, which gives the
+                // same tree otherwise.
+                if ctx.instances && needs_context(&tree) {
+                    if let Some(t) = interpret_gallery(f, data, ctx) {
+                        tree = t;
+                    }
+                }
                 let title = f.title.map(|t| format!(" - {t}")).unwrap_or_default();
                 return Some(Parsed { header: format!("{file}: {}{title} ({})", f.id, f.path), tree, stopped: None });
             }
@@ -849,6 +885,53 @@ fn scan(args: &Args, file: &str, data: &[u8]) -> ExitCode {
         eprintln!("{written} file{} written to {dir}", if written == 1 { "" } else { "s" });
     }
     ExitCode::SUCCESS
+}
+
+/// Whether a tree has values that need `_root`/`_parent` to be evaluated.
+fn needs_context(v: &Value) -> bool {
+    match v {
+        Value::NeedsContext => true,
+        Value::Struct(s) => s.fields.iter().any(|f| needs_context(&f.value)),
+        Value::List(items) => items.iter().any(needs_context),
+        _ => false,
+    }
+}
+
+/// The tree of a gallery format through the interpreter (its `.ksy`), or
+/// `None` if it stops before the end.
+fn interpret_gallery(f: &Format, data: &[u8], ctx: &mut Ctx) -> Option<Value> {
+    let src = kaitai_formats::source(f.path)?;
+    let opts = kaitai_codegen::Options {
+        import_paths: vec!["/gallery".into()],
+        files: kaitai_formats::gallery_files(),
+        ..Default::default()
+    };
+    let path = Path::new("/gallery").join(f.path);
+    let out = kaitai_codegen::interpret(src, Some(&path), data, &opts, ctx).ok()?;
+    out.error.is_none().then_some(out.tree)
+}
+
+/// zlib, gzip or raw deflate bytes, inflated.
+fn inflate(b: &[u8]) -> Option<Vec<u8>> {
+    use miniz_oxide::inflate::{decompress_to_vec_with_limit, decompress_to_vec_zlib_with_limit};
+    const LIMIT: usize = 1 << 30;
+    if let [0x1f, 0x8b, 8, flags, ..] = *b {
+        // The gzip header: 10 bytes, then optional fields.
+        let mut p = 10;
+        if flags & 4 != 0 {
+            p += 2 + usize::from(u16::from_le_bytes([*b.get(10)?, *b.get(11)?]));
+        }
+        for bit in [8, 16] {
+            if flags & bit != 0 {
+                p += b.get(p..)?.iter().position(|&c| c == 0)? + 1;
+            }
+        }
+        if flags & 2 != 0 {
+            p += 2;
+        }
+        return decompress_to_vec_with_limit(b.get(p..)?, LIMIT).ok();
+    }
+    decompress_to_vec_zlib_with_limit(b, LIMIT).ok().or_else(|| decompress_to_vec_with_limit(b, LIMIT).ok())
 }
 
 /// Parses with a `.ksy` file through the interpreter.

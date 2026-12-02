@@ -338,3 +338,22 @@ fn guide_topics() {
     let (code, _, err) = kaitai(&["guide", "ksy", "zzzz"]);
     assert!(code == 1 && err.contains("sections: The loop, Skeleton"), "{err}");
 }
+
+/// Known formats: what needs a parent (ELF section names), zip entries,
+/// what instances hide.
+#[test]
+fn known_formats() {
+    let samples = concat!(env!("CARGO_MANIFEST_DIR"), "/../kaitai-formats/tests/samples/");
+    let elf = format!("{samples}library.so");
+    assert_eq!(kaitai(&["get", &elf, "header.section_headers.5.name"]).1, ".text\n");
+    assert_eq!(kaitai(&["get", &elf, "header.section_headers[name=.text].ofs_body"]).1, "1024\n");
+    assert!(!kaitai(&["tree", "--flat", "-i", &elf]).1.contains("not evaluated"));
+    let zip = format!("{samples}files.zip");
+    let (code, out, _) = kaitai(&["get", "--inflate", &zip, "sections.1.body.body"]);
+    assert!(code == 0 && out.starts_with("kaitai-rs sample text"), "{out}");
+    assert_eq!(kaitai(&["get", "--inflate", &zip, "sections.0.magic"]).0, 1);
+    let wav = format!("{samples}tone.wav");
+    assert!(kaitai(&["tree", &wav]).1.ends_with("are left out: -i shows them)\n"));
+    assert!(!kaitai(&["tree", "-i", &wav]).1.contains("left out"));
+    assert_eq!(kaitai(&["get", &format!("{samples}rgb.png"), "chunks[type=iend].len"]).1, "0\n");
+}

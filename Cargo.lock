@@ -94,6 +94,7 @@ dependencies = [
  "kaitai-ksy",
  "kaitai-lsp",
  "kaitai-rt",
+ "miniz_oxide",
 ]
 
 [[package]]

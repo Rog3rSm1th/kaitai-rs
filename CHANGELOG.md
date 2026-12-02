@@ -40,6 +40,12 @@
   pointing at them); `diff` no longer tells the zero high bytes of a number
   that differs as the same in all; `scan -x` tells the paths it writes; the
   guide covers processed strings, checksums and the `a..b` notation.
+- From an agent studying files of known formats: values that need a
+  struct's parent (ELF section names) are evaluated by the interpreter when
+  compiled code cannot (`get`, `hex`, `tree -i`); `kaitai get --inflate`
+  writes a value inflated (zlib, gzip, raw deflate: a zip entry); `kaitai
+  tree` says when instances are left out; `[field=value]` ignores case and
+  takes dots (`sections[name=.text]`); `diff` says how much it compared.
 - `kaitai FILE` tells the checksums and sizes of the format that are wrong,
   with the right bytes (`bad_checksums` in JSON); RIFF files (WAV, AVI, WebP)
   are known by what they say at offset 8, not only by their name.

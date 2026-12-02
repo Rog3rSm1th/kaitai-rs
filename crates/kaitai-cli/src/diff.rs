@@ -106,6 +106,9 @@ pub fn summary(files: &[(String, Vec<u8>)], range: Range<usize>, style: &Style) 
     for hint in size_fields(files, range.start..range.end.min(shortest)) {
         let _ = writeln!(out, "{}", style.dim(&hint));
     }
+    if range.end < longest {
+        let _ = writeln!(out, "{}", style.dim(&format!("(the first {} bytes compared: -l for more)", range.end)));
+    }
     if longest != shortest {
         let sizes: Vec<String> = files.iter().map(|(_, d)| d.len().to_string()).collect();
         let _ = writeln!(out, "{}", style.dim(&format!("sizes: {}", sizes.join(", "))));

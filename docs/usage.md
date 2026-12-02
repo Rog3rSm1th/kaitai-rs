@@ -538,9 +538,13 @@ kaitai: rgb.png: parsing stopped (at offset 0x2a, after `chunks[1].type`): unexp
   cut (`items[32..] … 120 more (--all)`).
 - `get FILE PATH`: a value as is (`24`, `truecolor`, hex for bytes, a string
   unquoted), a struct or list as flat lines; `--raw` writes the bytes it was
-  read from, `--json` its node with its span. Paths: `a.b`, `list[2]` or
+  read from, `--inflate` them inflated (zlib, gzip or raw deflate: the data
+  of a zip entry), `--json` its node with its span. Values that need the
+  parent of a struct (ELF section names) are evaluated by the interpreter
+  when compiled code cannot. Paths: `a.b`, `list[2]` or
   `list.2` (no brackets for the shell), `list[field=value]` (first match;
-  `prefix*`). A wrong path says which fields exist there.
+  `prefix*`; case does not matter; dots inside brackets are fine:
+  `sections[name=.text]`). A wrong path says which fields exist there.
 - `check SPEC`: `file:line:col: error|warning: ...`, then `file: ok`; exit 1 on
   errors. Imports resolve next to the spec, then in the gallery.
 - With `-k`, where parsing stops: the offset, and the field it is in or after.
