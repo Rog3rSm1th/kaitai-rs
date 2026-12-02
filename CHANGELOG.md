@@ -18,6 +18,14 @@
   `skills/kaitai`. With `-k`, where parsing stops: offset and field.
   `kaitai hex` shows raw bytes when no spec applies.
 - `Value::to_json_at`: the JSON of a value with its span.
+- [Writing a .ksy spec](docs/writing-ksy.md): a guide to the .ksy language
+  for agents and people (the loop with the CLI, every construct with an
+  example, patterns, YAML pitfalls, error messages and what they mean);
+  `kaitai guide ksy [topic]` prints it, or its sections about a topic. A test
+  compiles each of its specs.
+- `kaitai check` leaves out the warnings of imported specs.
+- Bit fields have the right byte range in trees (`Reader::bit_addr`): those
+  after the first in a byte were given an empty range after it.
 - Trees give the byte range of instances read from the data: bytes and
   strings (`Ctx::span_of`), structs, switch-ons (`_span()` of their enums),
   under `if:` too. The Web IDE's coverage map counts them, when instances are

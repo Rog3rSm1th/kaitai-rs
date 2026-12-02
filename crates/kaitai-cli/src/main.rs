@@ -23,6 +23,7 @@ usage: kaitai <file>...          what each file is, with its key facts
        kaitai check <spec.ksy>   errors and warnings of a spec, by line
        kaitai formats            the formats kaitai knows
        kaitai guide              how to study an unknown file with these commands
+       kaitai guide ksy [topic]  how to write a .ksy spec (topic: repeat, switch...)
        kaitai licenses           the licenses of these formats
 
 options of `kaitai <file>...`, `tree`, `hex` and `get`:
@@ -60,6 +61,9 @@ A file named like a command is given as a path: `kaitai ./tree`.";
 /// `kaitai guide`: how to study a file with these commands, for people and
 /// agents alike.
 const GUIDE: &str = include_str!("guide.txt");
+
+/// `kaitai guide ksy`: how to write a spec (docs/writing-ksy.md).
+const GUIDE_KSY: &str = include_str!("../../../docs/writing-ksy.md");
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Command {
@@ -214,6 +218,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     }
     match (a.command, a.files.len()) {
         (Command::Formats | Command::Licenses | Command::Guide, 0) => {}
+        (Command::Guide, 1 | 2) if a.files[0] == "ksy" => {}
         (Command::Formats | Command::Licenses | Command::Guide, _) => {
             return Err(format!("unexpected argument `{}`", a.files[0]))
         }
@@ -277,8 +282,17 @@ fn run() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Command::Guide => {
-            print!("{GUIDE}");
-            return ExitCode::SUCCESS;
+            return match (args.files.first(), args.files.get(1)) {
+                (None, _) => {
+                    print!("{GUIDE}");
+                    ExitCode::SUCCESS
+                }
+                (_, None) => {
+                    print!("{GUIDE_KSY}");
+                    ExitCode::SUCCESS
+                }
+                (_, Some(topic)) => guide_topic(topic),
+            };
         }
         Command::Check => return check(&args.files[0]),
         Command::Identify => return identify_all(&args, color),
@@ -390,6 +404,28 @@ fn where_in(tree: &Value, at: usize, len: usize) -> String {
     }
 }
 
+/// `kaitai guide ksy <topic>`: the sections of the spec guide about a topic
+/// (in their title, else in their text).
+fn guide_topic(topic: &str) -> ExitCode {
+    let t = topic.to_lowercase();
+    let sections: Vec<&str> = GUIDE_KSY.split("\n## ").skip(1).collect();
+    let title = |s: &str| s.lines().next().unwrap_or("").to_lowercase();
+    let mut found: Vec<&str> = sections.iter().copied().filter(|s| title(s).contains(&t)).collect();
+    if found.is_empty() {
+        found = sections.iter().copied().filter(|s| s.to_lowercase().contains(&t)).collect();
+    }
+    if found.is_empty() {
+        let titles: Vec<&str> = sections.iter().map(|s| s.lines().next().unwrap_or("")).collect();
+        eprintln!("kaitai: no section about `{topic}`; sections: {}", titles.join(", "));
+        return ExitCode::FAILURE;
+    }
+    for s in found {
+        println!("## {}", s.trim_end());
+        println!();
+    }
+    ExitCode::SUCCESS
+}
+
 /// `kaitai check`: a spec's errors and warnings, as `file:line:col: ...`.
 fn check(ksy: &str) -> ExitCode {
     let src = match std::fs::read_to_string(ksy) {
@@ -404,10 +440,14 @@ fn check(ksy: &str) -> ExitCode {
         files: kaitai_formats::gallery_files(),
         ..Default::default()
     };
-    let (errors, warnings) = match kaitai_codegen::compile_str_at(&src, Path::new(ksy), &opts) {
+    let (errors, mut warnings) = match kaitai_codegen::compile_str_at(&src, Path::new(ksy), &opts) {
         Ok(out) => (Vec::new(), out.warnings),
         Err(e) => (vec![e.0], Vec::new()),
     };
+    // Those about imported specs (`id::type: ...`) are not about this file.
+    if let Some(id) = kaitai_ksy::parse(&src).ok().and_then(|s| s.meta?.id) {
+        warnings.retain(|w| w.split(':').next() == Some(id.as_str()));
+    }
     let mut out = std::io::stdout().lock();
     for (msg, what) in errors.iter().map(|m| (m, "error")).chain(warnings.iter().map(|m| (m, "warning"))) {
         let (line, col) = kaitai_lsp::locate(&src, msg);

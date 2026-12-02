@@ -212,3 +212,42 @@ fn usage() {
     }
     assert_eq!(kaitai(&["/no/such/file"]).0, 1);
 }
+
+/// Every complete spec of docs/writing-ksy.md compiles, with no warning.
+#[test]
+fn guide_specs_compile() {
+    let guide = include_str!("../../../docs/writing-ksy.md");
+    let opts = kaitai_codegen::Options {
+        import_paths: vec!["/gallery".into()],
+        files: kaitai_formats::gallery_files(),
+        ..Default::default()
+    };
+    let mut n = 0;
+    for block in guide.split("```yaml\n").skip(1) {
+        let spec = block.split("```").next().unwrap();
+        if !spec.starts_with("meta:") {
+            continue;
+        }
+        let id = spec.lines().find_map(|l| l.trim().strip_prefix("id: ")).unwrap();
+        let out = kaitai_codegen::compile_str_at(spec, std::path::Path::new("/guide/x.ksy"), &opts)
+            .unwrap_or_else(|e| panic!("{id}: {e}"));
+        // Warnings of imported gallery specs are theirs.
+        let own: Vec<&String> = out.warnings.iter().filter(|w| w.starts_with(id)).collect();
+        assert!(own.is_empty(), "{id}: {own:?}");
+        n += 1;
+    }
+    assert!(n >= 15, "{n} specs");
+}
+
+#[test]
+fn guide_topics() {
+    let (code, out, _) = kaitai(&["guide", "ksy"]);
+    assert!(code == 0 && out.starts_with("# Writing a .ksy spec"));
+    let (code, out, _) = kaitai(&["guide", "ksy", "repeat"]);
+    assert_eq!(code, 0);
+    assert!(out.starts_with("## Sequences: repeat") && !out.contains("## Enums"), "{out}");
+    // Not in a title: in the text.
+    assert!(kaitai(&["guide", "ksy", "pad-right"]).1.contains("## Bytes and strings"));
+    let (code, _, err) = kaitai(&["guide", "ksy", "zzzz"]);
+    assert!(code == 1 && err.contains("sections: The loop, Skeleton"), "{err}");
+}

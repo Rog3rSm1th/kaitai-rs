@@ -502,8 +502,10 @@ error, 2 usage error. A file named like a command is given as a path:
 ### For agents (and scripts)
 
 The commands work for people and programs alike; an agent can study a file
-with them alone (`kaitai guide` prints the method; [`skills/kaitai`](../skills/kaitai/SKILL.md)
-is the same as a skill to install, e.g. in `~/.claude/skills/`):
+with them alone (`kaitai guide` prints the method, `kaitai guide ksy` the
+guide to writing specs, [Writing a .ksy spec](writing-ksy.md);
+[`skills/kaitai`](../skills/kaitai/SKILL.md) is the same as a skill to
+install, e.g. in `~/.claude/skills/`):
 
 ```console
 $ kaitai tree --flat rgb.png | head -4

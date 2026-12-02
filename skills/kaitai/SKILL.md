@@ -35,6 +35,10 @@ Working with it:
   `kaitai check`, then `kaitai hex -k spec.ksy FILE` and grow the spec where
   the gaps are. When parsing stops, kaitai says at which offset and after
   which field.
+- Writing a spec: `kaitai guide ksy` is the full guide to the .ksy language
+  (types, sizes, repeat, switch-on, instances, expressions, patterns, error
+  messages); `kaitai guide ksy <topic>` prints one part (`repeat`, `switch`,
+  `instances`, `errors`, `yaml`...). Read the relevant part before writing.
 - `--json` is available for `kaitai FILE...`, tree, hex, get and scan.
 - Exit codes: 0 ok, 1 failed, 2 usage error.
 

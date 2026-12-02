@@ -91,6 +91,7 @@ version = "0.1.2"
 dependencies = [
  "kaitai-codegen",
  "kaitai-formats",
+ "kaitai-ksy",
  "kaitai-lsp",
  "kaitai-rt",
 ]

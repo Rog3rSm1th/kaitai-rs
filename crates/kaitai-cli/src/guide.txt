@@ -34,6 +34,8 @@ their output is meant to be read by people and by programs alike.
      kaitai scan -x DIR FILE        extract them, then start again at step 1
 
 5. An unknown format: write a spec, check it, compare.
+   `kaitai guide ksy` explains the .ksy language and its patterns in full;
+   `kaitai guide ksy <topic>` one part (repeat, switch, instances, errors...).
      kaitai check my.ksy            errors and warnings as my.ksy:LINE:COL
      kaitai hex -k my.ksy FILE      what the spec reads, and what it does not
      kaitai tree --flat -k my.ksy FILE

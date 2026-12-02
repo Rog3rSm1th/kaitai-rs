@@ -10,6 +10,7 @@
 
 ## Docs
 
+- [Writing a .ksy spec](docs/writing-ksy.md): the .ksy language for kaitai-rs, step by step, with patterns and error messages (also `kaitai guide ksy [topic]`)
 - [Usage guide](docs/usage.md): picking a tool, setup, the generated API (how each `.ksy` construct maps to Rust), errors, generic trees, the interpreter API, the `ksc-rs` and `kaitai` CLIs, the Web IDE, limitations
 - [README](README.md): overview, feature status, conformance and real-file results
 

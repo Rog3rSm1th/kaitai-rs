@@ -187,6 +187,11 @@ impl Stream {
         self.base.map(|b| b + self.start + self.state.0)
     }
 
+    /// Offset of the byte the next bit comes from (see `Reader::bit_addr`).
+    fn bit_abs(&self) -> Option<usize> {
+        self.abs().map(|a| a - usize::from(self.state.2 > 0))
+    }
+
     /// Runs a read on a `Reader` over the window, keeping its state.
     fn with<T>(&mut self, f: impl FnOnce(&mut Reader<'_>) -> kaitai_rt::Result<T>) -> R<T> {
         let buf = self.buf.clone();
@@ -385,7 +390,11 @@ impl<'c> Interp<'c> {
         };
         for (i, f) in t.fields.iter().enumerate().filter(|(_, f)| !f.param) {
             let io = self.objs[id].io;
-            let start = self.streams[io].abs();
+            // Bit fields may start in a byte already begun.
+            let start = match f.elem {
+                ElemTy::Bits(..) => self.streams[io].bit_abs(),
+                _ => self.streams[io].abs(),
+            };
             self.partial = None;
             self.objs[id].reading = Some((i, None));
             let r = self.read_field(&scope, f);

@@ -89,6 +89,8 @@ inputs change: `touch crates/<crate>/build.rs` to force it.
   to "fix"), the compiler pipeline and fixed point, context values
   (`_parent`/`_root`), a **feature → function map** (resolution, code
   generation, interpreter), test layers, debugging recipes, adding a feature.
+- [docs/writing-ksy.md](docs/writing-ksy.md): how to write a `.ksy` spec
+  (also `kaitai guide ksy`); its specs are compiled by a test, keep them so.
 - [docs/usage.md](docs/usage.md): what users get: the generated API
   (`.ksy` → Rust types), errors, trees, the interpreter API, the CLIs, the
   Web IDE. Update it when a change is visible to users.

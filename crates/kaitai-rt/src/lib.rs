@@ -203,6 +203,13 @@ impl<'a> Reader<'a> {
         self.data.as_ptr() as usize + self.pos
     }
 
+    /// Address of the byte the next bit comes from: the current one while
+    /// some of its bits are left, for the spans of bit fields.
+    #[inline]
+    pub fn bit_addr(&self) -> usize {
+        self.addr() - usize::from(self.bits_left > 0)
+    }
+
     /// Position including the bits already read, to detect a loop that
     /// makes no progress.
     #[inline]

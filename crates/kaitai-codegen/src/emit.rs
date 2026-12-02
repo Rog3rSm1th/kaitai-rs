@@ -479,8 +479,10 @@ impl Compiler<'_> {
             } else if self.tree {
                 // Byte range of each field, for `_tree`.
                 let read = self.emit_field_read(f, &cx)?;
+                // Bit fields may start in a byte already begun.
+                let start = if matches!(f.elem, ElemTy::Bits(..)) { quote!(io.bit_addr()) } else { quote!(io.addr()) };
                 reads.push(quote! {
-                    _spans[#i].0 = io.addr();
+                    _spans[#i].0 = #start;
                     #read
                     _spans[#i].1 = io.addr();
                 });

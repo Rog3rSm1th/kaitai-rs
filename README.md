@@ -143,6 +143,8 @@ says what did.
 
 - [docs/usage.md](docs/usage.md): using kaitai-rs: the generated API,
   errors, options, interpreter, CLIs, Web IDE, supported features
+- [docs/writing-ksy.md](docs/writing-ksy.md): writing a `.ksy` spec, step by step, for
+  agents and people (also `kaitai guide ksy`).
 - [docs/contributing.md](docs/contributing.md): how it works inside, where
   each feature lives, tests, debugging
 - [AGENTS.md](AGENTS.md), [llms.txt](llms.txt): entry points for AI assistants
