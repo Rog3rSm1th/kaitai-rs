@@ -28,19 +28,19 @@ impl Style {
     pub fn header(&self, s: &str) -> String {
         self.paint("1", s)
     }
-    fn name(&self, s: &str) -> String {
+    pub fn name(&self, s: &str) -> String {
         self.paint("36", s)
     }
-    fn ty(&self, s: &str) -> String {
+    pub fn ty(&self, s: &str) -> String {
         self.paint("33", s)
     }
     fn value(&self, s: &str) -> String {
         self.paint("32", s)
     }
-    fn dim(&self, s: &str) -> String {
+    pub fn dim(&self, s: &str) -> String {
         self.paint("2", s)
     }
-    fn error(&self, s: &str) -> String {
+    pub fn error(&self, s: &str) -> String {
         self.paint("31", s)
     }
 }
@@ -125,6 +125,8 @@ fn children(v: &Value, prefix: &str, style: &Style, out: &mut String) {
     let entries: Vec<(String, &Value)> = match v {
         Value::Struct(Struct { fields, .. }) => fields
             .iter()
+            // Absent fields (`if:` false) are noise, unless all is asked for.
+            .filter(|f| style.all || !matches!(f.value, Value::Null))
             .map(|f| {
                 let marker = match f.kind {
                     FieldKind::Seq => "",
@@ -209,7 +211,6 @@ mod tests {
             "│   ├── [0]: inner",
             "│   │   └── x @0x0..0x4: -3",
             "│   └── … 5 more (--all)",
-            "n @0x0..0x4: null",
             "error: boom",
             "deep @0x0..0x4: …",
             "└── ctx (instance) @0x0..0x4: (needs values",
@@ -219,5 +220,6 @@ mod tests {
         let colored = tree(&root, &Style { color: true, all: true, offsets: false });
         assert!(colored.contains("\x1b[36mbig\x1b[0m") && !colored.contains("@0x"));
         assert!(colored.contains(&"x".repeat(130)));
+        assert!(!out.contains("── n ") && colored.contains("null"));
     }
 }

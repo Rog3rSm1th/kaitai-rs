@@ -26,7 +26,7 @@ pub struct Embedded {
 
 /// Signatures that are not the start of the gallery spec (no `contents` in
 /// first place) or too short to search alone, made stronger.
-const EXTRA: &[(&[u8], &str)] = &[
+pub(crate) const EXTRA: &[(&[u8], &str)] = &[
     (b"PK\x03\x04", "zip"),
     (b"\xff\xd8\xff", "jpeg"),
     (b"GIF87a", "gif"),

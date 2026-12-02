@@ -157,8 +157,8 @@ inlining otherwise. Measure with `examples/bench.rs` (kaitai-tests).
 - **The interpreter differs from compiled code**: `KAITAI_INTERP=1
   KAITAI_FILES=<format> cargo run -p kaitai-formats --example real_files`
   prints the path of the first difference (`tree_diff`).
-- **A real file fails**: `KAITAI_FILES=<format>` lists each file; `kaitai -i
-  -o <file>` shows how far parsing went. Many failures come from the formats
+- **A real file fails**: `KAITAI_FILES=<format>` lists each file; `kaitai tree
+  -i -o <file>` shows how far parsing went. Many failures come from the formats
   themselves (see the README's *Real files*).
 - **Generated code**: `target/debug/build/<crate>-*/out/<name>.rs`;
   `touch crates/<crate>/build.rs` to regenerate.

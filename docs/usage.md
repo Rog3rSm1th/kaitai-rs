@@ -10,8 +10,9 @@ to change kaitai-rs itself, see [contributing.md](contributing.md).
 |---|---|
 | Parse a format from a Rust program, fast and zero-copy | the library: `kaitai-codegen` in `build.rs` + `kaitai-rt` ([below](#in-a-rust-project)) |
 | See the Rust generated for a spec | `ksc-rs spec.ksy` ([CLI](#ksc-rs-the-compiler)) |
-| Inspect a file (any gallery format, or your own spec) from a terminal | `kaitai file` / `kaitai --ksy spec.ksy file` ([CLI](#kaitai-the-viewer)) |
-| Find files hidden inside a file (firmware, documents…) | `kaitai --scan file`, or the Web IDE ([scanning](#scanning-for-embedded-files)) |
+| Know what files are, like `file` | `kaitai file...` ([CLI](#kaitai-what-files-are)) |
+| Inspect a file (any gallery format, or your own spec) from a terminal | `kaitai tree file` / `kaitai tree -k spec.ksy file` ([CLI](#kaitai-what-files-are)) |
+| Find files hidden inside a file (firmware, documents…) | `kaitai scan file`, or the Web IDE ([scanning](#scanning-for-embedded-files)) |
 | Write or debug a spec interactively | the Web IDE ([`web/`](#the-web-ide)) |
 | Parse with a spec only known at run time | the interpreter: `kaitai_codegen::interpret` ([API](#the-interpreter)) |
 | Get errors, hover and completion while writing a spec in your editor | `kaitai-lsp` ([setup](../crates/kaitai-lsp/README.md)) |
@@ -417,29 +418,65 @@ and instances, composition arrows to the types it contains (with `0..1` and
 instances. Mermaid renders in GitHub/GitLab Markdown; DOT with
 `dot -Tsvg`. From Rust: `kaitai_codegen::diagram(src, path, &options, DiagramFormat::Mermaid)`.
 
-## `kaitai`, the viewer
+## `kaitai`, what files are
 
 ```sh
 cargo install --path crates/kaitai-cli
-kaitai file.png                 # detect the format (extension + signature), print the tree
-kaitai -i -o file.png           # with instances and byte ranges
-kaitai --ksy my.ksy file.bin    # with your own spec (interpreted)
-kaitai -f zip file.jar          # force a gallery format; --list lists them
-kaitai --json file.png          # JSON (same format as Value::to_json)
-kaitai --check file.png         # only validate
-kaitai --scan firmware.bin      # what is inside (see below)
-kaitai -x out/ firmware.bin     # ... and extract it to out/
+kaitai *                        # what each file is (see below)
+kaitai tree file.png            # its structure (format detected), field by field
+kaitai tree -i -o file.png      # with instances and byte ranges
+kaitai tree -a file.png         # every element, full byte arrays, null fields
+kaitai tree -k my.ksy file.bin  # with your own spec (interpreted)
+kaitai tree -f zip file.jar     # with a gallery format (`kaitai formats` lists them)
+kaitai tree --json file.png     # JSON (same format as Value::to_json)
+kaitai scan firmware.bin        # what is inside (see below)
+kaitai scan -x out/ fw.bin      # ... and extract it to out/
+kaitai licenses                 # the licenses of the built-in formats
 ```
 
-Exit codes: 0 ok, 1 not recognized / parse error, 2 usage error.
+`kaitai <file>...` says what each file is, in one line, like `file`:
+
+```console
+$ kaitai *
+animated.gif  GIF image · 24×16 · 2 frames · version 89a · 500 bytes
+archive.jar   ZIP archive · 2 files · 987 bytes
+library.so    ELF · 64-bit shared object · x86-64 · 3.4 KiB
+nmap.exe      Windows PE · x86 · 32-bit · console · 16 sections · 253 KiB
+notes.txt     ASCII text · 2 lines · 8 bytes
+polyglot.png  PNG image · 24×16 · RGB, 8-bit · 1.2 KiB
+              contains zip at 0x104 → kaitai scan
+data.tar.xz   xz compressed data (by signature) · 2.5 MiB
+module.pyc    Python bytecode (by extension) · version 3571 (unknown) · 11 KiB
+broken.png    data · 20 bytes
+              not a valid png: unexpected end of stream at position 20: 4 byte(s) requested, 0 available
+```
+
+- the format: the first gallery format whose signature and extension match
+  that parses (then signature only, then extension only: marked `by
+  extension`, a weaker hint; text files stay text unless a signature says
+  otherwise); else a few formats known by their signature only (xz, bzip2,
+  zstd, 7z, tar, PDF, WebAssembly, FLAC...); else text or data;
+- key facts for the common formats (dimensions, architecture, sample rate,
+  number of entries...), read from the parsed tree; a value the spec does not
+  know is shown as `(unknown)`, often a newer version of the format;
+- what is inside (as `kaitai scan`, in the first 32 MiB);
+- a format whose signature matches but that does not parse: why.
+
+`--json` prints `[{"file", "size", "id", "label", "facts", "signature_only",
+"by_extension", "errors", "inside"}]`; `-f` and `-k` check files against a
+format or a spec.
+
+Exit codes: 0 ok, 1 a file cannot be read, not recognized (`tree`) or parse
+error, 2 usage error. A file named like a command is given as a path:
+`kaitai ./tree`.
 
 ### Scanning for embedded files
 
-`kaitai --scan` (and `kaitai_formats::scan`, the Web IDE) looks for files
+`kaitai scan` (and `kaitai_formats::scan`, the Web IDE) looks for files
 inside a file, like binwalk:
 
 ```console
-$ kaitai --scan document.odt
+$ kaitai scan document.odt
 offset       bytes  what
 0x14df        3761  png - PNG (Portable Network Graphics) file
 ```

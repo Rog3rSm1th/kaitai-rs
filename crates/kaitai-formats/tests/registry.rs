@@ -26,6 +26,9 @@ fn detection() {
     // Extension only.
     assert!(candidates("wav", b"").iter().any(|f| f.id == "wav"));
     assert!(candidates("xyz", b"nothing").is_empty());
+    // Formats whose spec does not start with their signature.
+    assert_eq!(candidates("jar", b"PK\x03\x04rest")[0].id, "zip");
+    assert_eq!(candidates("", b"\xff\xd8\xff\xe0")[0].id, "jpeg");
 }
 
 #[test]

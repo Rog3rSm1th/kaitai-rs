@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Breaking**: `kaitai` has commands. `kaitai <file>...` says what each file
+  is, like `file`: the format, its key facts (dimensions, architecture, sample
+  rate...), what is hidden inside, why a file with a known signature does not
+  parse. The tree is `kaitai tree`, the scan `kaitai scan`, the list `kaitai
+  formats`, the licenses `kaitai licenses`; `--check` is gone (`kaitai <file>`).
+- `kaitai tree` leaves out absent (`null`) fields, unless `--all`.
+- ZIP, JPEG, GIF, Ogg and ID3 files are detected by their first bytes, whatever
+  their name (a `.jar`, a `.docx`), also in the Web IDE and the Python bindings.
+
 ## 0.1.2
 
 The Web IDE only: the crates are the same as in 0.1.1, and stay at that version

@@ -1,6 +1,6 @@
 [package]
 name = "kaitai-cli"
-description = "Detects the format of a file and shows its tree, with the Kaitai Struct gallery formats"
+description = "What files are, like `file`, and what is in them, with the Kaitai Struct gallery formats"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

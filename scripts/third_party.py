@@ -44,7 +44,7 @@ for p in sorted((packages[i] for i in seen), key=lambda p: (p["name"], p["versio
         with open(os.path.join(folder, n), encoding="utf-8", errors="replace") as f:
             out += [f"-- {n}", "", f.read().strip(), ""]
 
-listing = subprocess.run([sys.argv[1], "--licenses"], check=True, capture_output=True, text=True).stdout
+listing = subprocess.run([sys.argv[1], "licenses"], check=True, capture_output=True, text=True).stdout
 formats = [l.split() for l in listing.splitlines() if re.match(r"\S+\.ksy\s", l)]
 if len(formats) < 100:
     sys.exit("the list of formats is not what was expected")

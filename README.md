@@ -102,19 +102,18 @@ browser, nothing is uploaded.
 
 ### `kaitai`
 
+Like `file`, with the key facts of each format and what is hidden inside:
+
 ```console
-$ kaitai -o icon.png                # the format is detected
-icon.png: png - PNG (Portable Network Graphics) file (image/png.ksy)
-png
-├── magic @0x0..0x8: 89 50 4e 47 0d 0a 1a 0a (8 bytes)
-├── ihdr_len @0x8..0xc: 13 (0xd)
-├── ihdr_type @0xc..0x10: 49 48 44 52 "IHDR" (4 bytes)
-├── ihdr @0x10..0x1d: ihdr_chunk
-│   ├── width @0x10..0x14: 22 (0x16)
-…
-$ kaitai --ksy my.ksy file.bin      # with your own spec
-$ kaitai --scan firmware.bin        # formats, zlib and gzip streams inside
-$ kaitai -x out/ firmware.bin       # ... extracted
+$ kaitai photo.png library.so tone.wav firmware.bin
+photo.png     PNG image · 1600×900 · RGB, 8-bit · 101 KiB
+library.so    ELF · 64-bit shared object · x86-64 · 3.4 KiB
+tone.wav      WAVE audio · PCM · 8000 Hz · 8-bit · 1 channel · 846 bytes
+firmware.bin  data · 4.8 KiB
+              contains gzip at 0x400, elf at 0x576 → kaitai scan
+$ kaitai tree -o icon.png           # the structure, field by field
+$ kaitai tree -k my.ksy file.bin    # with your own spec
+$ kaitai scan -x out/ firmware.bin  # the files and streams inside, extracted
 ```
 
 ## Status
@@ -176,5 +175,5 @@ language and contains no code of the official compiler. The format gallery
 and the test suite are git submodules, under their own licenses: each
 gallery format has its own (`meta/license`). The CLI, the Web IDE and the
 Python package only build in the formats under permissive licenses
-(`kaitai --licenses` lists them, downloads have their notices); the `all-formats` feature of
+(`kaitai licenses` lists them, downloads have their notices); the `all-formats` feature of
 `kaitai-formats` adds the copyleft ones, whose licenses then apply.

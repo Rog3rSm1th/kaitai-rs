@@ -1,6 +1,8 @@
-//! `kaitai`: detects the format of a file among the Kaitai Struct gallery
-//! formats and shows its tree.
+//! `kaitai`: what files are, like `file(1)`, and what is in them: their
+//! structure (with the Kaitai Struct gallery formats or a `.ksy`), and the
+//! files hidden inside.
 
+mod identify;
 mod render;
 
 use std::io::{IsTerminal, Write};
@@ -11,33 +13,46 @@ use kaitai_formats::{Format, FORMATS};
 use kaitai_rt::tree::{Ctx, Value};
 
 const USAGE: &str = "\
-usage: kaitai [options] <file>
-       kaitai --list
+usage: kaitai <file>...          what each file is, with its key facts
+       kaitai tree <file>        its structure, field by field
+       kaitai scan <file>        the files and compressed streams inside it
+       kaitai formats            the formats kaitai knows
+       kaitai licenses           the licenses of these formats
 
-Detects the format of <file> among the Kaitai Struct gallery formats and shows
-its tree.
+options of `kaitai <file>...` and `kaitai tree`:
+  -f, --format <id>   use this format instead of detecting it (see `kaitai formats`)
+  -k, --ksy <spec>    use this .ksy spec (interpreted; imports are looked up next
+                      to it, then in the gallery)
+      --json          print JSON
 
-options:
-  -f, --format <id>   use this format (see --list) instead of detecting it
-  -k, --ksy <spec>    parse with this .ksy file (interpreted; imports are
-                      looked up next to it, then in the gallery)
-  -i, --instances     also evaluate instances (lazily computed values)
+options of `kaitai tree`:
+  -i, --instances     also evaluate instances (values computed from others)
   -d, --depth <n>     expand nested structs down to depth <n> (default 64)
-  -a, --all           show every array element and the full byte arrays
+  -a, --all           show every array element, full byte arrays, null fields
   -o, --offsets       show the byte range of each field
-      --json          print the tree as JSON
-      --check         only detect and validate the file
-  -s, --scan          find the files and compressed streams inside <file>
-                      (gallery formats by signature, zlib, gzip)
-  -x, --extract <dir> with --scan: write what is found to <dir>
+
+options of `kaitai scan`:
+  -x, --extract <dir> write what is found to <dir>
+      --json          print JSON
+
       --color <when>  auto (default), always or never
-  -l, --list          list the supported formats
-      --licenses      show the licenses of the built-in gallery formats
+  -h, --help          show this help
   -V, --version       show the version
-  -h, --help          show this help";
+
+A file named like a command is given as a path: `kaitai ./tree`.";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Command {
+    Identify,
+    Tree,
+    Scan,
+    Formats,
+    Licenses,
+}
 
 struct Args {
-    file: Option<String>,
+    command: Command,
+    files: Vec<String>,
     format: Option<&'static Format>,
     ksy: Option<String>,
     instances: bool,
@@ -45,17 +60,14 @@ struct Args {
     all: bool,
     offsets: bool,
     json: bool,
-    check: bool,
-    list: bool,
-    licenses: bool,
     color: Option<bool>,
-    scan: bool,
     extract: Option<String>,
 }
 
-fn parse_args() -> Result<Args, String> {
+fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let mut a = Args {
-        file: None,
+        command: Command::Identify,
+        files: Vec::new(),
         format: None,
         ksy: None,
         instances: false,
@@ -63,37 +75,72 @@ fn parse_args() -> Result<Args, String> {
         all: false,
         offsets: false,
         json: false,
-        check: false,
-        list: false,
-        licenses: false,
         color: None,
-        scan: false,
         extract: None,
     };
-    let mut it = std::env::args().skip(1);
+    let mut it = args.into_iter().peekable();
+    a.command = match it.peek().map(String::as_str) {
+        Some("tree") => Command::Tree,
+        Some("scan") => Command::Scan,
+        Some("formats") => Command::Formats,
+        Some("licenses") => Command::Licenses,
+        _ => Command::Identify,
+    };
+    if a.command != Command::Identify {
+        it.next();
+    }
+    let cmd = a.command;
+    // Which command an option belongs to.
+    let only = |arg: &str, ok: &[Command]| {
+        if ok.contains(&cmd) {
+            Ok(())
+        } else {
+            Err(format!("`{arg}` is not an option of this command"))
+        }
+    };
+    let mut paths_only = false;
     while let Some(arg) = it.next() {
         let mut value = |name: &str| it.next().ok_or_else(|| format!("{name} expects a value"));
+        if paths_only || !arg.starts_with('-') || arg == "-" {
+            a.files.push(arg);
+            continue;
+        }
         match arg.as_str() {
+            "--" => paths_only = true,
             "-f" | "--format" => {
+                only(&arg, &[Command::Identify, Command::Tree])?;
                 let id = value(&arg)?;
-                a.format = Some(kaitai_formats::find(&id).ok_or(format!("unknown format `{id}` (see --list)"))?);
+                let f = kaitai_formats::find(&id).ok_or(format!("unknown format `{id}` (see `kaitai formats`)"))?;
+                a.format = Some(f);
             }
-            "-k" | "--ksy" => a.ksy = Some(value(&arg)?),
-            "-i" | "--instances" => a.instances = true,
+            "-k" | "--ksy" => {
+                only(&arg, &[Command::Identify, Command::Tree])?;
+                a.ksy = Some(value(&arg)?);
+            }
+            "--json" => {
+                only(&arg, &[Command::Identify, Command::Tree, Command::Scan])?;
+                a.json = true;
+            }
+            "-i" | "--instances" => {
+                only(&arg, &[Command::Tree])?;
+                a.instances = true;
+            }
             "-d" | "--depth" => {
+                only(&arg, &[Command::Tree])?;
                 a.depth = value(&arg)?.parse().map_err(|_| "--depth expects a number".to_string())?;
             }
-            "-a" | "--all" => a.all = true,
-            "-o" | "--offsets" => a.offsets = true,
-            "--json" => a.json = true,
-            "--check" => a.check = true,
-            "-s" | "--scan" => a.scan = true,
+            "-a" | "--all" => {
+                only(&arg, &[Command::Tree])?;
+                a.all = true;
+            }
+            "-o" | "--offsets" => {
+                only(&arg, &[Command::Tree])?;
+                a.offsets = true;
+            }
             "-x" | "--extract" => {
-                a.scan = true;
+                only(&arg, &[Command::Scan])?;
                 a.extract = Some(value(&arg)?);
             }
-            "-l" | "--list" => a.list = true,
-            "--licenses" => a.licenses = true,
             "--color" => {
                 a.color = match value(&arg)?.as_str() {
                     "always" => Some(true),
@@ -110,15 +157,20 @@ fn parse_args() -> Result<Args, String> {
                 println!("{USAGE}");
                 std::process::exit(0);
             }
-            s if s.starts_with('-') && s.len() > 1 => return Err(format!("unknown option `{s}`")),
-            _ if a.file.is_none() => a.file = Some(arg),
-            _ => return Err(format!("unexpected argument `{arg}`")),
+            _ => return Err(format!("unknown option `{arg}`")),
         }
+    }
+    match (a.command, a.files.len()) {
+        (Command::Formats | Command::Licenses, 0) => {}
+        (Command::Formats | Command::Licenses, _) => return Err(format!("unexpected argument `{}`", a.files[0])),
+        (_, 0) => return Err("no file given".into()),
+        (Command::Tree | Command::Scan, 1) | (Command::Identify, _) => {}
+        (_, _) => return Err(format!("one file at a time (unexpected `{}`)", a.files[1])),
     }
     Ok(a)
 }
 
-fn list() {
+fn formats() {
     let width = FORMATS.iter().map(|f| f.id.len()).max().unwrap_or(0);
     for f in FORMATS {
         let exts = if f.extensions.is_empty() { String::new() } else { format!(" [.{}]", f.extensions.join(", .")) };
@@ -132,30 +184,36 @@ fn main() -> ExitCode {
 }
 
 fn run() -> ExitCode {
-    let args = match parse_args() {
+    if std::env::args().len() == 1 {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    }
+    let args = match parse_args(std::env::args().skip(1)) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("kaitai: {e}\n\n{USAGE}");
+            eprintln!("kaitai: {e}\n(see `kaitai --help`)");
             return ExitCode::from(2);
         }
     };
-    if args.licenses {
-        println!("kaitai is licensed under MIT or Apache-2.0. It includes these formats of");
-        println!("https://github.com/kaitai-io/kaitai_struct_formats, each under its own license");
-        println!("(see the `meta/license` key and the comments of each .ksy):\n");
-        for (path, license) in kaitai_formats::NOTICES {
-            println!("{path:<50} {license}");
+    let color = args.color.unwrap_or_else(|| std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none());
+    match args.command {
+        Command::Licenses => {
+            println!("kaitai is licensed under MIT or Apache-2.0. It includes these formats of");
+            println!("https://github.com/kaitai-io/kaitai_struct_formats, each under its own license");
+            println!("(see the `meta/license` key and the comments of each .ksy):\n");
+            for (path, license) in kaitai_formats::NOTICES {
+                println!("{path:<50} {license}");
+            }
+            return ExitCode::SUCCESS;
         }
-        return ExitCode::SUCCESS;
+        Command::Formats => {
+            formats();
+            return ExitCode::SUCCESS;
+        }
+        Command::Identify => return identify_all(&args, color),
+        Command::Tree | Command::Scan => {}
     }
-    if args.list {
-        list();
-        return ExitCode::SUCCESS;
-    }
-    let Some(file) = &args.file else {
-        eprintln!("{USAGE}");
-        return ExitCode::from(2);
-    };
+    let file = &args.files[0];
     let path = Path::new(file);
     let data = match std::fs::read(path) {
         Ok(d) => d,
@@ -164,7 +222,7 @@ fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if args.scan {
+    if args.command == Command::Scan {
         return scan(&args, file, &data);
     }
     let mut ctx = Ctx {
@@ -176,17 +234,19 @@ fn run() -> ExitCode {
     };
 
     if let Some(ksy) = &args.ksy {
-        return interpret(&args, file, ksy, &data, &mut ctx);
+        return interpret(&args, color, file, ksy, &data, &mut ctx);
     }
     let tried: Vec<&Format> = match args.format {
         Some(f) => vec![f],
         None => {
-            let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+            let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
             kaitai_formats::candidates(&ext, &data)
         }
     };
     if tried.is_empty() {
-        eprintln!("kaitai: {file}: no format matches its extension or signature; try --format <id> (see --list)");
+        eprintln!(
+            "kaitai: {file}: no format matches its extension or signature; try --format <id> (see `kaitai formats`)"
+        );
         return ExitCode::FAILURE;
     }
     let mut errors = Vec::new();
@@ -194,7 +254,7 @@ fn run() -> ExitCode {
         match (f.parse)(&data, &mut ctx) {
             Ok(tree) => {
                 let title = f.title.map(|t| format!(" - {t}")).unwrap_or_default();
-                return show(&args, &format!("{file}: {}{title} ({})", f.id, f.path), &tree);
+                return show(&args, color, &format!("{file}: {}{title} ({})", f.id, f.path), &tree);
             }
             Err(e) => errors.push((f.id, e)),
         }
@@ -206,7 +266,150 @@ fn run() -> ExitCode {
     ExitCode::FAILURE
 }
 
-/// `--scan`: what is inside the file.
+/// `kaitai <file>...`: one line per file.
+fn identify_all(args: &Args, color: bool) -> ExitCode {
+    let style = render::Style { color, all: false, offsets: false };
+    // Long paths are not padded: they would push every line to the right.
+    let width = args.files.iter().map(|f| f.chars().count()).filter(|&n| n <= MAX_NAME).max().unwrap_or(0);
+    let mut out = std::io::stdout().lock();
+    let mut failed = false;
+    let mut json = Vec::new();
+    for file in &args.files {
+        let path = Path::new(file);
+        if path.is_dir() {
+            if args.json {
+                json.push(format!(r#"{{"file":{},"id":"directory"}}"#, json_str(file)));
+            } else if writeln!(out, "{}  {}", style.name(&pad(file, width)), style.dim("directory")).is_err() {
+                break;
+            }
+            continue;
+        }
+        let data = match std::fs::read(path) {
+            Ok(d) => d,
+            Err(e) => {
+                let _ = out.flush();
+                eprintln!("kaitai: cannot read {file}: {e}");
+                failed = true;
+                continue;
+            }
+        };
+        let id = match &args.ksy {
+            Some(ksy) => match identify_ksy(ksy, &data) {
+                Ok(id) => id,
+                Err(e) => {
+                    eprintln!("kaitai: {e}");
+                    return ExitCode::FAILURE;
+                }
+            },
+            None => identify::identify(&data, &identify::Options { format: args.format, scan: true, name: file }),
+        };
+        if args.json {
+            json.push(identity_json(file, data.len(), &id));
+            continue;
+        }
+        let mut label = style.header(&id.label);
+        if id.signature_only {
+            label.push_str(&style.dim(" (by signature)"));
+        }
+        if id.by_extension {
+            label.push_str(&style.dim(" (by extension)"));
+        }
+        let mut parts = vec![label];
+        parts.extend(id.facts.iter().cloned());
+        if !data.is_empty() {
+            parts.push(style.dim(&identify::size(data.len() as u64)));
+        }
+        let mut line = format!("{}  {}", style.name(&pad(file, width)), parts.join(&style.dim(" · ")));
+        for (fid, e) in &id.damaged {
+            line.push_str(&format!("\n{}  {}", pad("", width), style.error(&format!("not a valid {fid}: {e}"))));
+        }
+        if !id.inside.is_empty() {
+            let shown: Vec<String> = id.inside.iter().take(3).map(|(at, k)| format!("{k} at {at:#x}")).collect();
+            let more = match id.inside.len() {
+                n if n > 3 => format!(" (+{} more)", n - 3),
+                _ => String::new(),
+            };
+            let first = if id.scanned < data.len() {
+                format!(" in its first {}", identify::size(id.scanned as u64))
+            } else {
+                String::new()
+            };
+            let what = format!("contains {}{more}{first}", shown.join(", "));
+            line.push_str(&format!("\n{}  {} {}", pad("", width), style.ty(&what), style.dim("→ kaitai scan")));
+        }
+        if writeln!(out, "{line}").is_err() {
+            break;
+        }
+    }
+    if args.json {
+        let _ = writeln!(out, "[{}]", json.join(","));
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// With `--ksy`: the spec's title, if the data parses.
+fn identify_ksy(ksy: &str, data: &[u8]) -> Result<identify::Identity, String> {
+    let src = std::fs::read_to_string(ksy).map_err(|e| format!("cannot read {ksy}: {e}"))?;
+    let opts = kaitai_codegen::Options {
+        import_paths: vec!["/gallery".into()],
+        files: kaitai_formats::gallery_files(),
+        ..Default::default()
+    };
+    let mut ctx = Ctx { depth: 1, max_bytes: 0, max_items: 0, ..Ctx::default() };
+    let out =
+        kaitai_codegen::interpret(&src, Some(Path::new(ksy)), data, &opts, &mut ctx).map_err(|e| e.to_string())?;
+    let name = Path::new(ksy).file_name().map_or(ksy.into(), |n| n.to_string_lossy().into_owned());
+    let mut id = identify::Identity {
+        id: name.clone(),
+        label: name.clone(),
+        facts: Vec::new(),
+        signature_only: false,
+        by_extension: false,
+        damaged: Vec::new(),
+        inside: Vec::new(),
+        scanned: 0,
+    };
+    if let Some(e) = out.error {
+        let at = out.error_at.map(|p| format!(" at {p:#x}")).unwrap_or_default();
+        id.label = "data".into();
+        id.damaged.push(("spec", format!("parsing stopped{at}: {e}")));
+    }
+    Ok(id)
+}
+
+/// Widest file name the first column is aligned to.
+const MAX_NAME: usize = 32;
+
+fn pad(s: &str, width: usize) -> String {
+    format!("{s}{}", " ".repeat(width.saturating_sub(s.chars().count())))
+}
+
+fn json_str(s: &str) -> String {
+    let mut out = String::new();
+    kaitai_rt::tree::json_str(s, &mut out);
+    out
+}
+
+fn identity_json(file: &str, len: usize, id: &identify::Identity) -> String {
+    let list = |v: Vec<String>| format!("[{}]", v.join(","));
+    format!(
+        r#"{{"file":{},"size":{len},"id":{},"label":{},"facts":{},"signature_only":{},"by_extension":{},"errors":{},"inside":{}}}"#,
+        json_str(file),
+        json_str(&id.id),
+        json_str(&id.label),
+        list(id.facts.iter().map(|f| json_str(f)).collect()),
+        id.signature_only,
+        id.by_extension,
+        list(id.damaged.iter().map(|(f, e)| format!(r#"{{"id":{},"error":{}}}"#, json_str(f), json_str(e))).collect()),
+        list(id.inside.iter().map(|(o, k)| format!(r#"{{"offset":{o},"id":{}}}"#, json_str(k))).collect()),
+    )
+}
+
+/// `kaitai scan`: what is inside the file.
 fn scan(args: &Args, file: &str, data: &[u8]) -> ExitCode {
     let kaitai_formats::Scan { found, stopped_at } = kaitai_formats::scan(data);
     if let Some(at) = stopped_at {
@@ -267,7 +470,7 @@ fn scan(args: &Args, file: &str, data: &[u8]) -> ExitCode {
 }
 
 /// Parses with a `.ksy` file through the interpreter.
-fn interpret(args: &Args, file: &str, ksy: &str, data: &[u8], ctx: &mut Ctx) -> ExitCode {
+fn interpret(args: &Args, color: bool, file: &str, ksy: &str, data: &[u8], ctx: &mut Ctx) -> ExitCode {
     let src = match std::fs::read_to_string(ksy) {
         Ok(s) => s,
         Err(e) => {
@@ -289,7 +492,7 @@ fn interpret(args: &Args, file: &str, ksy: &str, data: &[u8], ctx: &mut Ctx) -> 
             for w in &out.warnings {
                 eprintln!("kaitai: warning: {w}");
             }
-            let code = show(args, &format!("{file}: {ksy}"), &out.tree);
+            let code = show(args, color, &format!("{file}: {ksy}"), &out.tree);
             match out.error {
                 None => code,
                 Some(e) => {
@@ -302,17 +505,12 @@ fn interpret(args: &Args, file: &str, ksy: &str, data: &[u8], ctx: &mut Ctx) -> 
     }
 }
 
-fn show(args: &Args, header: &str, tree: &Value) -> ExitCode {
+fn show(args: &Args, color: bool, header: &str, tree: &Value) -> ExitCode {
     let mut out = std::io::stdout().lock();
-    if args.check {
-        let _ = writeln!(out, "{header}: OK");
-        return ExitCode::SUCCESS;
-    }
     if args.json {
         let _ = writeln!(out, "{}", tree.to_json());
         return ExitCode::SUCCESS;
     }
-    let color = args.color.unwrap_or_else(|| std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none());
     let style = render::Style { color, all: args.all, offsets: args.offsets };
     let _ = writeln!(out, "{}", style.header(header));
     let _ = write!(out, "{}", render::tree(tree, &style));

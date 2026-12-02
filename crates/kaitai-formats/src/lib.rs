@@ -39,9 +39,12 @@ impl Format {
         self.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext))
     }
 
-    /// Whether `data` starts with the format's signature.
+    /// Whether `data` starts with the format's signature: its fixed first
+    /// bytes, or those of formats whose spec does not start with them (a ZIP
+    /// starts with `PK\x03\x04`, a JPEG with `ff d8 ff`...).
     pub fn matches_signature(&self, data: &[u8]) -> bool {
         self.signature.is_some_and(|s| data.starts_with(s))
+            || scan::EXTRA.iter().any(|(s, id)| *id == self.id && data.starts_with(s))
     }
 }
 
