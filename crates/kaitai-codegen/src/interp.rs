@@ -1123,7 +1123,12 @@ impl<'c> Interp<'c> {
                     Ok(slot) => (self.value(&slot.v, ctx), slot.span),
                     Err(e) => (tree::Value::Error(e.to_string()), None),
                 };
-                fields.push(tree::Field { name: intern(&inst.ks_id), kind: FieldKind::Instance, value, span, ty: "" });
+                // How it is encoded, when it is read from the data.
+                let ty = match &inst.kind {
+                    InstKind::Parse { field, .. } => intern(&c.edit_type(field)),
+                    _ => "",
+                };
+                fields.push(tree::Field { name: intern(&inst.ks_id), kind: FieldKind::Instance, value, span, ty });
             }
         }
         ctx.depth += 1;

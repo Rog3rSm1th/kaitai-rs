@@ -60,7 +60,7 @@ fn identifies_files() {
     assert!(kaitai(&["-f", "gif", &a]).1.contains("not a valid gif: "));
     // A spec of one's own.
     let ksy = write("t.ksy", b"meta: {id: t, endian: be}\nseq:\n  - {id: magic, size: 8}\n  - {id: len, type: u4}\n");
-    assert!(kaitai(&["-k", &ksy, &a]).1.contains("t.ksy · 45 bytes"));
+    assert!(kaitai(&["-k", &ksy, &a]).1.contains("t.ksy · 26.7% described · 45 bytes"));
     let (code, out, err) = kaitai(&[&a, "/no/such/file"]);
     assert_eq!(code, 1);
     assert!(out.contains("PNG image") && err.contains("cannot read /no/such/file"), "{out}{err}");
@@ -180,6 +180,43 @@ fn commands_for_agents() {
     assert_eq!(code, 1);
     assert!(err.contains("parsing stopped (at offset 0xc, after `len`)"), "{err}");
 
+    // Instances read from the data have their type.
+    let inst = dir.join("i.ksy");
+    std::fs::write(&inst, "meta: {id: i, endian: be}\ninstances:\n  width: {pos: 16, type: u4}\n").unwrap();
+    assert_eq!(
+        kaitai(&["tree", "--flat", "-i", "-k", inst.to_str().unwrap(), f]).1.lines().nth(1),
+        Some("width = 1  [u4be @0x10+4 instance]")
+    );
+    // A trailing checksum is told.
+    let mut summed = b"SUM0 some data here".to_vec();
+    let crc = {
+        let mut c = !0u32;
+        for &b in &summed {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = if c & 1 != 0 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+        }
+        !c
+    };
+    summed.extend_from_slice(&crc.to_le_bytes());
+    let sf = dir.join("summed.bin");
+    std::fs::write(&sf, &summed).unwrap();
+    let (_, out, _) = kaitai(&[sf.to_str().unwrap()]);
+    assert!(out.contains("data · ends with the CRC-32 (le) of 0x0..0x13 · 23 bytes"), "{out}");
+    assert!(kaitai(&["hex", sf.to_str().unwrap()]).1.ends_with("the last 4 bytes are the CRC-32 (le) of 0x0..0x13\n"));
+    // A stream found inside is also extracted inflated.
+    let mut z = vec![0x55; 16];
+    z.extend_from_slice(&[0x78, 0x9c, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00, 0x06, 0x2c, 0x02, 0x15]);
+    z.extend_from_slice(&[0x55; 16]);
+    let zf = dir.join("z.bin");
+    std::fs::write(&zf, &z).unwrap();
+    let out_dir = dir.join("x");
+    let (code, _, err) = kaitai(&["scan", "-x", out_dir.to_str().unwrap(), zf.to_str().unwrap()]);
+    assert!(code == 0 && err.contains("2 files written"), "{err}");
+    assert_eq!(std::fs::read(out_dir.join("10.inflated")).unwrap(), b"hello");
+    assert_eq!(std::fs::read(out_dir.join("10.zlib")).unwrap().len(), 13);
+
     let (code, out, _) = kaitai(&["guide"]);
     assert!(code == 0 && out.starts_with("How to study a file with kaitai") && out.contains("kaitai check my.ksy"));
     std::fs::remove_dir_all(&dir).unwrap();
@@ -246,6 +283,10 @@ fn guide_topics() {
     let (code, out, _) = kaitai(&["guide", "ksy", "repeat"]);
     assert_eq!(code, 0);
     assert!(out.starts_with("## Sequences: repeat") && !out.contains("## Enums"), "{out}");
+    // The words one would use.
+    assert!(kaitai(&["guide", "ksy", "array"]).1.starts_with("## Sequences: repeat"));
+    assert!(kaitai(&["guide", "ksy", "endianness"]).1.starts_with("## meta"));
+    assert!(kaitai(&["guide", "ksy", "offset"]).1.starts_with("## Instances"));
     // Not in a title: in the text.
     assert!(kaitai(&["guide", "ksy", "pad-right"]).1.contains("## Bytes and strings"));
     let (code, _, err) = kaitai(&["guide", "ksy", "zzzz"]);

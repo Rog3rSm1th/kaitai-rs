@@ -265,14 +265,25 @@ fn label(leaves: &[Leaf], names: &[usize], style: &Style) -> String {
     out.join(" ")
 }
 
+/// `100% described`, `84.9% described`.
+pub fn described(leaves: &[Leaf], len: usize) -> String {
+    let missing: usize = gaps(leaves, len).iter().map(|g| g.len()).sum();
+    format!("{}% described", percent(len - missing, len))
+}
+
+/// `84.9`, `100`; never 100 when something is missing.
+fn percent(part: usize, total: usize) -> String {
+    let pct = if total == 0 { 100.0 } else { part as f64 * 100.0 / total as f64 };
+    let pct = if part < total && pct >= 99.95 { "99.9".to_string() } else { format!("{pct:.1}") };
+    pct.trim_end_matches(".0").to_string()
+}
+
 /// `1206 of 1206 bytes described (100%)`, and the largest gaps.
 pub fn summary(leaves: &[Leaf], len: usize, style: &Style) -> String {
     let gaps = gaps(leaves, len);
     let missing: usize = gaps.iter().map(|g| g.len()).sum();
     let described = len - missing;
-    let pct = if len == 0 { 100.0 } else { described as f64 * 100.0 / len as f64 };
-    let pct = if described < len && pct >= 99.95 { "99.9".to_string() } else { format!("{pct:.1}") };
-    let pct = pct.trim_end_matches(".0");
+    let pct = percent(described, len);
     let mut out = format!("{described} of {len} bytes described by the spec ({pct}%)");
     if !gaps.is_empty() {
         let mut largest = gaps.clone();

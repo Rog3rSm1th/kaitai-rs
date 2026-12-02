@@ -2,6 +2,7 @@
 //! structure (with the Kaitai Struct gallery formats or a `.ksy`), and the
 //! files hidden inside.
 
+mod checksum;
 mod hex;
 mod identify;
 mod path;
@@ -346,6 +347,9 @@ fn run() -> ExitCode {
             let _ = writeln!(out, "{}", style.header(&parsed.header));
             let _ = write!(out, "{}", hex::dump(&data, &leaves, &opts, &style));
             let _ = writeln!(out, "{}", hex::summary(&leaves, data.len(), &style));
+            if let Some(sum) = checksum::trailer(&data) {
+                let _ = writeln!(out, "{}", style.dim(&sum));
+            }
         }
     } else if args.command == Command::Get {
         let found = match path::resolve(&parsed.tree, &args.files[1]) {
@@ -407,7 +411,32 @@ fn where_in(tree: &Value, at: usize, len: usize) -> String {
 /// `kaitai guide ksy <topic>`: the sections of the spec guide about a topic
 /// (in their title, else in their text).
 fn guide_topic(topic: &str) -> ExitCode {
-    let t = topic.to_lowercase();
+    // The words one would use, for the sections that hold them.
+    const ALIASES: &[(&[&str], &str)] = &[
+        (&["array", "arrays", "list", "lists", "loop", "count", "eos"], "repeat"),
+        (&["offset", "offsets", "pos", "seek", "pointer", "instance", "elsewhere"], "instances"),
+        (&["endian", "endianness", "byte order", "id", "title"], "meta"),
+        (&["int", "integer", "integers", "float", "bits", "bit", "flags", "u4", "u2"], "numbers"),
+        (&["string", "text", "encoding", "bytes", "magic", "contents", "terminator", "strz"], "bytes and strings"),
+        (&["size", "length", "substream", "substreams", "block", "chunk"], "sizes"),
+        (&["optional", "condition", "conditional"], "if"),
+        (&["enum", "constant", "names"], "enums"),
+        (&["param", "parameter", "parameters", "parent", "root", "nested"], "types"),
+        (&["union", "variant", "tagged", "case", "cases", "tag", "type switch"], "switch"),
+        (&["expression", "operator", "operators", "method", "methods", "math"], "expressions"),
+        (&["validate", "validation", "check", "assert"], "valid"),
+        (&["compress", "compressed", "zlib", "xor", "rol", "ror", "decrypt", "process"], "processed"),
+        (&["import", "gallery", "reuse"], "imports"),
+        (&["indent", "indentation", "quote", "quotes", "syntax"], "yaml"),
+        (&["error", "fail", "failed", "message", "messages", "stopped"], "errors"),
+        (&["workflow", "start", "how", "steps"], "loop"),
+        (&["example", "examples", "template"], "skeleton"),
+        (&["pattern", "alignment", "padding", "align", "toc", "header", "footer", "version"], "patterns"),
+        (&["done", "finish", "checklist"], "before"),
+    ];
+    let lower = topic.to_lowercase();
+    let t =
+        ALIASES.iter().find(|(words, _)| words.contains(&lower.as_str())).map_or(lower.clone(), |(_, s)| s.to_string());
     let sections: Vec<&str> = GUIDE_KSY.split("\n## ").skip(1).collect();
     let title = |s: &str| s.lines().next().unwrap_or("").to_lowercase();
     let mut found: Vec<&str> = sections.iter().copied().filter(|s| title(s).contains(&t)).collect();
@@ -481,6 +510,10 @@ fn parse_file(args: &Args, file: &str, data: &[u8], ctx: &mut Ctx) -> Option<Par
             kaitai_formats::candidates(&ext, data)
         }
     };
+    // `kaitai hex` shows the raw bytes then, and says so.
+    if tried.is_empty() && args.command == Command::Hex {
+        return None;
+    }
     if tried.is_empty() {
         eprintln!(
             "kaitai: {file}: no format matches its extension or signature; try --format <id> (see `kaitai formats`)"
@@ -597,14 +630,15 @@ fn identify_ksy(ksy: &str, data: &[u8]) -> Result<identify::Identity, String> {
         files: kaitai_formats::gallery_files(),
         ..Default::default()
     };
-    let mut ctx = Ctx { depth: 1, max_bytes: 0, max_items: 0, ..Ctx::default() };
+    // Every field, to tell how much of the file the spec describes.
+    let mut ctx = Ctx { instances: true, max_bytes: 0, ..Ctx::default() };
     let out =
         kaitai_codegen::interpret(&src, Some(Path::new(ksy)), data, &opts, &mut ctx).map_err(|e| e.to_string())?;
     let name = Path::new(ksy).file_name().map_or(ksy.into(), |n| n.to_string_lossy().into_owned());
     let mut id = identify::Identity {
         id: name.clone(),
         label: name.clone(),
-        facts: Vec::new(),
+        facts: vec![hex::described(&hex::leaves(&out.tree, data.len()), data.len())],
         signature_only: false,
         by_extension: false,
         damaged: Vec::new(),
@@ -612,7 +646,7 @@ fn identify_ksy(ksy: &str, data: &[u8]) -> Result<identify::Identity, String> {
         scanned: 0,
     };
     if let Some(e) = out.error {
-        let at = out.error_at.map(|p| format!(" at {p:#x}")).unwrap_or_default();
+        let at = out.error_at.map(|p| format!(" at {p:#x}{}", where_in(&out.tree, p, data.len()))).unwrap_or_default();
         id.label = "data".into();
         id.damaged.push(("spec", format!("parsing stopped{at}: {e}")));
     }
@@ -694,15 +728,22 @@ fn scan(args: &Args, file: &str, data: &[u8]) -> ExitCode {
             eprintln!("kaitai: cannot create {dir}: {e}");
             return ExitCode::FAILURE;
         }
+        let mut written = 0;
         for e in &found {
             let ext = e.format.and_then(|f| f.extensions.first().copied()).unwrap_or(e.id);
-            let path = Path::new(dir).join(format!("{:x}.{ext}", e.offset));
-            if let Err(err) = std::fs::write(&path, &data[e.offset..e.offset + e.len]) {
-                eprintln!("kaitai: cannot write {}: {err}", path.display());
-                return ExitCode::FAILURE;
+            // Streams also inflated: their content is what one wants.
+            let inflated = kaitai_formats::inflate(data, e).map(|d| (format!("{:x}.inflated", e.offset), d));
+            let raw = (format!("{:x}.{ext}", e.offset), data[e.offset..e.offset + e.len].to_vec());
+            for (name, bytes) in std::iter::once(raw).chain(inflated) {
+                let path = Path::new(dir).join(name);
+                if let Err(err) = std::fs::write(&path, bytes) {
+                    eprintln!("kaitai: cannot write {}: {err}", path.display());
+                    return ExitCode::FAILURE;
+                }
+                written += 1;
             }
         }
-        eprintln!("{} file{} written to {dir}", found.len(), if found.len() == 1 { "" } else { "s" });
+        eprintln!("{written} file{} written to {dir}", if written == 1 { "" } else { "s" });
     }
     ExitCode::SUCCESS
 }

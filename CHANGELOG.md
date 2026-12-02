@@ -24,6 +24,14 @@
   `kaitai guide ksy [topic]` prints it, or its sections about a topic. A test
   compiles each of its specs.
 - `kaitai check` leaves out the warnings of imported specs.
+- From an AI agent's first try at an unknown format with the CLI alone:
+  `kaitai scan -x` also writes the inflated content of zlib and gzip streams
+  (`<offset>.inflated`); `kaitai FILE` and `kaitai hex` tell a trailing
+  CRC-32 or Adler-32 of what comes before; `kaitai -k spec.ksy FILE...` says
+  how much of each file the spec describes; instances read from the data
+  have their type in trees (`u4le`); `kaitai hex` without a spec says it
+  once; `kaitai guide ksy` takes everyday words (`array`, `offset`,
+  `endianness`).
 - Bit fields have the right byte range in trees (`Reader::bit_addr`): those
   after the first in a byte were given an empty range after it.
 - Trees give the byte range of instances read from the data: bytes and

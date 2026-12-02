@@ -465,11 +465,14 @@ broken.png    data · 20 bytes
   number of entries...), read from the parsed tree; a value the spec does not
   know is shown as `(unknown)`, often a newer version of the format;
 - what is inside (as `kaitai scan`, in the first 32 MiB);
-- a format whose signature matches but that does not parse: why.
+- a format whose signature matches but that does not parse: why;
+- for other data, a trailing CRC-32 or Adler-32 of what comes before it
+  (`ends with the CRC-32 (le) of 0x0..0x193`), also told by `kaitai hex`.
 
 `--json` prints `[{"file", "size", "id", "label", "facts", "signature_only",
 "by_extension", "errors", "inside"}]`; `-f` and `-k` check files against a
-format or a spec.
+format or a spec; with `-k`, each line tells how much of the file the spec
+describes (`spk.ksy · 100% described · 407 bytes`), or where it stops.
 
 `kaitai hex` shows the bytes of a file, each field in its color with its
 name where it starts (`ihdr.width .height`: same parent), the bytes no field
@@ -559,7 +562,8 @@ offset       bytes  what
   right, with their inflated size; zlib streams of PNG data are left out, as are occurrences of a
   format inside a larger one of the same format (zip entries).
 
-`-x <dir>` writes each one to `<dir>/<offset>.<extension>`; `--json` prints
+`-x <dir>` writes each one to `<dir>/<offset>.<extension>`, and the
+content of zlib and gzip streams to `<dir>/<offset>.inflated`; `--json` prints
 `{"found": [{"offset", "len", "id", "inflated"}], "stopped_at"}`. A 300 MB
 binary takes about 6 seconds. On data made to take forever the scan gives
 up, and says where (`stopped_at`). Formats the gallery spec cannot parse from their start are not

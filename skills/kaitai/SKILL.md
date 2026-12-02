@@ -38,7 +38,12 @@ Working with it:
 - Writing a spec: `kaitai guide ksy` is the full guide to the .ksy language
   (types, sizes, repeat, switch-on, instances, expressions, patterns, error
   messages); `kaitai guide ksy <topic>` prints one part (`repeat`, `switch`,
-  `instances`, `errors`, `yaml`...). Read the relevant part before writing.
+  `instances`, `errors`, `yaml`...; `array`, `offset`, `endianness` work too).
+  Read the relevant part before writing.
+- Check a spec on every sample at once: `kaitai -k spec.ksy *.ext` gives one
+  line per file, with how much of it the spec describes, or where it stops.
+- `scan -x` also writes the content of compressed streams (`OFFSET.inflated`);
+  a trailing CRC-32/Adler-32 of the data is told by `kaitai FILE` and `hex`.
 - `--json` is available for `kaitai FILE...`, tree, hex, get and scan.
 - Exit codes: 0 ok, 1 failed, 2 usage error.
 

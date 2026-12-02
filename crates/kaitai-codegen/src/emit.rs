@@ -938,6 +938,11 @@ impl Compiler<'_> {
             };
             // Arguments bound first: temporaries live as long as the result.
             let names: Vec<_> = (0..margs.len()).map(|i| ident(&format!("_a{i}"))).collect();
+            // How it is encoded, when it is read from the data.
+            let ty = match &inst.kind {
+                InstKind::Parse { field, .. } => self.edit_type(field),
+                _ => String::new(),
+            };
             match span {
                 None => {
                     let value = quote!(#v::or_error((|| -> ::kaitai_rt::Result<#v> {
@@ -945,7 +950,13 @@ impl Compiler<'_> {
                         let r = self.#m(#(#names),*)?;
                         Ok(#conv)
                     })()));
-                    instances.push(field(&inst.ks_id, kind("Instance"), value));
+                    instances.push(field_ty(
+                        &inst.ks_id,
+                        kind("Instance"),
+                        value,
+                        quote!(::core::option::Option::None),
+                        &ty,
+                    ));
                 }
                 Some(span) => {
                     let inst_name = &inst.ks_id;
@@ -958,7 +969,7 @@ impl Compiler<'_> {
                     instances.push(quote!({
                         let mut _s = ::core::option::Option::None;
                         let _v = #value;
-                        _f.push(::kaitai_rt::tree::Field { name: #inst_name, kind: ::kaitai_rt::tree::FieldKind::Instance, value: _v, span: _s, ty: "" });
+                        _f.push(::kaitai_rt::tree::Field { name: #inst_name, kind: ::kaitai_rt::tree::FieldKind::Instance, value: _v, span: _s, ty: #ty });
                     }));
                 }
             }

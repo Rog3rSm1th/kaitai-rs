@@ -323,7 +323,12 @@ pub fn identify(data: &[u8], opts: &Options) -> Identity {
             id.facts.push(plural(lines as u128, "line"));
             ("text", enc.to_string())
         }
-        _ => ("data", "data".to_string()),
+        _ => {
+            if let Some(sum) = crate::checksum::trailer(data) {
+                id.facts.push(sum.replace("the last 4 bytes are", "ends with"));
+            }
+            ("data", "data".to_string())
+        }
     };
     id.id = kind.to_string();
     id.label = label;

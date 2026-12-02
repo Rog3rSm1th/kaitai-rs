@@ -5,7 +5,7 @@
 mod checksums;
 mod scan;
 pub use checksums::{checksums, Checksum};
-pub use scan::{scan, Embedded, Scan};
+pub use scan::{inflate, scan, Embedded, Scan};
 
 use kaitai_rt::tree::{Ctx, Value};
 use kaitai_rt::Error;

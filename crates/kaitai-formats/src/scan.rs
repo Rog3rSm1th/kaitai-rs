@@ -276,6 +276,19 @@ impl Inflater {
     }
 }
 
+/// The inflated bytes of a zlib or gzip stream found by [`scan`] in `data`
+/// (no more than the size the scan found); `None` for other finds.
+pub fn inflate(data: &[u8], e: &Embedded) -> Option<Vec<u8>> {
+    let size = e.inflated?;
+    let d = data.get(e.offset..e.offset + e.len)?;
+    let out = match e.id {
+        "zlib" => miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(d, size),
+        "gzip" => miniz_oxide::inflate::decompress_to_vec_with_limit(d.get(gzip_header(d)?..)?, size),
+        _ => return None,
+    };
+    out.ok().filter(|o| o.len() == size)
+}
+
 /// Length of the header of a gzip member.
 pub(crate) fn gzip_header(d: &[u8]) -> Option<usize> {
     let flags = *d.get(3)?;
@@ -359,6 +372,10 @@ mod tests {
                 (at[2], gif.len(), "gif", None)
             ]
         );
+        // Their inflated bytes.
+        assert_eq!(inflate(&data, &found[0]).as_deref(), Some(&text[..]));
+        assert_eq!(inflate(&data, &found[1]).as_deref(), Some(&text[..]));
+        assert_eq!(inflate(&data, &found[2]), None);
         assert!(scan(&[0u8; 4096]).found.is_empty() && scan(&[]).found.is_empty());
         // Wrong checksums: not streams.
         for (at, len) in [(at[0], z.len()), (at[1], gz.len() - 4)] {

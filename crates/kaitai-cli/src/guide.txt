@@ -31,14 +31,20 @@ their output is meant to be read by people and by programs alike.
 
 4. Is there more inside?
      kaitai scan FILE               files and zlib/gzip streams inside, by offset
-     kaitai scan -x DIR FILE        extract them, then start again at step 1
+     kaitai scan -x DIR FILE        extract them (streams also inflated:
+                                    OFFSET.inflated), then start again at step 1
+   A file ending with a checksum of what comes before (CRC-32, Adler-32)
+   says so, in `kaitai FILE` and `kaitai hex FILE`.
 
 5. An unknown format: write a spec, check it, compare.
    `kaitai guide ksy` explains the .ksy language and its patterns in full;
-   `kaitai guide ksy <topic>` one part (repeat, switch, instances, errors...).
+   `kaitai guide ksy <topic>` one part (repeat, switch, instances, errors...;
+   words like array, offset or endianness work too).
      kaitai check my.ksy            errors and warnings as my.ksy:LINE:COL
      kaitai hex -k my.ksy FILE      what the spec reads, and what it does not
      kaitai tree --flat -k my.ksy FILE
+     kaitai -k my.ksy *.ext         one line per file: how much the spec
+                                    describes each, or where it stops
    When parsing stops, kaitai says at which offset and after which field.
    Start small and grow the spec where the gaps are:
 
