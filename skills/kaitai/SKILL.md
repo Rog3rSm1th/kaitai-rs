@@ -18,6 +18,8 @@ kaitai get --raw FILE PATH > out.bin  # its bytes
 kaitai hex FILE                       # bytes named by field; then the gaps no field describes
 kaitai hex -s 0x400 -l 64 FILE        # a range (works without a spec too)
 kaitai peek -s 0x27 -l 8 FILE         # bytes read every way: ints, floats, dates, text, xor
+kaitai hints FILE                     # leads in raw bytes: strings, sizes, padding, entropy
+kaitai diff A B C                     # samples of one format byte by byte: same / different
 kaitai scan FILE                      # files and zlib/gzip streams inside, by offset
 kaitai scan -x DIR FILE               # ... extracted
 kaitai check my.ksy                   # a spec's errors: my.ksy:LINE:COL
@@ -32,7 +34,8 @@ Working with it:
 - A wrong path answers with the fields that exist there.
 - Quote paths with brackets (`'chunks[0]'`), or write `chunks.0`.
 - `(by extension)` after a format means only the file name points to it.
-- Unsure what some bytes are: `kaitai peek` instead of a script.
+- Unsure what some bytes are: `kaitai peek` instead of a script. A new
+  format: `kaitai hints` on a file, `kaitai diff` on several samples.
 - For an unknown format: `kaitai hex FILE` (raw bytes), write a small spec,
   `kaitai check`, then `kaitai hex -k spec.ksy FILE` and grow the spec where
   the gaps are. When parsing stops, kaitai says at which offset and after

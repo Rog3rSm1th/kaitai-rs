@@ -433,6 +433,8 @@ kaitai hex file.png             # its bytes, colored and named by field (see bel
 kaitai hex -s 0x100 -l 64 f.png # ... from 0x100, 64 bytes
 kaitai get file.png ihdr.width  # one value (see below)
 kaitai peek -s 0x27 -l 8 f.bin  # bytes read every way (see below)
+kaitai hints f.bin              # leads in raw bytes (see below)
+kaitai diff a.bin b.bin c.bin   # samples of a format, byte by byte (see below)
 kaitai check my.ksy             # a spec's errors and warnings, by line
 kaitai guide                    # how to study a file with these commands
 kaitai scan firmware.bin        # what is inside (see below)
@@ -540,6 +542,17 @@ kaitai: rgb.png: parsing stopped (at offset 0x2a, after `chunks[1].type`): unexp
 - With `-k`, where parsing stops: the offset, and the field it is in or after.
 - `hex` works without a spec (raw bytes), and shows bytes no field describes
   unless there are more than 4 KiB of them in a row.
+- `hints FILE`: leads in a file no spec describes, each with its offset:
+  strings with their length before them (u1, u2, u4; both readings when they
+  overlap), NUL-terminated and UTF-16 strings, numbers equal to the file size
+  (or up to 16 less) in its first 4 KiB or last 64 bytes, runs of one byte
+  (padding), and parts of high entropy (compressed or encrypted). Text found
+  inside high-entropy parts is left out, and so are dates (a third of random
+  numbers read as one): only leads random data rarely gives.
+- `diff A B C...` (first 256 bytes; `-s`, `-l`): the files line by line, the
+  bytes that differ marked, then the ranges that are the same in all (magic,
+  version) and the numbers that follow the size of each file (`u4le at 0x4 =
+  file size - 8 in all: a size field`).
 - `peek FILE -s OFFSET -l LEN` (16 bytes by default) reads some bytes every
   common way, for a format no spec describes yet: u1 to u8 (and signed) and
   f4/f8 in both byte orders, the values that fit in the file marked as

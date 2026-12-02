@@ -188,7 +188,7 @@ fn shown(chars: impl Iterator<Item = char>) -> String {
 }
 
 /// `2020-09-13 12:26:40 UTC`.
-fn date(t: u64) -> String {
+pub fn date(t: u64) -> String {
     let (days, secs) = (t / 86_400, t % 86_400);
     // From days since 1970-01-01 to a civil date (Howard Hinnant).
     let z = days as i64 + 719_468;

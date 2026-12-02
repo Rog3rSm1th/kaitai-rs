@@ -3,7 +3,9 @@
 //! files hidden inside.
 
 mod checksum;
+mod diff;
 mod hex;
+mod hints;
 mod identify;
 mod path;
 mod peek;
@@ -21,6 +23,8 @@ usage: kaitai <file>...          what each file is, with its key facts
        kaitai tree <file>        its structure, field by field
        kaitai hex <file>         its bytes, colored and named by field
        kaitai peek <file>        bytes read every way: numbers, dates, text, xor (-s, -l)
+       kaitai hints <file>       leads in a file with no spec: strings, sizes, dates, padding...
+       kaitai diff <file>...     files of one format byte by byte: what is the same, what differs
        kaitai get <file> <path>  one value (`ihdr.width`, `chunks[2]`, `chunks[type=iend]`)
        kaitai scan <file>        the files and compressed streams inside it
        kaitai check <spec.ksy>   errors and warnings of a spec, by line
@@ -42,9 +46,9 @@ options of `kaitai tree`:
   -a, --all           show every array element, full byte arrays, null fields
   -o, --offsets       show the byte range of each field
 
-options of `kaitai hex` and `kaitai peek`:
+options of `kaitai hex`, `kaitai peek` and `kaitai diff`:
   -s, --start <n>     from offset <n> (decimal, or hex with 0x)
-  -l, --length <n>    only <n> bytes (peek: 16 by default)
+  -l, --length <n>    only <n> bytes (peek: 16, diff: 256 by default)
   -a, --all           every line, even inside long fields
   The bytes no field describes are dim, and listed at the end.
 
@@ -74,6 +78,8 @@ enum Command {
     Tree,
     Hex,
     Peek,
+    Diff,
+    Hints,
     Get,
     Scan,
     Check,
@@ -123,6 +129,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         Some("tree") => Command::Tree,
         Some("hex") => Command::Hex,
         Some("peek") => Command::Peek,
+        Some("diff") => Command::Diff,
+        Some("hints") => Command::Hints,
         Some("get") => Command::Get,
         Some("scan") => Command::Scan,
         Some("check") => Command::Check,
@@ -175,7 +183,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                 a.depth = value(&arg)?.parse().map_err(|_| "--depth expects a number".to_string())?;
             }
             "-a" | "--all" => {
-                only(&arg, &[Command::Tree, Command::Hex])?;
+                only(&arg, &[Command::Tree, Command::Hex, Command::Hints])?;
                 a.all = true;
             }
             "-o" | "--offsets" => {
@@ -191,11 +199,11 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                 a.raw = true;
             }
             "-s" | "--start" => {
-                only(&arg, &[Command::Hex, Command::Peek])?;
+                only(&arg, &[Command::Hex, Command::Peek, Command::Diff])?;
                 a.start = number(&value(&arg)?).ok_or("--start expects a number")?;
             }
             "-l" | "--length" => {
-                only(&arg, &[Command::Hex, Command::Peek])?;
+                only(&arg, &[Command::Hex, Command::Peek, Command::Diff])?;
                 a.length = Some(number(&value(&arg)?).ok_or("--length expects a number")?);
             }
             "-x" | "--extract" => {
@@ -230,8 +238,10 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         (_, 0) => return Err("no file given".into()),
         (Command::Get, 1) => return Err("no path given: `kaitai get <file> <path>`".into()),
         (Command::Get, 2)
-        | (Command::Tree | Command::Hex | Command::Peek | Command::Scan | Command::Check, 1)
+        | (Command::Tree | Command::Hex | Command::Peek | Command::Hints | Command::Scan | Command::Check, 1)
         | (Command::Identify, _) => {}
+        (Command::Diff, 1) => return Err("`kaitai diff` compares several files".into()),
+        (Command::Diff, _) => {}
         (Command::Get, _) => return Err(format!("unexpected argument `{}`", a.files[2])),
         (_, _) => return Err(format!("one file at a time (unexpected `{}`)", a.files[1])),
     }
@@ -301,7 +311,23 @@ fn run() -> ExitCode {
         }
         Command::Check => return check(&args.files[0]),
         Command::Identify => return identify_all(&args, color),
-        Command::Tree | Command::Hex | Command::Peek | Command::Get | Command::Scan => {}
+        Command::Diff => {
+            let mut files = Vec::new();
+            for f in &args.files {
+                match std::fs::read(f) {
+                    Ok(d) => files.push((f.clone(), d)),
+                    Err(e) => {
+                        eprintln!("kaitai: cannot read {f}: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            let end = args.start.saturating_add(args.length.unwrap_or(256));
+            let style = render::Style { color, all: false, offsets: false };
+            print!("{}", diff::diff(&files, args.start..end, &style));
+            return ExitCode::SUCCESS;
+        }
+        Command::Tree | Command::Hex | Command::Peek | Command::Hints | Command::Get | Command::Scan => {}
     }
     let file = &args.files[0];
     let path = Path::new(file);
@@ -314,6 +340,11 @@ fn run() -> ExitCode {
     };
     if args.command == Command::Scan {
         return scan(&args, file, &data);
+    }
+    if args.command == Command::Hints {
+        let style = render::Style { color, all: false, offsets: false };
+        print!("{}", hints::hints(&data, args.all, &style));
+        return ExitCode::SUCCESS;
     }
     if args.command == Command::Peek {
         let style = render::Style { color, all: false, offsets: false };

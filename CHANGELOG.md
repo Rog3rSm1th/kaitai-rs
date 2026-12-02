@@ -24,6 +24,11 @@
   `kaitai guide ksy [topic]` prints it, or its sections about a topic. A test
   compiles each of its specs.
 - `kaitai check` leaves out the warnings of imported specs.
+- `kaitai hints`: leads in a file no spec describes (length-prefixed,
+  NUL-terminated and UTF-16 strings, the file size, padding, high-entropy
+  parts), tuned on real files to leave out what random data gives.
+- `kaitai diff`: samples of one format byte by byte, what is the same in all,
+  what differs, and numbers that follow each file's size.
 - `kaitai peek`: some bytes read every common way (integers and floats in
   both byte orders, possible offsets and lengths, Unix dates, text in ASCII,
   UTF-8 and UTF-16, one-byte xor keys ranked by how much they give words).

@@ -32,8 +32,14 @@ their output is meant to be read by people and by programs alike.
                                     be an offset or a length), Unix dates,
                                     ASCII/UTF-16 text, one-byte xor keys
    Gaps are where to look: padding, data the spec skips, or appended files.
-   Several samples of a format: their differences are the fields; what is
-   the same in all is magic, version or flags.
+     kaitai hints FILE              leads in raw bytes: strings with their
+                                    length before them, NUL-terminated and
+                                    UTF-16 strings, the file size, padding,
+                                    compressed or encrypted parts
+     kaitai diff A B C              samples of one format byte by byte: what
+                                    is the same in all (magic, version),
+                                    what differs (fields), size fields
+   Leads are guesses: check them with `kaitai peek` and in the other files.
 
 4. Is there more inside?
      kaitai scan FILE               files and zlib/gzip streams inside, by offset

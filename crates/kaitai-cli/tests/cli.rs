@@ -217,6 +217,17 @@ fn commands_for_agents() {
     assert_eq!(std::fs::read(out_dir.join("10.inflated")).unwrap(), b"hello");
     assert_eq!(std::fs::read(out_dir.join("10.zlib")).unwrap().len(), 13);
 
+    // Leads in raw bytes, and samples compared.
+    let raw = dir.join("raw.bin");
+    std::fs::write(&raw, b"MAG1\x07example\0\0\0\0\0\0\0\0\0\0").unwrap();
+    let out = kaitai(&["hints", raw.to_str().unwrap()]).1;
+    assert!(out.contains("0x4: u1 7, then \"example\"") && out.contains("10 × 0x00"), "{out}");
+    let raw2 = dir.join("raw2.bin");
+    std::fs::write(&raw2, b"MAG1\x05hello\0\0").unwrap();
+    let (code, out, _) = kaitai(&["diff", raw.to_str().unwrap(), raw2.to_str().unwrap()]);
+    assert!(code == 0 && out.contains("same in all: 0x0..0x4 \"MAG1\""), "{out}");
+    assert_eq!(kaitai(&["diff", raw.to_str().unwrap()]).0, 2);
+
     let (code, out, _) = kaitai(&["guide"]);
     assert!(code == 0 && out.starts_with("How to study a file with kaitai") && out.contains("kaitai check my.ksy"));
     std::fs::remove_dir_all(&dir).unwrap();
