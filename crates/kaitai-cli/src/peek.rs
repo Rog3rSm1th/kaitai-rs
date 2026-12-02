@@ -128,7 +128,7 @@ fn uint(b: &[u8], big: bool) -> u64 {
 /// How much `s` looks like words: the share of ASCII letters and spaces, a
 /// little more for lowercase (random bytes give digits, punctuation and
 /// capitals as often as letters).
-fn readable(s: &str) -> f64 {
+pub fn readable(s: &str) -> f64 {
     let n = s.chars().count();
     if n == 0 {
         return 0.0;
@@ -140,7 +140,7 @@ fn readable(s: &str) -> f64 {
 
 /// Whether one character makes up more than 40% of `s` (zeros xored with a
 /// key give one letter again and again).
-fn one_char(s: &str) -> bool {
+pub fn one_char(s: &str) -> bool {
     let n = s.chars().count();
     let mut counts = std::collections::HashMap::new();
     for c in s.chars() {
@@ -151,7 +151,7 @@ fn one_char(s: &str) -> bool {
 
 /// Average frequency (in English, per letter) of the letters of `s`: words
 /// use e, t, a, o often, random letters do not.
-fn english(s: &str) -> f64 {
+pub fn english(s: &str) -> f64 {
     // a..z, percent.
     const FREQ: [f64; 26] = [
         8.2, 1.5, 2.8, 4.3, 12.7, 2.2, 2.0, 6.1, 7.0, 0.15, 0.77, 4.0, 2.4, 6.7, 7.5, 1.9, 0.095, 6.0, 6.3, 9.1, 2.8,

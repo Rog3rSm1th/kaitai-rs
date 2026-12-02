@@ -27,6 +27,8 @@
 - `kaitai hints`: leads in a file no spec describes (length-prefixed,
   NUL-terminated and UTF-16 strings, the file size, padding, high-entropy
   parts), tuned on real files to leave out what random data gives.
+- `kaitai hints` also finds text xored with one byte (and a header byte equal
+  to the key), and numbers pointing at a lead (offsets); it takes ~3 s on 16 MiB.
 - `kaitai diff`: samples of one format byte by byte, what is the same in all,
   what differs, and numbers that follow each file's size.
 - `kaitai peek`: some bytes read every common way (integers and floats in
