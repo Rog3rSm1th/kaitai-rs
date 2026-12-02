@@ -433,6 +433,8 @@ kaitai hex file.png             # its bytes, colored and named by field (see bel
 kaitai hex -s 0x100 -l 64 f.png # ... from 0x100, 64 bytes
 kaitai get file.png ihdr.width  # one value (see below)
 kaitai peek -s 0x27 -l 8 f.bin  # bytes read every way (see below)
+kaitai find file.wav 8000       # where a value is stored, and the field there
+kaitai tree -f zip --at 0x104 f # a part of a file (a zip inside it), offsets of the file
 kaitai hints f.bin              # leads in raw bytes (see below)
 kaitai diff a.bin b.bin c.bin   # samples of a format, byte by byte (see below)
 kaitai study a.bin b.bin c.bin  # unknown files: what they are, share, and hold, at once
@@ -545,6 +547,15 @@ kaitai: rgb.png: parsing stopped (at offset 0x2a, after `chunks[1].type`): unexp
   `list.2` (no brackets for the shell), `list[field=value]` (first match;
   `prefix*`; case does not matter; dots inside brackets are fine:
   `sections[name=.text]`). A wrong path says which fields exist there.
+- `find FILE VALUE`: where a value one knows is stored, every way it could
+  be: an integer as u16, u32, u64 (both byte orders; s for negatives), a
+  number with a point as f32 (when exact) and f64, a word as ASCII/UTF-8 and
+  UTF-16, `--bytes` hex bytes. Readings that overlap (the zeros of a small
+  number) make one line; where the file's format is known (or `-f`, `-k`),
+  the field there: `0x18: u2le at 0x18, u4le at 0x18  →
+  subchunks[0].chunk_data.n_samples_per_sec`.
+- `--at OFFSET` (tree, hex, get): the file from there, for a format (`-f`) or
+  a spec (`-k`) that describes a part of it; offsets stay those of the file.
 - `check SPEC`: `file:line:col: error|warning: ...`, then `file: ok`; exit 1 on
   errors. Imports resolve next to the spec, then in the gallery.
 - With `-k`, where parsing stops: the offset, and the field it is in or after.

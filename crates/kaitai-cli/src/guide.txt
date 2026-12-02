@@ -31,6 +31,8 @@ their output is meant to be read by people and by programs alike.
                                     file the spec describes, and its gaps
      kaitai hex -s 0x400 -l 64 FILE one range
      kaitai hex --json FILE         fields and gaps, as data
+     kaitai find FILE 1600          where a value you know is stored (any
+                                    width, byte order, text encoding)
      kaitai peek -s 0x27 -l 8 FILE  some bytes read every way: u2..u8 and
                                     floats in both orders (and which could
                                     be an offset or a length), Unix dates,
@@ -61,6 +63,7 @@ their output is meant to be read by people and by programs alike.
      kaitai check my.ksy            errors and warnings as my.ksy:LINE:COL
      kaitai hex -k my.ksy FILE      what the spec reads, and what it does not
      kaitai tree --flat -k my.ksy FILE
+     kaitai tree -k part.ksy --at 0x400 FILE   a spec for a part of the file
      kaitai -k my.ksy *.ext         one line per file: how much the spec
                                     describes each, or where it stops
    When parsing stops, kaitai says at which offset and after which field.

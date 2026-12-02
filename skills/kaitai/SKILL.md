@@ -20,6 +20,8 @@ kaitai hex FILE                       # bytes named by field; then the gaps no f
 kaitai hex -s 0x400 -l 64 FILE        # a range (works without a spec too)
 kaitai peek -s 0x27 -l 8 FILE         # bytes read every way: ints, floats, dates, text, xor
 kaitai hints FILE                     # leads in raw bytes: strings, sizes, padding, entropy
+kaitai find FILE 1600                 # where a known value is (any width/order/encoding), its field
+kaitai tree -f zip --at 0x104 FILE    # a part of a file with a format or spec (-k), real offsets
 kaitai diff A B C                     # samples of one format byte by byte: same / different
 kaitai scan FILE                      # files and zlib/gzip streams inside, by offset
 kaitai scan -x DIR FILE               # ... extracted

@@ -40,6 +40,10 @@
   pointing at them); `diff` no longer tells the zero high bytes of a number
   that differs as the same in all; `scan -x` tells the paths it writes; the
   guide covers processed strings, checksums and the `a..b` notation.
+- `kaitai find FILE VALUE`: where a value one knows is stored, in every
+  width, byte order and text encoding, with the field there when the format
+  is known. `--at OFFSET` (tree, hex, get): a format or spec for a part of a
+  file, with the file's offsets.
 - From an agent studying files of known formats: values that need a
   struct's parent (ELF section names) are evaluated by the interpreter when
   compiled code cannot (`get`, `hex`, `tree -i`); `kaitai get --inflate`

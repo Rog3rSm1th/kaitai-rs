@@ -356,4 +356,28 @@ fn known_formats() {
     assert!(kaitai(&["tree", &wav]).1.ends_with("are left out: -i shows them)\n"));
     assert!(!kaitai(&["tree", "-i", &wav]).1.contains("left out"));
     assert_eq!(kaitai(&["get", &format!("{samples}rgb.png"), "chunks[type=iend].len"]).1, "0\n");
+
+    // Where a value is, and the field there.
+    let (code, out, _) = kaitai(&["find", &wav, "8000"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("0x18: u2le at 0x18, u4le at 0x18  → subchunks[0].chunk_data.n_samples_per_sec"), "{out}");
+    assert!(kaitai(&["find", &zip, "stored.txt"]).1.contains("→ sections[0].body.header.file_name"));
+    assert!(kaitai(&["find", "--bytes", &zip, "50 4b 03 04"]).1.contains("found 2 times"));
+    assert_eq!(kaitai(&["find", &zip]).0, 2);
+    // A part of a file, with offsets of the file: a zip after a PNG.
+    let dir = std::env::temp_dir().join(format!("kaitai-cli-at-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let both = dir.join("both.png");
+    let mut data = std::fs::read(format!("{samples}rgb.png")).unwrap();
+    let at = data.len();
+    data.extend(std::fs::read(&zip).unwrap());
+    std::fs::write(&both, &data).unwrap();
+    let b = both.to_str().unwrap();
+    let out = kaitai(&["tree", "--flat", "-f", "zip", "--at", &at.to_string(), b]).1;
+    assert!(out.contains(&format!("sections[0].magic = 50 4b (2 bytes)  [bytes @{at:#x}+2]")), "{out}");
+    assert!(kaitai(&["get", "-f", "zip", "--at", &at.to_string(), b, "sections.0.body.header.file_name"])
+        .1
+        .contains("stored.txt"));
+    assert_eq!(kaitai(&["tree", "--at", "99999", b]).0, 1);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

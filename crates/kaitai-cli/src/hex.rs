@@ -69,6 +69,14 @@ pub fn leaves(tree: &Value, len: usize) -> Vec<Leaf> {
     out
 }
 
+/// Every field with bytes of its own, as read (overlaps kept, by tree
+/// order): what `kaitai find` names a place with.
+pub fn fields(tree: &Value) -> Vec<Leaf> {
+    let (mut fields, mut structs) = (Vec::new(), Vec::new());
+    collect(tree, "", &mut fields, &mut structs);
+    fields
+}
+
 /// `flags.a` and `flags.b`: `flags.{a,b}`; then `flags.{a,b,c}`.
 fn merge(acc: &str, new: &str) -> String {
     fn split(p: &str) -> (&str, &str) {
