@@ -227,6 +227,17 @@ fn commands_for_agents() {
     let (code, out, _) = kaitai(&["diff", raw.to_str().unwrap(), raw2.to_str().unwrap()]);
     assert!(code == 0 && out.contains("same in all: 0x0..0x4 \"MAG1\""), "{out}");
     assert_eq!(kaitai(&["diff", raw.to_str().unwrap()]).0, 2);
+    let (code, out, _) = kaitai(&["study", raw.to_str().unwrap(), raw2.to_str().unwrap()]);
+    assert_eq!(code, 0);
+    for part in [
+        "== what they are",
+        "== what they share",
+        "same in all: 0x0..0x4 \"MAG1\"",
+        "== leads in",
+        "u1 7, then \"example\"",
+    ] {
+        assert!(out.contains(part), "{part:?} not in\n{out}");
+    }
 
     // Options before the command.
     assert_eq!(

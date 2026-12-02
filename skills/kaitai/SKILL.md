@@ -11,6 +11,7 @@ other format from a `.ksy` spec. Run `kaitai guide` for the full method; in
 short:
 
 ```sh
+kaitai study A B C                    # unknown files: all of the below at once (start here)
 kaitai FILE...                        # what each file is, key facts, what is inside
 kaitai tree --flat FILE               # one line per value: path = value  [type @offset+size]
 kaitai get FILE ihdr.width            # one value; chunks.2.body; 'chunks[type=iend]'

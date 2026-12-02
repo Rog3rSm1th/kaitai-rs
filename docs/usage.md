@@ -435,6 +435,7 @@ kaitai get file.png ihdr.width  # one value (see below)
 kaitai peek -s 0x27 -l 8 f.bin  # bytes read every way (see below)
 kaitai hints f.bin              # leads in raw bytes (see below)
 kaitai diff a.bin b.bin c.bin   # samples of a format, byte by byte (see below)
+kaitai study a.bin b.bin c.bin  # unknown files: what they are, share, and hold, at once
 kaitai check my.ksy             # a spec's errors and warnings, by line
 kaitai guide                    # how to study a file with these commands
 kaitai scan firmware.bin        # what is inside (see below)
@@ -555,6 +556,9 @@ kaitai: rgb.png: parsing stopped (at offset 0x2a, after `chunks[1].type`): unexp
   encrypted). Text found
   inside high-entropy parts is left out, and so are dates (a third of random
   numbers read as one): only leads random data rarely gives.
+- `study FILE...`: where to start with unknown files, in one command: the
+  line of `kaitai FILE` for each, what the samples share (as `diff`, without
+  the bytes), and the leads of `hints` in each.
 - `diff A B C...` (first 256 bytes; `-s`, `-l`): the files line by line, the
   bytes that differ marked, then the ranges that are the same in all (magic,
   version) and the numbers that follow the size of each file (`u4le at 0x4 =

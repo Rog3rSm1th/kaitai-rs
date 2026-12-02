@@ -26,6 +26,8 @@ usage: kaitai <file>...          what each file is, with its key facts
        kaitai peek <file>        bytes read every way: numbers, dates, text, xor (-s, -l)
        kaitai hints <file>       leads in a file with no spec: strings, sizes, dates, padding...
        kaitai diff <file>...     files of one format byte by byte: what is the same, what differs
+       kaitai study <file>...    all of it at once for unknown files: what they are, what they
+                                 share, the leads in each (start here)
        kaitai get <file> <path>  one value (`ihdr.width`, `chunks[2]`, `chunks[type=iend]`)
        kaitai scan <file>        the files and compressed streams inside it
        kaitai check <spec.ksy>   errors and warnings of a spec, by line
@@ -80,6 +82,7 @@ enum Command {
     Hex,
     Peek,
     Diff,
+    Study,
     Hints,
     Get,
     Scan,
@@ -146,6 +149,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         Some("hex") => Command::Hex,
         Some("peek") => Command::Peek,
         Some("diff") => Command::Diff,
+        Some("study") => Command::Study,
         Some("hints") => Command::Hints,
         Some("get") => Command::Get,
         Some("scan") => Command::Scan,
@@ -199,7 +203,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                 a.depth = value(&arg)?.parse().map_err(|_| "--depth expects a number".to_string())?;
             }
             "-a" | "--all" => {
-                only(&arg, &[Command::Tree, Command::Hex, Command::Hints])?;
+                only(&arg, &[Command::Tree, Command::Hex, Command::Hints, Command::Study])?;
                 a.all = true;
             }
             "-o" | "--offsets" => {
@@ -257,7 +261,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         | (Command::Tree | Command::Hex | Command::Peek | Command::Hints | Command::Scan | Command::Check, 1)
         | (Command::Identify, _) => {}
         (Command::Diff, 1) => return Err("`kaitai diff` compares several files".into()),
-        (Command::Diff, _) => {}
+        (Command::Diff | Command::Study, _) => {}
         (Command::Get, _) => return Err(format!("unexpected argument `{}`", a.files[2])),
         (_, _) => return Err(format!("one file at a time (unexpected `{}`)", a.files[1])),
     }
@@ -266,7 +270,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
 
 /// The words that name a command.
 const COMMANDS: &[&str] =
-    &["tree", "hex", "peek", "diff", "hints", "get", "scan", "check", "guide", "formats", "licenses"];
+    &["tree", "hex", "peek", "diff", "study", "hints", "get", "scan", "check", "guide", "formats", "licenses"];
 
 /// `42` or `0x2a`.
 fn number(s: &str) -> Option<usize> {
@@ -331,6 +335,7 @@ fn run() -> ExitCode {
         }
         Command::Check => return check(&args.files[0]),
         Command::Identify => return identify_all(&args, color),
+        Command::Study => return study(&args, color),
         Command::Diff => {
             let mut files = Vec::new();
             for f in &args.files {
@@ -595,6 +600,33 @@ fn parse_file(args: &Args, file: &str, data: &[u8], ctx: &mut Ctx) -> Option<Par
         eprintln!("  {id}: {e}");
     }
     None
+}
+
+/// `kaitai study`: what files are, what they share, and the leads in each.
+fn study(args: &Args, color: bool) -> ExitCode {
+    let style = render::Style { color, all: args.all, offsets: false };
+    let mut files = Vec::new();
+    for f in &args.files {
+        match std::fs::read(f) {
+            Ok(d) => files.push((f.clone(), d)),
+            Err(e) => {
+                eprintln!("kaitai: cannot read {f}: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    println!("{}", style.header("== what they are"));
+    let code = identify_all(args, color);
+    if files.len() > 1 {
+        println!("\n{}", style.header("== what they share (first 256 bytes; kaitai diff shows the bytes)"));
+        let s = diff::summary(&files, 0..256, &style);
+        print!("{}", if s.is_empty() { "nothing\n".to_string() } else { s });
+    }
+    for (name, data) in &files {
+        println!("\n{}", style.header(&format!("== leads in {name} (kaitai peek -s OFFSET checks one)")));
+        print!("{}", hints::hints(data, args.all, &style));
+    }
+    code
 }
 
 /// `kaitai <file>...`: one line per file.

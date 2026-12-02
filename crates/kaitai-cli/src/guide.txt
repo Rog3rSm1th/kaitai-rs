@@ -4,6 +4,9 @@ kaitai knows the formats of the Kaitai Struct gallery (`kaitai formats`), and
 reads any other with a .ksy spec you write. Each step below is one command;
 their output is meant to be read by people and by programs alike.
 
+0. Unknown files: `kaitai study FILE...` gives steps 1, 3 and 4 at once
+   (what they are, what the samples share, the leads in each).
+
 1. What is it?
      kaitai FILE...
    One line per file: the format and its key facts, what is hidden inside

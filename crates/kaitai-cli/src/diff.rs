@@ -12,7 +12,6 @@ const PER_LINE: usize = 16;
 pub fn diff(files: &[(String, Vec<u8>)], range: Range<usize>, style: &Style) -> String {
     let mut out = String::new();
     let longest = files.iter().map(|(_, d)| d.len()).max().unwrap_or(0);
-    let shortest = files.iter().map(|(_, d)| d.len()).min().unwrap_or(0);
     let range = range.start.min(longest)..range.end.min(longest);
     let width = files.iter().map(|(n, _)| n.chars().count()).max().unwrap_or(0).min(24);
     let digits = format!("{:x}", longest.max(1)).len().max(8);
@@ -54,7 +53,22 @@ pub fn diff(files: &[(String, Vec<u8>)], range: Range<usize>, style: &Style) -> 
         }
         line += PER_LINE;
     }
-    // A summary: the ranges where all are the same, then size fields.
+    out.push_str(&summary(files, range, style));
+    out
+}
+
+/// What the files have in common: the ranges the same in all (magic,
+/// version), the numbers that follow each file's size, the sizes.
+pub fn summary(files: &[(String, Vec<u8>)], range: Range<usize>, style: &Style) -> String {
+    let mut out = String::new();
+    let longest = files.iter().map(|(_, d)| d.len()).max().unwrap_or(0);
+    let shortest = files.iter().map(|(_, d)| d.len()).min().unwrap_or(0);
+    let range = range.start.min(longest)..range.end.min(longest);
+    let same_at = |at: usize| {
+        let mut bytes = files.iter().map(|(_, d)| d.get(at));
+        let first = bytes.next().flatten();
+        first.is_some() && bytes.all(|b| b == first)
+    };
     let mut same = Vec::new();
     let mut at = range.start;
     while at < range.end.min(shortest) {
