@@ -43,12 +43,20 @@ impl Format {
     /// bytes, or those of formats whose spec does not start with them (a ZIP
     /// starts with `PK\x03\x04`, a JPEG with `ff d8 ff`...).
     pub fn matches_signature(&self, data: &[u8]) -> bool {
-        self.signature.is_some_and(|s| data.starts_with(s))
-            || scan::EXTRA.iter().any(|(s, id)| *id == self.id && data.starts_with(s))
-            // RIFF files say what they hold at offset 8.
-            || [("wav", b"WAVE"), ("avi", b"AVI "), ("webp", b"WEBP")]
-                .iter()
-                .any(|(id, form)| *id == self.id && data.starts_with(b"RIFF") && data.get(8..12) == Some(&form[..]))
+        self.signature_len(data) > 0
+    }
+
+    /// How many bytes of `data` the signature matches (0: none): of two
+    /// formats, the one that says more (`RIFF....WAVE` against `RIFF`).
+    pub fn signature_len(&self, data: &[u8]) -> usize {
+        let fixed = self.signature.filter(|s| data.starts_with(s)).map_or(0, <[u8]>::len);
+        let extra =
+            scan::EXTRA.iter().filter(|(s, id)| *id == self.id && data.starts_with(s)).map(|(s, _)| s.len()).max();
+        // RIFF files say what they hold at offset 8.
+        let riff = [("wav", b"WAVE"), ("avi", b"AVI "), ("webp", b"WEBP")]
+            .iter()
+            .any(|(id, form)| *id == self.id && data.starts_with(b"RIFF") && data.get(8..12) == Some(&form[..]));
+        fixed.max(extra.unwrap_or(0)).max(if riff { 12 } else { 0 })
     }
 }
 
@@ -64,7 +72,21 @@ pub fn candidates(ext: &str, data: &[u8]) -> Vec<&'static Format> {
         }
     };
     add(&|f| f.has_extension(ext) && f.matches_signature(data));
-    add(&|f| f.matches_signature(data));
+    // Signature only: the longest first.
+    let mut signed: Vec<&Format> = FORMATS.iter().filter(|f| f.matches_signature(data)).collect();
+    signed.sort_by_key(|f| std::cmp::Reverse(f.signature_len(data)));
+    for f in signed {
+        if !out.iter().any(|o| o.id == f.id) {
+            out.push(f);
+        }
+    }
+    let mut add = |pred: &dyn Fn(&Format) -> bool| {
+        for f in FORMATS {
+            if pred(f) && !out.iter().any(|o| o.id == f.id) {
+                out.push(f);
+            }
+        }
+    };
     add(&|f| f.has_extension(ext));
     out
 }
