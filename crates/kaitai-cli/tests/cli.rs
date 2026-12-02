@@ -11,12 +11,23 @@ fn kaitai(args: &[&str]) -> (i32, String, String) {
 
 /// A minimal PNG (1x1, no image data).
 fn png() -> Vec<u8> {
+    let crc = |b: &[u8]| {
+        let mut c = !0u32;
+        for &x in b {
+            c ^= u32::from(x);
+            for _ in 0..8 {
+                c = if c & 1 != 0 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+        }
+        (!c).to_be_bytes()
+    };
     let mut d = vec![0x89, b'P', b'N', b'G', 13, 10, 26, 10, 0, 0, 0, 13];
-    d.extend_from_slice(b"IHDR");
-    d.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    let ihdr = [&b"IHDR"[..], &[0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]].concat();
+    d.extend_from_slice(&ihdr);
+    d.extend_from_slice(&crc(&ihdr));
     d.extend_from_slice(&[0, 0, 0, 0]);
     d.extend_from_slice(b"IEND");
-    d.extend_from_slice(&[0, 0, 0, 0]);
+    d.extend_from_slice(&crc(b"IEND"));
     d
 }
 
@@ -54,10 +65,16 @@ fn identifies_files() {
     assert_eq!(line(8), "directory");
 
     let (_, out, _) = kaitai(&["--json", &b]);
-    assert!(out.starts_with(r#"[{"file":"#) && out.contains(r#""size":65,"id":"png","label":"PNG image","facts":["1×1","RGBA, 8-bit"],"signature_only":false,"by_extension":false,"errors":[],"inside":[{"offset":45,"id":"gzip"}]}]"#), "{out}");
+    assert!(out.starts_with(r#"[{"file":"#) && out.contains(r#""size":65,"id":"png","label":"PNG image","facts":["1×1","RGBA, 8-bit"],"signature_only":false,"by_extension":false,"bad_checksums":[],"errors":[],"inside":[{"offset":45,"id":"gzip"}]}]"#), "{out}");
     assert!(kaitai(&["--color", "always", &a]).1.contains("\x1b["));
     // Forced to a format it is not in.
     assert!(kaitai(&["-f", "gif", &a]).1.contains("not a valid gif: "));
+    // A wrong checksum is told, with the right bytes.
+    let mut bad = png();
+    bad[29] ^= 0xff;
+    let bad = write("bad.png", &bad);
+    let out = kaitai(&[&bad]).1;
+    assert!(out.contains("wrong CRC of IHDR at 0x1d (should be "), "{out}");
     // A spec of one's own.
     let ksy = write("t.ksy", b"meta: {id: t, endian: be}\nseq:\n  - {id: magic, size: 8}\n  - {id: len, type: u4}\n");
     assert!(kaitai(&["-k", &ksy, &a]).1.contains("t.ksy · 26.7% described · 45 bytes"));

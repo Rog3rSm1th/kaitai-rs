@@ -45,6 +45,10 @@ impl Format {
     pub fn matches_signature(&self, data: &[u8]) -> bool {
         self.signature.is_some_and(|s| data.starts_with(s))
             || scan::EXTRA.iter().any(|(s, id)| *id == self.id && data.starts_with(s))
+            // RIFF files say what they hold at offset 8.
+            || [("wav", b"WAVE"), ("avi", b"AVI "), ("webp", b"WEBP")]
+                .iter()
+                .any(|(id, form)| *id == self.id && data.starts_with(b"RIFF") && data.get(8..12) == Some(&form[..]))
     }
 }
 

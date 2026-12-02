@@ -470,6 +470,9 @@ broken.png    data · 20 bytes
   know is shown as `(unknown)`, often a newer version of the format;
 - what is inside (as `kaitai scan`, in the first 32 MiB);
 - a format whose signature matches but that does not parse: why;
+- checksums and sizes of the format that are wrong, with the right bytes
+  (`wrong CRC of tEXt at 0x3f (should be 72 6d 28 ad)`; PNG, ZIP, gzip, Ogg,
+  TrueType, BMP, RIFF, EDID);
 - for other data, a trailing CRC-32 or Adler-32 of what comes before it
   (`ends with the CRC-32 (le) of 0x0..0x193`), also told by `kaitai hex`.
 

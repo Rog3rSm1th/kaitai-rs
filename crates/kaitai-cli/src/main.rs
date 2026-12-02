@@ -686,6 +686,11 @@ fn identify_all(args: &Args, color: bool) -> ExitCode {
         if id.id == "data" && id.inside.is_empty() && id.damaged.is_empty() {
             line.push_str(&style.dim(" → kaitai hex (a format to find out: kaitai guide)"));
         }
+        for (at, what, right) in &id.bad_sums {
+            let hex: Vec<String> = right.iter().map(|b| format!("{b:02x}")).collect();
+            let msg = format!("wrong {what} at {at:#x} (should be {})", hex.join(" "));
+            line.push_str(&format!("\n{}  {}", pad("", width), style.error(&msg)));
+        }
         for (fid, e) in &id.damaged {
             line.push_str(&format!("\n{}  {}", pad("", width), style.error(&format!("not a valid {fid}: {e}"))));
         }
@@ -739,6 +744,7 @@ fn identify_ksy(ksy: &str, data: &[u8]) -> Result<identify::Identity, String> {
         damaged: Vec::new(),
         inside: Vec::new(),
         scanned: 0,
+        bad_sums: Vec::new(),
     };
     if let Some(e) = out.error {
         let at = out.error_at.map(|p| format!(" at {p:#x}{}", where_in(&out.tree, p, data.len()))).unwrap_or_default();
@@ -764,13 +770,14 @@ fn json_str(s: &str) -> String {
 fn identity_json(file: &str, len: usize, id: &identify::Identity) -> String {
     let list = |v: Vec<String>| format!("[{}]", v.join(","));
     format!(
-        r#"{{"file":{},"size":{len},"id":{},"label":{},"facts":{},"signature_only":{},"by_extension":{},"errors":{},"inside":{}}}"#,
+        r#"{{"file":{},"size":{len},"id":{},"label":{},"facts":{},"signature_only":{},"by_extension":{},"bad_checksums":{},"errors":{},"inside":{}}}"#,
         json_str(file),
         json_str(&id.id),
         json_str(&id.label),
         list(id.facts.iter().map(|f| json_str(f)).collect()),
         id.signature_only,
         id.by_extension,
+        list(id.bad_sums.iter().map(|(o, w, _)| format!(r#"{{"offset":{o},"what":{}}}"#, json_str(w))).collect()),
         list(id.damaged.iter().map(|(f, e)| format!(r#"{{"id":{},"error":{}}}"#, json_str(f), json_str(e))).collect()),
         list(id.inside.iter().map(|(o, k)| format!(r#"{{"offset":{o},"id":{}}}"#, json_str(k))).collect()),
     )

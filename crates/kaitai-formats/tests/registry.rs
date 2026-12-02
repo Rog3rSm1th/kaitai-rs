@@ -29,6 +29,7 @@ fn detection() {
     // Formats whose spec does not start with their signature.
     assert_eq!(candidates("jar", b"PK\x03\x04rest")[0].id, "zip");
     assert_eq!(candidates("", b"\xff\xd8\xff\xe0")[0].id, "jpeg");
+    assert_eq!(candidates("bin", b"RIFF\x10\0\0\0WAVEfmt ")[0].id, "wav");
 }
 
 #[test]

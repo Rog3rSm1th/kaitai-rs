@@ -40,6 +40,9 @@
   pointing at them); `diff` no longer tells the zero high bytes of a number
   that differs as the same in all; `scan -x` tells the paths it writes; the
   guide covers processed strings, checksums and the `a..b` notation.
+- `kaitai FILE` tells the checksums and sizes of the format that are wrong,
+  with the right bytes (`bad_checksums` in JSON); RIFF files (WAV, AVI, WebP)
+  are known by what they say at offset 8, not only by their name.
 - `kaitai study FILE...`: unknown files in one command: what they are, what
   the samples share, and the leads in each (the overview an agent asked for).
 - `kaitai diff`: samples of one format byte by byte, what is the same in all,

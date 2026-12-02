@@ -24,6 +24,9 @@ pub struct Identity {
     pub inside: Vec<(usize, &'static str)>,
     /// Bytes looked into for `inside`: less than the file when it is large.
     pub scanned: usize,
+    /// Checksums and sizes of the format that are wrong: `(offset, what,
+    /// the right bytes)`.
+    pub bad_sums: Vec<(usize, String, Vec<u8>)>,
 }
 
 /// Bytes of a file looked into for files inside it: scanning is much slower
@@ -260,6 +263,7 @@ pub fn identify(data: &[u8], opts: &Options) -> Identity {
         damaged: Vec::new(),
         inside: Vec::new(),
         scanned: 0,
+        bad_sums: Vec::new(),
     };
     if opts.scan {
         let part = &data[..data.len().min(SCAN_LIMIT)];
@@ -300,6 +304,8 @@ pub fn identify(data: &[u8], opts: &Options) -> Identity {
                 if let Some(d) = describe {
                     id.facts = d.facts.iter().filter_map(|t| fill(t, &tree, d.names)).collect();
                 }
+                id.bad_sums =
+                    kaitai_formats::checksums(f.id, data).into_iter().map(|c| (c.offset, c.what, c.bytes)).collect();
                 return id;
             }
             // Only a signature makes a failure worth telling.
