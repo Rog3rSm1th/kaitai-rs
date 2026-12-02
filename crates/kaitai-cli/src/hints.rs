@@ -169,8 +169,9 @@ fn terminated(d: &[u8]) -> Vec<(usize, String)> {
 /// At least 4 characters of ASCII as UTF-16 (`h\0e\0` or `\0h\0e`); of two
 /// readings of the same bytes, the one that starts first.
 fn utf16(d: &[u8]) -> Vec<(usize, String)> {
-    let mut runs = Vec::new();
-    for (name, big) in [("UTF-16LE", false), ("UTF-16BE", true)] {
+    // (start, end, big-endian, text)
+    let mut runs: Vec<(usize, usize, bool, Vec<u8>)> = Vec::new();
+    for big in [false, true] {
         let mut at = 0;
         while at + 1 < d.len() {
             let ch = |i: usize| -> Option<u8> {
@@ -184,7 +185,7 @@ fn utf16(d: &[u8]) -> Vec<(usize, String)> {
                 i += 2;
             }
             if texty(&text) {
-                runs.push((at, i, format!("{at:#x}: {name} {} ({} bytes)", quote(&text), i - at)));
+                runs.push((at, i, big, text));
                 at = i;
             } else {
                 at += 1;
@@ -192,12 +193,48 @@ fn utf16(d: &[u8]) -> Vec<(usize, String)> {
         }
     }
     runs.sort_by_key(|r| r.0);
-    let mut out = Vec::new();
-    let mut end = 0;
-    for (start, stop, line) in runs {
-        if start >= end {
-            out.push((start, line));
-            end = stop;
+    // A length before the text (in characters or bytes): where it starts.
+    let prefix = |start: usize, big: bool, n: usize| -> Option<(usize, String)> {
+        let b = d.get(start.checked_sub(2)?..start)?;
+        let v = usize::from(if big { u16::from_be_bytes([b[0], b[1]]) } else { u16::from_le_bytes([b[0], b[1]]) });
+        let order = if big { "be" } else { "le" };
+        (v == n || v == 2 * n).then(|| (start - 2, format!(" after u2{order} {v} at {:#x}", start - 2)))
+    };
+    let mut out: Vec<(usize, String)> = Vec::new();
+    let mut i = 0;
+    while i < runs.len() {
+        let r = &runs[i];
+        // The same bytes read both ways, one byte apart.
+        let other = runs.get(i + 1).filter(|o| o.0 < r.1 && o.2 != r.2);
+        let pick = match other {
+            None => vec![r],
+            Some(o) => {
+                let (le, be) = if r.2 { (o, r) } else { (r, o) };
+                match (prefix(le.0, false, le.3.len()).is_some(), prefix(be.0, true, be.3.len()).is_some()) {
+                    // Both with a length before (a 0 ending what is before
+                    // makes one): little-endian, far more common.
+                    (true, _) => vec![le],
+                    (false, true) => vec![be],
+                    // A letter more is not much: both readings.
+                    _ if le.3.len().abs_diff(be.3.len()) <= 1 => vec![le, be],
+                    _ => vec![if le.3.len() > be.3.len() { le } else { be }],
+                }
+            }
+        };
+        i += if other.is_some() { 2 } else { 1 };
+        let line = |r: &(usize, usize, bool, Vec<u8>)| {
+            let name = if r.2 { "UTF-16BE" } else { "UTF-16LE" };
+            let len = prefix(r.0, r.2, r.3.len());
+            let after = len.as_ref().map(|(_, s)| s.clone()).unwrap_or_default();
+            (len.map_or(r.0, |(p, _)| p), format!("{:#x}: {name} {} ({} bytes{after})", r.0, quote(&r.3), r.1 - r.0))
+        };
+        match pick.as_slice() {
+            [one] => out.push(line(one)),
+            [le, be] => out.push((
+                le.0.min(be.0),
+                format!("{:#x}: UTF-16 {} (LE at {:#x}, or BE at {:#x})", le.0.min(be.0), quote(&le.3), le.0, be.0),
+            )),
+            _ => {}
         }
     }
     out
@@ -217,7 +254,13 @@ fn sizes(d: &[u8], size: usize) -> Vec<String> {
                 let it: Box<dyn Iterator<Item = &u8>> = if big { Box::new(b.iter()) } else { Box::new(b.iter().rev()) };
                 let v = it.fold(0u64, |a, &x| (a << 8) | u64::from(x)) as usize;
                 // Random u2 are near any size: only an exact one counts.
-                let near = if n == 2 { v == size && v > 255 } else { v > 64 && v <= size && size - v <= 16 };
+                // In a small file, small numbers (ids, counts) are near its
+                // size by chance: only the size itself.
+                let near = if n == 2 || size < 1024 {
+                    v == size && v > 255.min(size)
+                } else {
+                    v > 64 && v <= size && size - v <= 16
+                };
                 // One reading of some bytes (a u4be is a shifted u4le too).
                 if near && at >= taken {
                     let rel = if v == size { String::new() } else { format!(" - {}", size - v) };
@@ -526,7 +569,7 @@ mod tests {
             "0x5: u1 9, then \"demo pack\"",
             "0x6: \"demo pack\" (9 bytes + NUL)",
             "0x11: \"readme.txt\" (10 bytes + NUL)",
-            "0x1c: UTF-16BE \"hello\" (10 bytes)",
+            "0x1c: UTF-16 \"hello\" (LE at 0x1d, or BE at 0x1c)",
             &size_hint,
             "0x26..0x32: 12 × 0x00",
             "high entropy (compressed or encrypted?):",
