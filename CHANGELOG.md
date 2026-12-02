@@ -11,9 +11,12 @@
   it starts, the bytes no field describes, and how much of the file the spec
   describes.
 - `kaitai tree` leaves out absent (`null`) fields, unless `--all`.
-- Trees give the byte range of instances that are bytes or strings of the
-  data (`Ctx::span_of`): the Web IDE's coverage map counts them too, when
-  instances are shown.
+- Trees give the byte range of instances read from the data: bytes and
+  strings (`Ctx::span_of`), structs, switch-ons (`_span()` of their enums),
+  under `if:` too. The Web IDE's coverage map counts them, when instances are
+  shown. `kaitai hex` describes a PE at 99.8%, `/usr/bin/ls` at 96.5%.
+- `kaitai hex`: the bytes of a struct its fields leave out (padding, data
+  read again by instances) are the struct's.
 - ZIP, JPEG, GIF, Ogg and ID3 files are detected by their first bytes, whatever
   their name (a `.jar`, a `.docx`), also in the Web IDE and the Python bindings.
 

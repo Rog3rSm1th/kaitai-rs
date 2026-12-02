@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 use std::ops::Range;
 
-use kaitai_rt::tree::Value;
+use kaitai_rt::tree::{Struct, Value};
 
 use crate::render::Style;
 
@@ -23,51 +23,92 @@ pub struct Leaf {
     pub path: String,
 }
 
-/// The fields with bytes of their own (not structs: their fields), by
-/// offset, without overlaps (the first one read keeps its bytes).
+/// The fields with bytes of their own, by offset, without overlaps (the
+/// first one read keeps its bytes). The bytes of a struct that none of its
+/// fields describes (padding, an opaque body, data read again by
+/// instances) are its own, given to the smallest struct around them.
 pub fn leaves(tree: &Value, len: usize) -> Vec<Leaf> {
-    let mut all = Vec::new();
-    collect(tree, "", &mut all);
-    all.sort_by_key(|l| l.start);
-    let mut out: Vec<Leaf> = Vec::with_capacity(all.len());
+    let (mut fields, mut structs) = (Vec::new(), Vec::new());
+    collect(tree, "", &mut fields, &mut structs);
+    fields.sort_by_key(|l| l.start);
+    let mut out: Vec<Leaf> = Vec::with_capacity(fields.len());
+    let mut covered = std::collections::BTreeMap::new();
     let mut end = 0;
-    for mut l in all {
+    for mut l in fields {
         l.start = l.start.max(end);
         l.end = l.end.min(len);
         if l.start < l.end {
             end = l.end;
+            covered.insert(l.start, l.end);
             out.push(l);
         }
+    }
+    // Innermost first.
+    structs.sort_by_key(|l| l.end - l.start);
+    for l in structs {
+        for piece in uncovered(&covered, l.start..l.end.min(len)) {
+            covered.insert(piece.start, piece.end);
+            out.push(Leaf { start: piece.start, end: piece.end, path: l.path.clone() });
+        }
+    }
+    out.sort_by_key(|l| l.start);
+    out
+}
+
+/// The parts of `r` outside the disjoint ranges of `covered` (start -> end).
+fn uncovered(covered: &std::collections::BTreeMap<usize, usize>, r: Range<usize>) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut at = r.start;
+    // The range starting before `r` may overlap it.
+    let before = covered.range(..r.start).next_back().map(|(&s, &e)| (s, e));
+    for (s, e) in before.into_iter().chain(covered.range(r.start..r.end).map(|(&s, &e)| (s, e))) {
+        if s > at {
+            out.push(at..s.min(r.end));
+        }
+        at = at.max(e);
+        if at >= r.end {
+            break;
+        }
+    }
+    if at < r.end {
+        out.push(at..r.end);
     }
     out
 }
 
-fn collect(v: &Value, path: &str, out: &mut Vec<Leaf>) {
+fn collect(v: &Value, path: &str, fields: &mut Vec<Leaf>, structs: &mut Vec<Leaf>) {
     let Value::Struct(s) = v else { return };
     for f in &s.fields {
         let p = if path.is_empty() { f.name.to_string() } else { format!("{path}.{}", f.name) };
+        let span = f.span.or(match &f.value {
+            Value::Struct(s) => s.span,
+            _ => None,
+        });
         match &f.value {
             Value::Struct(_) => {
-                let before = out.len();
-                collect(&f.value, &p, out);
-                // A struct with no field of its own (a size, an opaque body)
-                // is one block.
-                if let (true, Some((start, end))) = (out.len() == before, f.span) {
-                    if end > start {
-                        out.push(Leaf { start, end, path: p });
-                    }
+                let before = fields.len();
+                collect(&f.value, &p, fields, structs);
+                if let Some((start, end)) = span.filter(|(s, e)| e > s) {
+                    // Without fields of its own, it is one block, read where
+                    // it is; else it only fills the gaps of its fields.
+                    let to = if fields.len() == before { &mut *fields } else { &mut *structs };
+                    to.push(Leaf { start, end, path: p });
                 }
             }
             Value::List(items) if items.iter().any(|i| matches!(i, Value::Struct(_))) => {
                 for (i, it) in items.iter().enumerate() {
-                    collect(it, &format!("{p}[{i}]"), out);
+                    let ip = format!("{p}[{i}]");
+                    collect(it, &ip, fields, structs);
+                    if let Value::Struct(Struct { span: Some((start, end)), .. }) = it {
+                        if end > start {
+                            structs.push(Leaf { start: *start, end: *end, path: ip });
+                        }
+                    }
                 }
             }
             _ => {
-                if let Some((start, end)) = f.span {
-                    if end > start {
-                        out.push(Leaf { start, end, path: p });
-                    }
+                if let Some((start, end)) = span.filter(|(s, e)| e > s) {
+                    fields.push(Leaf { start, end, path: p });
                 }
             }
         }
@@ -262,7 +303,7 @@ pub fn json(leaves: &[Leaf], len: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kaitai_rt::tree::{Field, FieldKind, Struct};
+    use kaitai_rt::tree::{Field, FieldKind};
 
     type Fields = Vec<(&'static str, Value, Option<(usize, usize)>)>;
 
@@ -314,6 +355,35 @@ mod tests {
             "68 of 80 bytes described by the spec (85%)\nnot described: 0x46..0x50 (10 bytes), 0xa..0xc (2 bytes)"
         );
         assert!(json(&l, 80).starts_with(r#"{"size":80,"described":68,"fields":[{"start":0,"end":4,"path":"magic"}"#));
+    }
+
+    #[test]
+    fn structs_fill_their_gaps() {
+        // A struct of 10 bytes, one field of 2: the struct has the rest;
+        // inside it, a smaller struct claims its own bytes first.
+        let inner = Value::Struct(Struct {
+            type_name: "i",
+            span: Some((6, 8)),
+            fields: vec![Field { name: "y", kind: FieldKind::Instance, value: Value::Int(0), span: None, ty: "" }],
+        });
+        let outer = st(vec![("x", Value::Int(0), Some((2, 4))), ("inner", inner, None)]);
+        let tree = st(vec![("outer", outer, Some((0, 10)))]);
+        let got: Vec<(usize, usize, String)> =
+            leaves(&tree, 10).into_iter().map(|l| (l.start, l.end, l.path)).collect();
+        assert_eq!(
+            got,
+            [
+                (0, 2, "outer".into()),
+                (2, 4, "outer.x".into()),
+                (4, 6, "outer".into()),
+                (6, 8, "outer.inner".into()),
+                (8, 10, "outer".into())
+            ]
+        );
+        let covered = [(2, 4), (6, 8)].into_iter().collect();
+        assert_eq!(uncovered(&covered, 0..10), [0..2, 4..6, 8..10]);
+        assert_eq!(uncovered(&covered, 3..7), [Range { start: 4, end: 6 }]);
+        assert_eq!(uncovered(&covered, 2..4), []);
     }
 
     #[test]

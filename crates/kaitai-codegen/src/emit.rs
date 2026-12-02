@@ -242,6 +242,19 @@ impl Compiler<'_> {
         }
     }
 
+    /// Where a value (`x`, a reference) is in the data, for trees: bytes and
+    /// strings by their address, structs and switches by theirs; `None` for
+    /// numbers and the like.
+    fn span_of_elem(&self, x: TokenStream, e: &ElemTy) -> Option<TokenStream> {
+        match e {
+            ElemTy::Bytes(_) => Some(quote!(o.span_of(&(#x)[..]))),
+            ElemTy::Str(..) => Some(quote!(o.span_of((#x).as_bytes()))),
+            ElemTy::User { .. } => Some(quote!(o.span((#x)._span))),
+            ElemTy::Switch(_) => Some(quote!((#x)._span(o))),
+            _ => None,
+        }
+    }
+
     fn emit_switch_enum(&self, sid: usize) -> TokenStream {
         let sw = &self.switches[sid];
         let name = ident(&sw.rust_name);
@@ -258,6 +271,18 @@ impl Compiler<'_> {
                 SwitchFallback::Raw => quote!(#name::Raw(b) => ::kaitai_rt::tree::Value::bytes(b, o),),
                 SwitchFallback::Unmatched => quote!(#name::Unmatched => ::kaitai_rt::tree::Value::Null,),
             };
+            let span_arms = sw.variants.iter().map(|(v, e)| {
+                let v = ident(v);
+                match self.span_of_elem(quote!(x), e) {
+                    Some(span) => quote!(#name::#v(x) => #span,),
+                    None => quote!(#name::#v(_) => ::core::option::Option::None,),
+                }
+            });
+            let span_extra = match sw.fallback {
+                SwitchFallback::Default(_) => quote!(),
+                SwitchFallback::Raw => quote!(#name::Raw(b) => o.span_of(b),),
+                SwitchFallback::Unmatched => quote!(#name::Unmatched => ::core::option::Option::None,),
+            };
             quote! {
                 #[allow(dead_code, unused_variables, clippy::all)]
                 impl #lt #name #lt {
@@ -271,6 +296,15 @@ impl Compiler<'_> {
                         match self {
                             #(#arms)*
                             #extra
+                        }
+                    }
+
+                    /// Where the value is in the data, when it was read from it.
+                    #[doc(hidden)]
+                    pub fn _span(&self, o: &::kaitai_rt::tree::Ctx) -> ::core::option::Option<(usize, usize)> {
+                        match self {
+                            #(#span_arms)*
+                            #span_extra
                         }
                     }
                 }
@@ -884,13 +918,18 @@ impl Compiler<'_> {
                     }
                 }
             };
-            // Bytes and strings read from the data: where they are.
+            // Values read from the data (bytes, strings, structs, switches):
+            // where they are.
             let span = match &inst.kind {
-                InstKind::Parse { field, .. } if matches!(field.repeat, Repeat::None) && field.cond.is_none() => {
-                    match &field.elem {
-                        ElemTy::Bytes(_) => Some(quote!(o.span_of(&(r)[..]))),
-                        ElemTy::Str(..) => Some(quote!(o.span_of((r).as_bytes()))),
-                        _ => None,
+                InstKind::Parse { field, .. } if matches!(field.repeat, Repeat::None) => {
+                    let r = if self.caches(tid, inst) { quote!((r)) } else { quote!((&r)) };
+                    match (&field.cond, self.span_of_elem(quote!(x), &field.elem)) {
+                        (_, None) => None,
+                        (None, Some(span)) => Some(quote!({ let x = #r; #span })),
+                        (Some(_), Some(span)) => Some(quote!(match #r {
+                            ::core::option::Option::Some(x) => #span,
+                            ::core::option::Option::None => ::core::option::Option::None,
+                        })),
                     }
                 }
                 _ => None,

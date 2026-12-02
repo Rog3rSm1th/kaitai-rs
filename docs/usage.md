@@ -487,7 +487,8 @@ $ kaitai hex tone.mp3 | tail -2
 not described: 0x31..0x2b3 (642 bytes)
 ```
 
-Instances count (bytes and strings read elsewhere in the file too); a long
+Instances count (what they read elsewhere in the file too), and the bytes of
+a struct its fields leave out are the struct's; a long
 field shows its first and last lines (`-a`: all). `--json` prints `{"size",
 "described", "fields": [{"start", "end", "path"}], "gaps": [[start, end]]}`.
 
