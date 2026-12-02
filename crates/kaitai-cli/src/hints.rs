@@ -297,7 +297,7 @@ fn xored(d: &[u8], noise: &[std::ops::Range<usize>]) -> Vec<(std::ops::Range<usi
             // Keys that make most bytes printable or UTF-8, counted first.
             let mut hits = [0u8; 256];
             for &b in w {
-                for c in (0x20u8..0x7f).chain([b'\n']) {
+                for c in (0x20u8..0x7f).chain(*b"\n") {
                     hits[usize::from(b ^ c)] += 1;
                 }
                 if b & 0x80 != 0 {

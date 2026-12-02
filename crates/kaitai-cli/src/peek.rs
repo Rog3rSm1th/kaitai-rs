@@ -75,7 +75,8 @@ pub fn peek(data: &[u8], start: usize, len: usize, style: &Style) -> String {
     }
     for (name, big) in [("UTF-16LE", false), ("UTF-16BE", true)] {
         let units: Vec<u16> = b
-            .chunks_exact(2)
+            .windows(2)
+            .step_by(2)
             .map(|c| if big { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) })
             .collect();
         let text: String = char::decode_utf16(units).map(|c| c.unwrap_or('\u{fffd}')).collect();

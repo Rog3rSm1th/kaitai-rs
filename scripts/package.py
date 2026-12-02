@@ -33,18 +33,21 @@ def check(folder):
     samples = os.path.join(root, "crates", "kaitai-formats", "tests", "samples")
     with tempfile.TemporaryDirectory() as tmp:
         for f, says in [("rgb.png", "rgb.png: png - "), ("library.so", ": elf - "), ("tone.wav", ": wav - "), ("files.zip", ": zip - ")]:
-            out = run(b["kaitai"], "-i", "--color", "never", os.path.join(samples, f), cwd=tmp)
+            out = run(b["kaitai"], "tree", "-i", "--color", "never", os.path.join(samples, f), cwd=tmp)
             assert says in out, out[:300]
+        # What a file is, in one line.
+        out = run(b["kaitai"], "--color", "never", os.path.join(samples, "rgb.png"), cwd=tmp)
+        assert "PNG image · 24×16" in out, out
         # Imports between gallery formats, through the interpreter.
         ksy = os.path.join(tmp, "t.ksy")
         with open(ksy, "w") as f:
             f.write("meta: {id: t, imports: [/image/png]}\nseq:\n  - {id: img, type: png}\n")
-        out = run(b["kaitai"], "--color", "never", "--ksy", ksy, os.path.join(samples, "rgb.png"), cwd=tmp)
+        out = run(b["kaitai"], "tree", "--color", "never", "--ksy", ksy, os.path.join(samples, "rgb.png"), cwd=tmp)
         assert "width: 24" in out, out[:300]
         blob = os.path.join(tmp, "blob.bin")
         with open(blob, "wb") as f, open(os.path.join(samples, "animated.gif"), "rb") as g:
             f.write(bytes(100) + g.read())
-        found = json.loads(run(b["kaitai"], "--scan", "--json", blob))
+        found = json.loads(run(b["kaitai"], "scan", "--json", blob))
         assert [(e["offset"], e["id"]) for e in found["found"]] == [(100, "gif")], found
         with open(ksy, "w") as f:
             f.write("meta: {id: t, endian: le}\nseq:\n  - {id: n, type: u2}\n")
