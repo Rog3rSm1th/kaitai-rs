@@ -83,30 +83,27 @@ pub fn peek(data: &[u8], start: usize, len: usize, style: &Style) -> String {
             let _ = writeln!(out, "  {name:<9} {}", shown(text.chars()));
         }
     }
-    // A one-byte xor that makes text (allowing a few other bytes).
-    let mut keys: Vec<(f64, u8, String)> = (1..=255u8)
+    // A one-byte xor that makes text, in any language: printable bytes with
+    // spaces between words. The key that makes the most frequent byte a
+    // space comes first when it is one of them.
+    let space_key = crate::text::mode(b).0 ^ b' ';
+    let mut keys: Vec<(f64, u8, Vec<u8>)> = (1..=255u8)
+        .filter(|&k| k != 0x20)
         .map(|k| {
-            let text: String = b.iter().map(|&x| (x ^ k) as char).collect();
-            (readable(&text), k, text)
+            let t: Vec<u8> = b.iter().map(|&x| x ^ k).collect();
+            (crate::text::score(&t) + if k == space_key { 0.05 } else { 0.0 }, k, t)
         })
-        .filter(|(score, _, text)| *score >= 0.55 && !one_char(text))
+        .filter(|(_, _, t)| crate::text::printable(t) >= 0.85)
         .collect();
-    // Equally readable: the one with the letters of words first.
-    keys.sort_by(|a, b| (b.0 + english(&b.2)).total_cmp(&(a.0 + english(&a.2))));
+    keys.sort_by(|a, b| b.0.total_cmp(&a.0));
     let distinct = b.iter().collect::<std::collections::BTreeSet<_>>().len();
-    if b.len() >= 4
-        && distinct * 2 > b.len().min(16)
-        && !keys.is_empty()
-        && readable(&b.iter().map(|&x| x as char).collect::<String>()) < 0.7
-    {
-        let _ = writeln!(out, "{}", style.dim("xor with one byte (keys giving mostly letters):"));
-        for (score, k, text) in keys.iter().take(3) {
-            let _ = writeln!(
-                out,
-                "  {k:#04x}  {}  {}",
-                shown(text.chars()),
-                style.dim(&format!("(score {:.0}%)", score * 100.0))
-            );
+    let plain = crate::text::printable(b) >= 0.9 && crate::text::spaces(b) >= 0.05;
+    if b.len() >= 4 && distinct * 2 > b.len().min(16) && !keys.is_empty() && !plain {
+        let _ = writeln!(out, "{}", style.dim("xor with one byte (keys giving text: printable, with spaces):"));
+        for (_, k, t) in keys.iter().take(3) {
+            let note = if *k == space_key { "  (its most frequent byte as a space)" } else { "" };
+            // Text of any language: decoded as UTF-8.
+            let _ = writeln!(out, "  {k:#04x}  {}{}", shown(String::from_utf8_lossy(t).chars()), style.dim(note));
         }
     }
     out
@@ -123,44 +120,6 @@ fn plural(n: usize) -> &'static str {
 fn uint(b: &[u8], big: bool) -> u64 {
     let it: Box<dyn Iterator<Item = &u8>> = if big { Box::new(b.iter()) } else { Box::new(b.iter().rev()) };
     it.fold(0, |acc, &x| (acc << 8) | u64::from(x))
-}
-
-/// How much `s` looks like words: the share of ASCII letters and spaces, a
-/// little more for lowercase (random bytes give digits, punctuation and
-/// capitals as often as letters).
-pub fn readable(s: &str) -> f64 {
-    let n = s.chars().count();
-    if n == 0 {
-        return 0.0;
-    }
-    let words = s.chars().filter(|c| c.is_ascii_alphabetic() || *c == ' ').count();
-    let lower = s.chars().filter(char::is_ascii_lowercase).count();
-    (words as f64 + 0.25 * lower as f64) / (1.25 * n as f64)
-}
-
-/// Whether one character makes up more than 40% of `s` (zeros xored with a
-/// key give one letter again and again).
-pub fn one_char(s: &str) -> bool {
-    let n = s.chars().count();
-    let mut counts = std::collections::HashMap::new();
-    for c in s.chars() {
-        *counts.entry(c).or_insert(0) += 1;
-    }
-    counts.values().any(|&k| k * 5 > n * 2)
-}
-
-/// Average frequency (in English, per letter) of the letters of `s`: words
-/// use e, t, a, o often, random letters do not.
-pub fn english(s: &str) -> f64 {
-    // a..z, percent.
-    const FREQ: [f64; 26] = [
-        8.2, 1.5, 2.8, 4.3, 12.7, 2.2, 2.0, 6.1, 7.0, 0.15, 0.77, 4.0, 2.4, 6.7, 7.5, 1.9, 0.095, 6.0, 6.3, 9.1, 2.8,
-        0.98, 2.4, 0.15, 2.0, 0.074,
-    ];
-    let n = s.chars().count().max(1);
-    let sum: f64 =
-        s.chars().filter(char::is_ascii_alphabetic).map(|c| FREQ[(c.to_ascii_lowercase() as u8 - b'a') as usize]).sum();
-    sum / 100.0 / n as f64
 }
 
 /// Text in the scripts most text is in (Latin, Greek, Cyrillic...): random
@@ -223,10 +182,11 @@ mod tests {
         // UTF-16 and a xored text.
         let out = peek(b"\0h\0e\0l\0l\0o", 0, 10, &plain);
         assert!(out.contains("UTF-16BE  \"hello\""), "{out}");
-        let hidden: Vec<u8> = b"\x01\x02secret".iter().map(|b| b ^ 0x5a).collect();
-        let out = peek(&hidden, 0, 8, &plain);
+        // Words with spaces between them, in any language.
+        let hidden: Vec<u8> = "un petit secret bien caché".as_bytes().iter().map(|b| b ^ 0x5a).collect();
+        let out = peek(&hidden, 0, hidden.len(), &plain);
         let xor = out.split("xor with one byte").nth(1).unwrap_or_else(|| panic!("{out}"));
-        assert!(xor.lines().nth(1).unwrap().starts_with("  0x5a  \"\\x01\\x02secret\""), "{out}");
+        assert!(xor.lines().nth(1).unwrap().starts_with("  0x5a  \"un petit secret bien cach"), "{out}");
         assert!(!out.contains("UTF-16"), "{out}");
         // Zeros and small numbers: no xor, no "offset" for a count.
         let mut zeros = vec![3, 0, 0, 0, 0x64, 1, 0, 0];

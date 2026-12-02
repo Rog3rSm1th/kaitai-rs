@@ -217,65 +217,67 @@ fn sizes(d: &[u8], size: usize) -> Vec<String> {
     out
 }
 
-/// Bytes that one key (xor) turns into text: 16-byte windows whose best key
-/// gives words, merged when the key is the same, in the first 256 KiB. The
-/// key is often stored nearby: a header byte equal to it is told.
+/// Bytes that one key (xor) turns into text, whatever its language: in each
+/// 32-byte window, the key that makes it most like text (printable, half
+/// letters of any script, spaces between words), when it did not read as
+/// text before; windows of one key merged, in the first 256 KiB. Told only
+/// when the key is also a byte of the header (its first 64 bytes, before
+/// the text), where formats keep it: tables and code turned into
+/// something like text by some key are common, and nothing tells them from
+/// text without knowing its language. Text shorter than 20 bytes is not
+/// looked for; `kaitai peek` tries every key on given bytes.
 fn xored(d: &[u8], noise: &[std::ops::Range<usize>]) -> Vec<(std::ops::Range<usize>, u8, String)> {
-    use crate::peek::{english, one_char, readable};
-    const W: usize = 16;
+    use crate::text::{letters, printable, prose, score, spaces, text_like};
+    const W: usize = 32;
     let d = &d[..d.len().min(256 << 10)];
-    let as_text = |b: &[u8], k: u8| -> String { b.iter().map(|&x| (x ^ k) as char).collect() };
+    let decode = |b: &[u8], k: u8| -> Vec<u8> { b.iter().map(|&x| x ^ k).collect() };
     let mut found: Vec<(std::ops::Range<usize>, u8)> = Vec::new();
     let mut at = 0;
     while at + W <= d.len() {
         let w = &d[at..at + W];
-        // Zeros or noise: not for this.
-        if w.iter().all(|&b| b == w[0]) || noise.iter().any(|r| r.contains(&at)) {
-            at += 4;
-            continue;
-        }
-        let score = |t: &str| readable(t) + english(t);
-        // A key must make it much more like words than it is.
-        let raw = score(&as_text(w, 0));
-        // Keys that make at least 10 of the 16 bytes letters or spaces,
-        // counted without decoding: few keys are left to score.
-        let mut hits = [0u8; 256];
-        for &b in w {
-            for c in (b'a'..=b'z').chain(b'A'..=b'Z').chain([b' ']) {
-                hits[usize::from(b ^ c)] += 1;
+        // Text with its spaces is text already.
+        let plain = printable(w) >= 0.9 && spaces(w) >= 0.05;
+        if !plain && !noise.iter().any(|r| r.contains(&at)) {
+            // Keys that make most bytes printable or UTF-8, counted first.
+            let mut hits = [0u8; 256];
+            for &b in w {
+                for c in (0x20u8..0x7f).chain([b'\n']) {
+                    hits[usize::from(b ^ c)] += 1;
+                }
+                if b & 0x80 != 0 {
+                    // Bytes of UTF-8 stay above 0x7f with keys below 0x80.
+                    for k in 0..0x80u8 {
+                        hits[usize::from(k)] += 1;
+                    }
+                }
+            }
+            // 0x20 swaps the case of letters only; 0x09, 0x0a, 0x0d and 0x20
+            // turn the zeros between strings into spaces or lines.
+            let best = (1..=255u8)
+                .filter(|&k| !matches!(k, 0x09 | 0x0a | 0x0d | 0x20) && hits[usize::from(k)] as usize * 10 >= W * 8)
+                .map(|k| (k, decode(w, k)))
+                .filter(|(_, t)| printable(t) >= 0.85 && letters(t) >= 0.5 && spaces(t) >= 0.05)
+                .max_by(|a, b| (score(&a.1) + letters(&a.1)).total_cmp(&(score(&b.1) + letters(&b.1))));
+            // A window may hold a few bytes of what is around the text.
+            if let Some((k, _)) = best {
+                match found.last_mut() {
+                    Some((r, key)) if *key == k && r.end >= at => r.end = at + W,
+                    _ => found.push((at..at + W, k)),
+                }
             }
         }
-        // 0x20 only swaps the case of letters: text stays text.
-        let best = (1..=255u8)
-            .filter(|&k| k != 0x20 && hits[usize::from(k)] >= 10)
-            .map(|k| (k, as_text(w, k)))
-            .filter(|(_, t)| {
-                // A window may hold a byte or two of what is around the text.
-                let other = t.chars().filter(|&c| !((' '..='~').contains(&c) || c == '\n' || c == '\t')).count();
-                !one_char(t) && words(t) && other <= 2
-            })
-            .map(|(k, t)| (k, score(&t)))
-            .max_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some((k, _)) = best.filter(|(_, s)| *s >= 0.65 && *s > raw + 0.2) {
-            match found.last_mut() {
-                Some((r, key)) if *key == k && r.end >= at => r.end = at + W,
-                _ => found.push((at..at + W, k)),
-            }
-        }
-        at += 4;
+        at += 8;
     }
-    // What text is made of: letters, digits, spaces, common punctuation.
+    // What text is made of, as bytes: printable ASCII, spaces, UTF-8.
     let ok = |b: u8, k: u8| {
         let c = b ^ k;
-        c.is_ascii_alphanumeric() || b" \n\t.,;:!?'\"-#=()[]/".contains(&c)
+        (0x20..0x7f).contains(&c) || c == b'\n' || c == b'\r' || c == b'\t' || c >= 0x80
     };
     found
         .into_iter()
-        .filter_map(|(mut r, k)| {
-            // From its first letter (a window may begin in what is before
-            // it) to where the text ends.
+        .filter_map(|(r, k)| {
             // The longest run of text among the windows (they may begin or
-            // end in what is around it), from its first letter.
+            // end in what is around it).
             let (mut best, mut at) = (r.start..r.start, r.start);
             while at < r.end {
                 let end = at + d[at..r.end].iter().take_while(|&&b| ok(b, k)).count();
@@ -284,96 +286,61 @@ fn xored(d: &[u8], noise: &[std::ops::Range<usize>]) -> Vec<(std::ops::Range<usi
                 }
                 at = end + 1;
             }
-            r.start = best.start;
-            while r.start < best.end && !(d[r.start] ^ k).is_ascii_alphabetic() {
-                r.start += 1;
-            }
-            // Back to the start of its first word.
-            while r.start > 0 && (d[r.start - 1] ^ k).is_ascii_alphabetic() {
-                r.start -= 1;
-            }
-            r.end = r.start;
+            let mut r = best;
             while r.end < d.len() && ok(d[r.end], k) {
                 r.end += 1;
             }
-            // Not a bracket or a sign it would leave open at its end.
-            while r.end > r.start && b"[](){}#=/-:;,'\"".contains(&(d[r.end - 1] ^ k)) {
+            // From the first word of two letters to the last (and the sign
+            // ending it): around the text, bytes decode to signs as often.
+            // Zeros around it decode to the key: not letters. A word: 3
+            // letters (bytes of UTF-8 count), no capital after a small one.
+            let letter = |i: usize| {
+                let c = d[i] ^ k;
+                d[i] != 0 && (c.is_ascii_alphabetic() || c >= 0x80)
+            };
+            let word = |i: usize| {
+                i + 3 <= d.len()
+                    && (i..i + 3).all(letter)
+                    && !(i..i + 2).any(|j| (d[j] ^ k).is_ascii_lowercase() && (d[j + 1] ^ k).is_ascii_uppercase())
+            };
+            while r.start + 3 <= r.end && !word(r.start) {
+                r.start += 1;
+            }
+            while r.end >= r.start + 3 && !word(r.end - 3) {
                 r.end -= 1;
             }
-            let text: Vec<u8> = d[r.clone()].iter().map(|&b| b ^ k).collect();
-            // The whole of it reads as words, with spaces between them.
-            let spaces = text.iter().filter(|b| b.is_ascii_whitespace()).count();
-            let letters = text.iter().filter(|b| b.is_ascii_alphabetic()).count();
-            if text.len() < 12 || letters * 5 < text.len() * 3 || spaces * 16 < text.len() {
+            if r.end < d.len() && b".!?".contains(&(d[r.end] ^ k)) {
+                r.end += 1;
+            }
+            let text = decode(&d[r.clone()], k);
+            if text.len() < 20 || !text_like(&text) || !prose(&text) {
                 return None;
             }
-            // Short ones must hold a common word: chance makes short
-            // word-like strings, not words.
-            let t = String::from_utf8_lossy(&text);
-            if !words(&t) || (text.len() < 24 && !common_word(&t)) {
-                return None;
-            }
-            let shown = quote(&text).replace('\n', "\\n");
-            let stored = d[..d.len().min(64)]
-                .iter()
-                .position(|&b| b == k)
-                .filter(|&p| p < r.start)
-                .map(|p| format!(" (the byte at {p:#x} is {k:#04x} too: the key?)"))
-                .unwrap_or_default();
-            let line = format!("{:#x}..{:#x}: with {k:#04x}: {shown}{stored}", r.start, r.end);
+            let shown: String = String::from_utf8_lossy(&text).chars().take(40).collect();
+            let more = if shown.chars().count() < String::from_utf8_lossy(&text).chars().count() { "…" } else { "" };
+            let shown = format!("\"{}{more}\"", shown.replace('\n', "\\n"));
+            let stored = d[..d.len().min(64)].iter().position(|&b| b == k).filter(|&p| p < r.start)?;
+            let line = format!(
+                "{:#x}..{:#x}: with {k:#04x}: {shown} (the key is also the byte at {stored:#x})",
+                r.start, r.end
+            );
             Some((r, k, line))
         })
         .collect()
-}
-
-/// Whether `t` holds a common English word of 3 letters or more (or a word
-/// files are made of: name, data, file...).
-fn common_word(t: &str) -> bool {
-    const WORDS: &[&str] = &[
-        "the", "and", "for", "you", "not", "are", "but", "all", "any", "can", "was", "one", "our", "out", "day", "get",
-        "has", "how", "new", "now", "old", "see", "two", "way", "who", "did", "its", "let", "put", "say", "too", "use",
-        "with", "have", "this", "will", "your", "from", "they", "know", "want", "been", "good", "much", "some", "time",
-        "very", "when", "come", "here", "just", "like", "long", "make", "many", "more", "only", "over", "such", "take",
-        "than", "them", "well", "were", "what", "that", "there", "which", "their", "about", "would", "other", "into",
-        "first", "last", "then", "next", "rest", "yet", "nothing", "read", "write", "file", "files", "name", "data",
-        "text", "main", "level", "note", "notes", "hello", "world", "test", "info", "error", "value", "version",
-        "config", "user", "open", "save", "secret", "key", "end", "start", "size", "type", "list", "item", "items",
-        "line", "page", "image", "sound", "log", "message", "date", "time", "true", "false", "none", "null", "default",
-        "settings", "password", "admin", "root",
-    ];
-    t.split(|c: char| !c.is_ascii_alphabetic())
-        .filter(|w| w.len() >= 3)
-        .any(|w| WORDS.contains(&w.to_ascii_lowercase().as_str()))
-}
-
-/// Whether `t` reads as words: vowels as in words (a quarter to 60% of the
-/// letters), words of 2.5 to 9 letters on average, few capitals. Tables,
-/// pixels and code turned into letters by a key are not like that.
-fn words(t: &str) -> bool {
-    let letters: Vec<char> = t.chars().filter(char::is_ascii_alphabetic).collect();
-    if letters.len() < 6 {
-        return false;
-    }
-    let vowels = letters.iter().filter(|c| "aeiouAEIOU".contains(**c)).count() as f64 / letters.len() as f64;
-    let upper = letters.iter().filter(|c| c.is_ascii_uppercase()).count() as f64 / letters.len() as f64;
-    let runs: Vec<usize> = t.split(|c: char| !c.is_ascii_alphabetic()).map(str::len).filter(|&n| n > 0).collect();
-    let mean = letters.len() as f64 / runs.len().max(1) as f64;
-    // `lEfk`, `oxUfei`: a capital after a small letter is rare in text.
-    let camel = t.as_bytes().windows(2).any(|p| p[0].is_ascii_lowercase() && p[1].is_ascii_uppercase());
-    (0.25..=0.6).contains(&vowels) && upper <= 0.3 && (2.5..=9.0).contains(&mean) && !camel
 }
 
 /// u4 (le or be), in the first 256 bytes, the last 32 or just after a
 /// length-prefixed string (a record), whose value is where a lead starts.
 fn pointers(d: &[u8], starts: &[(usize, String)], records: &[(usize, String)]) -> Vec<String> {
     let mut places: Vec<usize> = (0..d.len().min(256)).chain(d.len().saturating_sub(32)..d.len()).collect();
-    for (at, _) in records {
+    // Records near the start: deep in a large file, chance takes over.
+    for (at, _) in records.iter().filter(|(at, _)| *at < 1 << 20).take(64) {
         places.extend(*at..(*at + 300).min(d.len()));
     }
     places.sort_unstable();
     places.dedup();
     let starts: std::collections::HashMap<usize, &String> = starts.iter().map(|(s, w)| (*s, w)).collect();
-    let mut out = Vec::new();
+    let mut hits: Vec<(usize, &str, usize, &String)> = Vec::new();
     for at in places {
         let Some(b) = d.get(at..at + 4) else { continue };
         for (order, v) in
@@ -385,10 +352,22 @@ fn pointers(d: &[u8], starts: &[(usize, String)], records: &[(usize, String)]) -
                 continue;
             }
             if let Some(what) = starts.get(&v) {
-                out.push(format!("{at:#x}: u4{order} {v:#x} → {what}"));
-                break;
+                hits.push((at, order, v, what));
             }
         }
+    }
+    // A format has one byte order: the one most pointers are in.
+    let le = hits.iter().filter(|h| h.1 == "le").count();
+    let order = if le * 2 >= hits.len() { "le" } else { "be" };
+    let mut out = Vec::new();
+    let mut last_end = 0;
+    for (at, o, v, what) in hits {
+        // Two readings of the same bytes: the first.
+        if o != order || at < last_end {
+            continue;
+        }
+        last_end = at + 4;
+        out.push(format!("{at:#x}: u4{o} {v:#x} → {what}"));
     }
     out
 }
@@ -492,11 +471,15 @@ mod tests {
         x.extend_from_slice(&0x28u32.to_le_bytes());
         let out = hints(&x, false, &plain);
         assert!(
-            out.contains(
-                "0x8..0x25: with 0x5c: \"Read me first, then the rest.\" (the byte at 0x3 is 0x5c too: the key?)"
-            ),
+            out.contains("0x8..0x25: with 0x5c: \"Read me first, then the rest.\" (the key is also the byte at 0x3)"),
             "{out}"
         );
         assert!(out.contains("0x30: u4le 0x28 → u2le 5, then \"notes\""), "{out}");
+        // Any language: Russian, in UTF-8.
+        let mut z = b"RU\x01\x6b\0\0\0\0".to_vec();
+        z.extend("Привет, мир: здесь ничего нет, правда.".as_bytes().iter().map(|b| b ^ 0x6b));
+        z.extend_from_slice(&[0, 0, 0, 0]);
+        let out = hints(&z, false, &plain);
+        assert!(out.contains("0x8..0x4b: with 0x6b: \"Привет, мир: здесь ничего нет, правда.\""), "{out}");
     }
 }

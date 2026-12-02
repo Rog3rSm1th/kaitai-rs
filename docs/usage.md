@@ -544,9 +544,12 @@ kaitai: rgb.png: parsing stopped (at offset 0x2a, after `chunks[1].type`): unexp
   unless there are more than 4 KiB of them in a row.
 - `hints FILE`: leads in a file no spec describes, each with its offset:
   strings with their length before them (u1, u2, u4; both readings when they
-  overlap), NUL-terminated and UTF-16 strings, numbers equal to the file size
-  (or up to 16 less) in its first 4 KiB or last 64 bytes, runs of one byte
-  (padding), and parts of high entropy (compressed or encrypted). Text found
+  overlap), NUL-terminated and UTF-16 strings, text xored with one byte
+  (when the key is also a byte of the header), numbers pointing exactly at
+  another lead (a footer at its index, a record at its data), numbers equal
+  to the file size (or up to 16 less) in its first 4 KiB or last 64 bytes,
+  runs of one byte (padding), and parts of high entropy (compressed or
+  encrypted). Text found
   inside high-entropy parts is left out, and so are dates (a third of random
   numbers read as one): only leads random data rarely gives.
 - `diff A B C...` (first 256 bytes; `-s`, `-l`): the files line by line, the
@@ -560,19 +563,23 @@ kaitai: rgb.png: parsing stopped (at offset 0x2a, after `chunks[1].type`): unexp
   UTF-8 and UTF-16 text, and the one-byte xor keys that give words:
 
 ```console
-$ kaitai peek -s 0x27 -l 8 log2.lgr
-8 bytes at 0x27: 5b 58 29 3f 39 28 3f 2e
+$ kaitai peek -s 4 -l 27 notes.bin
+27 bytes at 0x4: 2f 34 7a 2a 3f 2e 33 2e 7a 29 3f 39 28 3f 2e 7a 38 33 3f 34 7a 39 3b 39 32 99 f3
 numbers (from the first byte):
-  u1 91
-  u2le 22619   u2be 23384
-  u4le 1059674203 (as Unix time: 2003-07-31 17:56:43 UTC)   u4be 1532504383 (as Unix time: 2018-07-25 07:39:43 UTC)
   …
 text:
-  ASCII     "[X)?9(?."
-xor with one byte (keys giving mostly letters):
-  0x5a  "\x01\x02secret"  (score 75%)
+  ASCII     "/4z*?.3.z)?9(?.z83?4z9;92\x99ó"
+xor with one byte (keys giving text: printable, with spaces):
+  0x5a  "un petit secret bien caché"  (its most frequent byte as a space)
   …
 ```
+
+Text is told from other bytes without knowing its language: printable
+(ASCII or UTF-8), with spaces between words, and in `hints` half letters of
+any script, words without capitals inside, no repetition every few bytes
+(tables), and letters repeating as in a language. A single word is not told
+from other printable bytes: the key that makes the most frequent byte a
+space is marked, as it is the right one for most text.
 
 ### Scanning for embedded files
 

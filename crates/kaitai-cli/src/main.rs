@@ -10,6 +10,7 @@ mod identify;
 mod path;
 mod peek;
 mod render;
+mod text;
 
 use std::io::{IsTerminal, Write};
 use std::path::Path;

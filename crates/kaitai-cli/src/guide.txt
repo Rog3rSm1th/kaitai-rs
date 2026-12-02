@@ -34,8 +34,9 @@ their output is meant to be read by people and by programs alike.
    Gaps are where to look: padding, data the spec skips, or appended files.
      kaitai hints FILE              leads in raw bytes: strings with their
                                     length before them, NUL-terminated and
-                                    UTF-16 strings, the file size, padding,
-                                    compressed or encrypted parts
+                                    UTF-16 strings, xored text, numbers
+                                    pointing at them, the file size,
+                                    padding, compressed or encrypted parts
      kaitai diff A B C              samples of one format byte by byte: what
                                     is the same in all (magic, version),
                                     what differs (fields), size fields
