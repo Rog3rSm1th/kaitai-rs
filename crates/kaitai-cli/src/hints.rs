@@ -290,6 +290,21 @@ fn xored(d: &[u8], noise: &[std::ops::Range<usize>]) -> Vec<(std::ops::Range<usi
             while r.end < d.len() && ok(d[r.end], k) {
                 r.end += 1;
             }
+            // Bytes above 0x7f are text only as well-formed UTF-8: the
+            // longest well-formed part.
+            let dec = decode(&d[r.clone()], k);
+            let (mut part, mut at) = (0..0, 0);
+            while at < dec.len() {
+                let (len, skip) = match std::str::from_utf8(&dec[at..]) {
+                    Ok(_) => (dec.len() - at, dec.len() - at),
+                    Err(e) => (e.valid_up_to(), e.valid_up_to() + e.error_len().unwrap_or(1)),
+                };
+                if len > part.len() {
+                    part = at..at + len;
+                }
+                at += skip.max(1);
+            }
+            r = r.start + part.start..r.start + part.end;
             // From the first word of two letters to the last (and the sign
             // ending it): around the text, bytes decode to signs as often.
             // Zeros around it decode to the key: not letters. A word: 3
@@ -305,6 +320,16 @@ fn xored(d: &[u8], noise: &[std::ops::Range<usize>]) -> Vec<(std::ops::Range<usi
             };
             while r.start + 3 <= r.end && !word(r.start) {
                 r.start += 1;
+            }
+            // A short first word (`Le chat`): after a byte that is not text.
+            let short = (1..=2).find(|&n| {
+                r.start > n
+                    && d[r.start - 1] ^ k == b' '
+                    && (r.start - 1 - n..r.start - 1).all(letter)
+                    && (r.start - 1 - n == 0 || !(d[r.start - 2 - n] ^ k).is_ascii_alphanumeric())
+            });
+            if let Some(n) = short {
+                r.start -= n + 1;
             }
             while r.end >= r.start + 3 && !word(r.end - 3) {
                 r.end -= 1;
@@ -326,7 +351,13 @@ fn xored(d: &[u8], noise: &[std::ops::Range<usize>]) -> Vec<(std::ops::Range<usi
             );
             Some((r, k, line))
         })
-        .collect()
+        // The same text found twice (windows of another key between).
+        .fold(Vec::new(), |mut out: Vec<(std::ops::Range<usize>, u8, String)>, x| {
+            if !out.iter().any(|(r, k, _)| *k == x.1 && r.start < x.0.end && x.0.start < r.end) {
+                out.push(x);
+            }
+            out
+        })
 }
 
 /// u4 (le or be), in the first 256 bytes, the last 32 or just after a
