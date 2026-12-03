@@ -159,6 +159,36 @@ export const tests = [
     },
   },
   {
+    name: 'bookmarks: named bytes, kept for the file',
+    async test({ run, eq }, page) {
+      const reload = async () => {
+        await run(`window.old = true; location.reload()`).catch(() => {});
+        await new Promise((r) => setTimeout(r, 300));
+        for (let i = 0; i < 100 && !(await page.run(`return !window.old && typeof ready === 'function' && ready()`).catch(() => false)); i++) await new Promise((r) => setTimeout(r, 100));
+      };
+      await run(`setRange([0x10, 0x17]); $('nf-name').value = 'dims'; $('nf-mark').click()`);
+      await eq(`state.marks`, [{ a: 16, b: 24, name: 'dims' }]);
+      await eq(`$('marks-toggle').textContent`, '1 bookmark ▾');
+      await eq(`[...hex.querySelectorAll('.b.mk')].map((e) => e.title)`, Array(8).fill('dims'));
+      // Kept by the browser, for this file.
+      await reload();
+      await eq(`state.file?.name === 'sample.png' && state.marks`, [{ a: 16, b: 24, name: 'dims' }]);
+      // Selected from the list: renamed with the same button.
+      await run(`$('marks-toggle').click(); $('marks').querySelector('.item').click()`);
+      await eq(`[state.range, $('nf-name').value]`, [[16, 24], 'dims']);
+      await run(`$('nf-name').value = 'size'; $('nf-mark').click()`);
+      await eq(`state.marks.map((m) => m.name)`, ['size']);
+      // Another file has its own.
+      await run(`loadFile('other.bin', new Uint8Array(64))`);
+      await eq(`[state.marks.length, $('marks-toggle').hidden]`, [0, true]);
+      await run(`loadFile('sample.png', samplePng())`);
+      await eq(`state.marks.map((m) => m.name)`, ['size']);
+      // Removed: forgotten.
+      await run(`$('marks').hidden = false; showMarks(); $('marks').querySelector('button').click()`);
+      await eq(`[state.marks.length, localStorage.getItem('kaitai-rs:marks:' + state.fileKey), hex.querySelectorAll('.mk').length]`, [0, null, 0]);
+    },
+  },
+  {
     name: 'coverage and gaps',
     async test({ run, eq }) {
       await run(setSpec(PARTIAL));

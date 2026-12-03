@@ -11,6 +11,9 @@
   (its type and id).
 - Web IDE: an integer whose value falls in the file can be followed as an
   offset (from the file's start or its struct's), and back.
+- Web IDE: bookmarks, named byte ranges kept by the browser for the file:
+  marked in the hex view and on the strip, listed under it, renamed, made
+  fields. The selected item of the lists under the strip stays readable.
 
 ## 0.1.4
 

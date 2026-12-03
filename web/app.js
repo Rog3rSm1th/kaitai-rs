@@ -36,6 +36,11 @@ const state = {
   /// Where parsing stopped: { type, id, error, sym } (`sym`: the declaration
   /// of the field in the spec, from its outline, when found).
   stop: null,
+  /// Named byte ranges of the file: [{ a, b, name }], sorted by `a`, kept by
+  /// the browser under `fileKey` (see bookmarks).
+  marks: [],
+  fileKey: null,
+  markSel: null,
   /// Nodes selected before following offsets (see offsetLinks).
   jumps: [],
   /// Fields matching the tree's search box: { paths, set, within, i } (see
@@ -151,6 +156,7 @@ async function loadFile(name, bytes, format, parent) {
   state.hintSel = null;
   $('hints').hidden = true;
   showHints();
+  loadMarks();
   state.undo = [];
   state.edited = new Uint8Array(bytes.length);
   state.nibble = null;
@@ -1287,6 +1293,8 @@ function renderHex(reset) {
   const hit = state.hit;
   const gap = state.gap;
   const fr = state.foundRange;
+  // Those that can be on the rows shown.
+  const marks = state.marks.filter((m) => m.b > first * PER_ROW && m.a < last * PER_ROW);
   const cls = (i) => {
     if (range && range[0] <= i && i < range[1]) return ' rng';
     if (i === state.cursor) return state.errorAt === i ? ' bad cur' : ' cur';
@@ -1313,12 +1321,14 @@ function renderHex(reset) {
         h += '<span class="b">  </span>';
         continue;
       }
-      const c = cls(i);
+      const mark = marks.find((m) => m.a <= i && i < m.b);
+      const c = cls(i) + (mark ? ' mk' : '');
+      const title = mark ? ` title="${esc(mark.name).replace(/"/g, '&quot;')}"` : '';
       const b = bytes[i];
       const shown = i === state.cursor && state.nibble !== null ? state.nibble.toString(16) + '_' : HEX[b];
-      h += `<span class="b${c}" data-o="${i}">${shown}</span>`;
+      h += `<span class="b${c}" data-o="${i}"${title}>${shown}</span>`;
       const ch = b >= 0x20 && b < 0x7f ? String.fromCharCode(b) : '·';
-      a += `<span class="c${c}" data-o="${i}">${ch === '<' ? '&lt;' : ch === '&' ? '&amp;' : ch}</span>`;
+      a += `<span class="c${c}" data-o="${i}"${title}>${ch === '<' ? '&lt;' : ch === '&' ? '&amp;' : ch}</span>`;
     }
     html.push(h + `<span class="asc">${a}</span></div>`);
   }
@@ -1845,6 +1855,111 @@ async function openFound(f) {
   await loadFile(name, bytes, format, parent);
 }
 
+// ---------- bookmarks ----------
+
+const MARKS = 'kaitai-rs:marks:';
+
+/// What the bookmarks of a file are kept under: its length and a hash of its
+/// bytes (all of them up to 16 MB, else samples), as it was opened.
+function fileKey(bytes) {
+  let h = 0x811c9dc5;
+  const step = bytes.length <= 1 << 24 ? 1 : Math.ceil(bytes.length / (1 << 24));
+  for (let i = 0; i < bytes.length; i += step) h = Math.imul(h ^ bytes[i], 0x01000193);
+  return `${bytes.length}:${(h >>> 0).toString(16)}`;
+}
+
+function loadMarks() {
+  state.fileKey = fileKey(state.file.bytes);
+  state.markSel = null;
+  try {
+    const saved = JSON.parse(localStorage.getItem(MARKS + state.fileKey));
+    state.marks = Array.isArray(saved) ? saved.filter((m) => m.a < m.b && m.b <= state.file.bytes.length) : [];
+  } catch {
+    state.marks = [];
+  }
+  showMarks();
+}
+
+function saveMarks() {
+  const key = MARKS + state.fileKey;
+  try {
+    state.marks.length ? localStorage.setItem(key, JSON.stringify(state.marks)) : localStorage.removeItem(key);
+  } catch {
+    toast('The browser does not keep the bookmarks (storage is full or off)');
+  }
+  showMarks();
+  renderHex(false);
+  drawOverview();
+}
+
+/// Names the bytes `a..b`: a new bookmark, or a new name for that range.
+function addMark(a, b, name) {
+  name = name.trim() || `0x${a.toString(16)}`;
+  const same = state.marks.find((m) => m.a === a && m.b === b);
+  if (same) same.name = name;
+  else state.marks.push({ a, b, name });
+  state.marks.sort((x, y) => x.a - y.a || x.b - y.b);
+  state.markSel = same || state.marks.find((m) => m.a === a && m.b === b);
+  saveMarks();
+}
+
+function removeMark(m) {
+  state.marks = state.marks.filter((x) => x !== m);
+  if (state.markSel === m) state.markSel = null;
+  saveMarks();
+}
+
+function showMarks() {
+  const list = $('marks');
+  const toggle = $('marks-toggle');
+  const n = state.marks.length;
+  toggle.hidden = !n;
+  toggle.textContent = `${n} bookmark${n === 1 ? '' : 's'} ${list.hidden ? '▸' : '▾'}`;
+  if (!n) list.hidden = true;
+  list.textContent = '';
+  for (const m of state.marks) {
+    const item = el('div', 'item' + (m === state.markSel ? ' on' : ''));
+    item.append(el('span', 'off', '0x' + m.a.toString(16)), el('span', 'id', m.name), el('span', 'what', size(m.b - m.a)));
+    item.title = `${m.name}: 0x${m.a.toString(16)}–0x${m.b.toString(16)}\nClick: select these bytes (rename with Bookmark, or Add field)`;
+    const del = el('button', '', '✕');
+    del.title = 'Remove this bookmark';
+    del.setAttribute('aria-label', `Remove the bookmark ${m.name}`);
+    del.onclick = (e) => {
+      e.stopPropagation();
+      removeMark(m);
+    };
+    item.append(del);
+    item.onclick = () => selectMark(m);
+    list.append(item);
+  }
+}
+
+/// Selects the bytes of a bookmark, its name ready to rename it or to make
+/// a field of them.
+function selectMark(m) {
+  state.markSel = m;
+  state.gap = null;
+  state.foundRange = null;
+  state.cursor = m.a;
+  scrollHexTo(m.a);
+  inspect();
+  setRange([m.a, m.b - 1]);
+  $('nf-name').value = m.name;
+  showMarks();
+}
+
+$('nf-mark').addEventListener('click', () => {
+  if (!state.range) return;
+  const [a, b] = state.range;
+  addMark(a, b, $('nf-name').value);
+  $('marks').hidden = false;
+  showMarks();
+});
+$('marks-toggle').addEventListener('click', () => {
+  $('marks').hidden = !$('marks').hidden;
+  showMarks();
+});
+
 // ---------- hints: leads for bytes no spec describes ----------
 
 async function loadHints() {
@@ -2032,6 +2147,12 @@ function drawOverview() {
     const x0 = Math.floor((f.offset / n) * w);
     const x1 = Math.max(x0 + dot, Math.floor(((f.offset + f.len) / n) * w));
     g.fillRect(x0, covH + Math.round(dpr), x1 - x0, dot);
+  }
+  // Bookmarks: a line over their bytes.
+  for (const m of state.marks) {
+    const x0 = Math.floor((m.a / n) * w);
+    const x1 = Math.max(x0 + dot, Math.floor((m.b / n) * w));
+    g.fillRect(x0, 0, x1 - x0, dot);
   }
   // Entropy lane: 0 to 8 bits per byte.
   const top = covH + Math.round(4 * dpr);

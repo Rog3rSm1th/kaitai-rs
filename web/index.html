@@ -84,7 +84,7 @@ body::before {
 * { font-variant-ligatures: none !important; }
 button, .toggle, .chip, .panel > h2, #star, .empty strong { text-transform: lowercase; }
 /* Names of chunks and the like. */
-#fix, #found-toggle, #hints-toggle { text-transform: none; }
+#fix, #found-toggle, #hints-toggle, #marks-toggle { text-transform: none; }
 button, select {
   font: inherit;
   font-size: 13px;
@@ -386,15 +386,20 @@ button:disabled { opacity: 0.4; cursor: default; }
 .k-ent { background: var(--entropy); }
 button.link { border: 0; font: inherit; }
 #hex:focus { outline: none; }
+.mk { box-shadow: inset 0 2px var(--text); }
 .edited { font-weight: 700; color: var(--ok); box-shadow: inset 0 -2px var(--ok); }
 .gapb { background: var(--error-soft); }
 .foundb { background: var(--band-4); }
-#found, #hints { max-height: 132px; overflow: auto; margin: 2px 0 4px; border: 1px solid var(--border); background: var(--panel); font: 11.5px/22px var(--mono); }
+#found, #hints, #marks { max-height: 132px; overflow: auto; margin: 2px 0 4px; border: 1px solid var(--border); background: var(--panel); font: 11.5px/22px var(--mono); }
 #hints { max-height: 220px; }
-#found .item, #hints .item { display: flex; gap: 10px; padding: 0 8px; cursor: pointer; white-space: nowrap; }
-#found .item:hover, #hints .item:hover { background: var(--row-hover); }
-#found .item.on, #hints .item.on { background: var(--accent-soft); color: var(--accent-text); }
-#found .off, #hints .off { margin: 0; min-width: 76px; }
+#found .item, #hints .item, #marks .item { display: flex; gap: 10px; padding: 0 8px; cursor: pointer; white-space: nowrap; }
+#found .item:hover, #hints .item:hover, #marks .item:hover { background: var(--row-hover); }
+#found .item.on, #hints .item.on, #marks .item.on { background: var(--accent-soft); color: var(--accent-text); }
+#found .off, #hints .off, #marks .off { margin: 0; min-width: 76px; }
+#marks .id { color: var(--name); font-weight: 700; overflow: hidden; text-overflow: ellipsis; }
+#marks .what { color: var(--muted); flex: 1; }
+#marks button { font: 11px var(--mono); padding: 0 6px; line-height: 18px; margin: 2px 0; }
+#found .item.on > span, #hints .item.on > span, #marks .item.on > span { color: inherit; }
 #hints .head { padding: 0 8px; color: var(--muted); font-weight: 700; }
 #hints .what { overflow: hidden; text-overflow: ellipsis; }
 #hints .note { padding: 0 8px; color: var(--muted); }
@@ -538,9 +543,11 @@ body.dragging main { outline: 1px dashed var(--accent); outline-offset: -6px; bo
       </div>
       <div class="ov-info"><span id="ov-cov"></span><button class="link" id="ov-next" hidden>next gap ›</button>
         <button class="link" id="found-toggle" hidden></button>
+        <button class="link" id="marks-toggle" hidden></button>
         <button class="link" id="hints-toggle" title="Leads for bytes no spec describes: strings, sizes, offsets, padding">hints ▸</button>
         <span class="ov-key"><i class="k-cov"></i>fields <i class="k-gap"></i>undescribed <i class="k-ent"></i>entropy</span></div>
       <div id="found" hidden></div>
+      <div id="marks" hidden></div>
       <div id="hints" hidden></div>
     </div>
     <div class="body" id="hex" tabindex="0" title="Click a byte; type hex digits to overwrite it, arrows to move; drag or Shift to select bytes and make a field of them">
@@ -552,6 +559,7 @@ body.dragging main { outline: 1px dashed var(--accent); outline-offset: -6px; bo
       <input id="nf-name" aria-label="Field name" spellcheck="false" autocomplete="off" size="14">
       <select id="nf-type" aria-label="Field type"></select>
       <button type="submit">Add field</button>
+      <button type="button" id="nf-mark" title="Name these bytes; bookmarks are kept for this file">Bookmark</button>
       <button type="button" class="ghost" id="nf-cancel" aria-label="Clear the selection">✕</button>
     </form>
     <div id="inspector" aria-label="Data inspector"></div>

@@ -728,6 +728,13 @@ too), it goes at the end of the top-level `seq`; elsewhere it is an instance
 with a `pos`. The spec only changes if the new field reads these bytes.
 Sections must be in block style (one field per line, not `[{…}]`).
 
+**Bookmarks**: with bytes selected, *Bookmark* names them (with the name in
+the box). Bookmarked bytes have a line over them in the hex view (their name
+on hover) and on the strip; *N bookmarks*, under the strip, lists them: click
+one to select its bytes, then *Bookmark* again to rename it or *Add field* to
+make it a field; ✕ removes it. The browser keeps them for the file (known by
+its length and bytes as opened), not the file itself.
+
 **Hints**: *hints*, above the hex view (or in the tree when the format is
 not recognized), lists the leads of [`kaitai hints`](#kaitai-what-files-are) in the file:
 strings with their length, NUL-terminated and UTF-16 strings, text xored
