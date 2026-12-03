@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.1.4
+
+The Web IDE for files no spec describes yet, and for writing specs: the
+spec typed is kept, the tree and the spec are linked, the leads of
+`kaitai hints` are bytes to select; a lighter, finer landscape and a little
+more contrast. The `kaitai` CLI has two helps. `kaitai-lsp` gains
+`outline`; `kaitai-formats` gains `hints` and `text`.
 
 - Web IDE: the last spec typed is kept by the browser and the page opens on
   it next time, instead of the sample (*Reset* forgets it). A spec written or
@@ -16,6 +22,9 @@
   one, ready to be made a field. `kaitai_formats::hints` returns them, each
   with its kind and byte range (`kaitai hints` prints the same text as
   before), and `kaitai_formats::text` the text heuristics they use.
+- Web IDE: the landscape behind the panels is dithered again with 1-pixel
+  dots and a third of the ink, shown unscaled (no thick patches); inks and
+  borders have a little more contrast.
 - Two helps: `kaitai --help` is short (the main commands, with examples) and
   `kaitai <command> --help` shows one command; `kaitai agent` is the reference
   for AI agents: every command and option, what to run when, output formats,

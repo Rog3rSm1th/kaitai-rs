@@ -17,17 +17,17 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 rust-version = "1.77"
 repository = "https://github.com/Rog3rSm1th/kaitai-rs"
 
 [workspace.dependencies]
-kaitai-rt = { path = "crates/kaitai-rt", version = "=0.1.3" }
-kaitai-ksy = { path = "crates/kaitai-ksy", version = "=0.1.3" }
-kaitai-expr = { path = "crates/kaitai-expr", version = "=0.1.3" }
-kaitai-codegen = { path = "crates/kaitai-codegen", version = "=0.1.3" }
+kaitai-rt = { path = "crates/kaitai-rt", version = "=0.1.4" }
+kaitai-ksy = { path = "crates/kaitai-ksy", version = "=0.1.4" }
+kaitai-expr = { path = "crates/kaitai-expr", version = "=0.1.4" }
+kaitai-codegen = { path = "crates/kaitai-codegen", version = "=0.1.4" }
 serde = { version = "1", features = ["derive"] }
 serde_yaml = "0.9"
 indexmap = { version = "2", features = ["serde"] }
