@@ -766,6 +766,14 @@ are compared by position: an element added at the start makes the next ones
 differ. Trees are limited (2000 elements of a list): it says when only a part
 is compared.
 
+**Files of one's own**: *+ file*, in the spec's header, adds a `.ksy` file
+that specs import by its id (`meta: {imports: [common]}` finds the file whose
+`meta/id` is `common`), from any spec, gallery ones included. Tabs over the
+editor go from the spec to the files; editing a file parses the file opened
+again with the spec. A file is named after its id, and ✕ on its tab removes
+it. The browser keeps them, as it keeps the spec typed; *Share* links to the
+spec only.
+
 *Show Rust code*, in the header (off by default), adds a tab next to the spec with the
 Rust parser generated for it, compiled in the browser with the default
 options: the same code as `ksc-rs spec.ksy`. It follows the edits; when the

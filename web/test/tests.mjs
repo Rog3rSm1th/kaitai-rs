@@ -227,6 +227,45 @@ export const tests = [
     },
   },
   {
+    name: 'specs import files of ones own',
+    async test({ run, eq }, page) {
+      const reload = async () => {
+        await run(`window.old = true; location.reload()`).catch(() => {});
+        await new Promise((r) => setTimeout(r, 300));
+        for (let i = 0; i < 100 && !(await page.run(`return !window.old && typeof ready === 'function' && ready()`).catch(() => false)); i++) await new Promise((r) => setTimeout(r, 100));
+      };
+      const MAIN = 'meta: {id: main, imports: [common]}\nseq:\n  - {id: head, type: common}\n';
+      await run(`$('new').click()`);
+      await run(setSpec(MAIN));
+      await eq(`$('spec-status').className`, 'err');
+      // A file of one's own: shown, imported by its id.
+      await run(`$('add-file').click()`);
+      await eq(`[...$('files').querySelectorAll('[role=tab]')].map((t) => [t.firstChild.textContent, t.getAttribute('aria-selected')])`, [['main.ksy', 'false'], ['common.ksy', 'true']]);
+      await eq(`state.tree?.f[0].node.t`, 'common');
+      await eq(`ksy.value.includes('id: common')`, true);
+      // Edited: the spec parses again with it.
+      await run(setSpec('meta: {id: common, endian: be}\nseq:\n  - {id: magic, size: 4}\n  - {id: rest, size: 4}\n'));
+      await eq(`state.tree?.f[0].node.f.map((f) => f.name)`, ['magic', 'rest']);
+      // Renamed: no longer found.
+      await run(setSpec('meta: {id: other}\n'));
+      await eq(`[$('spec-status').className, $('files').textContent.includes('other.ksy')]`, ['err', true]);
+      await run(setSpec('meta: {id: common, endian: be}\nseq:\n  - {id: magic, size: 4}\n'));
+      await eq(`$('spec-status').className !== 'err' && state.tree?.f[0].node.f.length`, 1);
+      // Back to the spec: the editor shows it, the fields from bytes go there.
+      await run(`$('files').querySelector('[role=tab]').click()`);
+      await eq(`[ksy.value, state.active]`, [MAIN, -1]);
+      // Kept by the browser, with the spec.
+      await reload();
+      await eq(`[state.extra.length, fileId(state.extra[0].text), ksy.value]`, [1, 'common', MAIN]);
+      await run(`loadFile('sample.png', samplePng())`);
+      await eq(`state.tree?.f[0].node.t`, 'common');
+      // Removed: forgotten.
+      await run(`window.confirm = () => true; $('files').querySelector('.close').click()`);
+      await eq(`[state.extra.length, $('files').hidden, localStorage.getItem('kaitai-rs-files')]`, [0, true, null]);
+      await eq(`$('spec-status').className`, 'err');
+    },
+  },
+  {
     name: 'coverage and gaps',
     async test({ run, eq }) {
       await run(setSpec(PARTIAL));

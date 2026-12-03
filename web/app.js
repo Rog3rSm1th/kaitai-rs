@@ -40,6 +40,12 @@ const state = {
   /// the browser under `fileKey` (see bookmarks).
   marks: [],
   fileKey: null,
+  /// The user's own .ksy files, importable by their id: [{ text }]; the one
+  /// in the editor (-1: the spec itself), and the spec meanwhile (see
+  /// spec files).
+  extra: [],
+  active: -1,
+  mainText: '',
   /// Bytes typed in the hex view are inserted (see setInsert).
   insert: false,
   markSel: null,
@@ -224,6 +230,13 @@ const ksy = $('ksy');
 let editTimer = 0;
 
 function setEditor(text) {
+  // The spec, not one of the files it imports.
+  if (state.active >= 0) {
+    state.extra[state.active].text = ksy.value;
+    saveFiles();
+    state.active = -1;
+    ksy.value = state.mainText;
+  }
   // The same spec again (the file was edited): stay where the reader is.
   if (ksy.value !== text) {
     state.def = null;
@@ -233,6 +246,7 @@ function setEditor(text) {
   }
   highlight(null);
   rustChanged();
+  showFiles();
 }
 
 ksy.addEventListener('input', () => {
@@ -241,6 +255,18 @@ ksy.addEventListener('input', () => {
   rustChanged();
   hideHover();
   if (document.activeElement === ksy) suggest();
+  if (state.active >= 0) state.extra[state.active].text = ksy.value;
+  showFiles();
+  if (state.active >= 0) {
+    // A file the spec imports: the spec parses again with it.
+    clearTimeout(editTimer);
+    editTimer = setTimeout(async () => {
+      saveFiles();
+      await syncFiles();
+      runSpec();
+    }, 250);
+    return;
+  }
   setMode(state.ksy.original === null ? 'custom' : 'live');
   clearTimeout(editTimer);
   editTimer = setTimeout(runSpec, 250);
@@ -258,7 +284,7 @@ const draft = {
     clearTimeout(draft.timer);
     draft.timer = 0;
     const path = state.ksy.original === null ? '' : state.ksy.path;
-    const value = JSON.stringify({ text: ksy.value, path, name: $('spec-name').textContent });
+    const value = JSON.stringify({ text: mainSpec(), path, name: $('spec-name').textContent });
     try {
       localStorage.setItem(draft.KEY, value);
     } catch {}
@@ -305,19 +331,121 @@ $('new').addEventListener('click', () => {
   runSpec();
 });
 
+// ---------- spec files: imports of one's own ----------
+
+const FILES = 'kaitai-rs-files';
+/// What a file is imported by, and named after: its `meta/id` (block or flow
+/// style).
+const fileId = (text) =>
+  (/^meta:\s*\{[^}]*?\bid:\s*([A-Za-z0-9_]+)/m.exec(text) || /^meta:[ \t]*(?:#.*)?\n(?:(?:[ \t]+.*|[ \t]*)\n)*?[ \t]+id:\s*([A-Za-z0-9_]+)/m.exec(text))?.[1] ||
+  'unnamed';
+/// The spec that parses the file, whichever file the editor shows.
+const mainSpec = () => (state.active < 0 ? ksy.value : state.mainText);
+
+/// Gives the files to the parsers, as `/user/<id>.ksy`.
+function syncFiles() {
+  const files = {};
+  for (const f of state.extra) files[`${fileId(f.text)}.ksy`] = f.text;
+  return call({ type: 'files', files });
+}
+
+/// Kept by the browser, like the spec typed.
+function saveFiles() {
+  try {
+    state.extra.length ? localStorage.setItem(FILES, JSON.stringify(state.extra.map((f) => f.text))) : localStorage.removeItem(FILES);
+  } catch {}
+}
+
+function loadFiles() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(FILES));
+    state.extra = Array.isArray(saved) ? saved.filter((t) => typeof t === 'string').map((text) => ({ text })) : [];
+  } catch {
+    state.extra = [];
+  }
+  showFiles();
+  return syncFiles();
+}
+
+function showFiles() {
+  const bar = $('files');
+  bar.hidden = !state.extra.length;
+  if (bar.hidden) return;
+  bar.textContent = '';
+  const tab = (label, i) => {
+    const b = el('button', '', label);
+    b.setAttribute('role', 'tab');
+    b.setAttribute('aria-selected', String(state.active === i));
+    b.onclick = () => selectFile(i);
+    bar.append(b);
+    return b;
+  };
+  tab(`${fileId(mainSpec())}.ksy`, -1).title = 'The spec that parses the file';
+  state.extra.forEach((f, i) => {
+    const b = tab(`${fileId(f.text)}.ksy`, i);
+    b.title = `Imported by its id: meta/imports: [${fileId(f.text)}]`;
+    const x = el('span', 'close', '✕');
+    x.title = 'Remove this file';
+    x.onclick = (e) => {
+      e.stopPropagation();
+      removeFile(i);
+    };
+    b.append(x);
+  });
+}
+
+/// Shows file `i` in the editor (-1: the spec itself).
+function selectFile(i) {
+  if (i === state.active) return;
+  if (state.active < 0) state.mainText = ksy.value;
+  else state.extra[state.active].text = ksy.value;
+  state.active = i;
+  state.def = null;
+  ksy.value = i < 0 ? state.mainText : state.extra[i].text;
+  ksy.setSelectionRange(0, 0);
+  $('spec-body').scrollTop = 0;
+  highlight(null);
+  showFiles();
+}
+
+async function addFile() {
+  const ids = new Set([fileId(mainSpec()), ...state.extra.map((f) => fileId(f.text))]);
+  let id = 'common';
+  for (let k = 2; ids.has(id); k++) id = `common${k}`;
+  state.extra.push({ text: `meta:\n  id: ${id}\n  endian: le\nseq:\n  - id: value\n    type: u4\n` });
+  saveFiles();
+  await syncFiles();
+  selectFile(state.extra.length - 1);
+  runSpec();
+  toast(`The spec imports it with meta/imports: [${id}]; its id is its name`);
+}
+
+async function removeFile(i) {
+  if (!confirm(`Remove ${fileId(state.extra[i].text)}.ksy?`)) return;
+  if (state.active === i) selectFile(-1);
+  if (state.active > i) state.active--;
+  state.extra.splice(i, 1);
+  saveFiles();
+  showFiles();
+  await syncFiles();
+  runSpec();
+}
+
+$('add-file').addEventListener('click', addFile);
+
 /// Parses the file with the spec in the editor (interpreter).
 async function runSpec() {
   if (!state.file) {
     setSpecStatus('', 'Open a file to parse it with this spec.');
     return;
   }
-  if (state.ksy.original !== null && ksy.value === state.ksy.original) {
+  if (state.ksy.original !== null && mainSpec() === state.ksy.original) {
     setMode('gallery');
     return detect();
   }
   const run = ++state.run;
   const t0 = performance.now();
-  const r = await call({ type: 'interpret', ksy: ksy.value, path: state.ksy.path, instances: $('instances').checked });
+  const r = await call({ type: 'interpret', ksy: mainSpec(), path: state.ksy.path, instances: $('instances').checked });
   if (run !== state.run) return;
   const ms = Math.round(performance.now() - t0);
   state.stop = null;
@@ -422,13 +550,14 @@ async function unpackSpec(packed) {
 }
 
 $('share').addEventListener('click', async () => {
-  const url = `${location.origin}${location.pathname}#ksy=${await packSpec(ksy.value)}`;
+  const url = `${location.origin}${location.pathname}#ksy=${await packSpec(mainSpec())}`;
   history.replaceState(null, '', url);
+  const what = state.extra.length ? 'the spec, not the file nor the files it imports' : 'the spec, not the file';
   try {
     await navigator.clipboard.writeText(url);
-    toast('Link copied: it contains the spec, not the file');
+    toast(`Link copied: it contains ${what}`);
   } catch {
-    toast('Link in the address bar: it contains the spec, not the file');
+    toast(`Link in the address bar: it contains ${what}`);
   }
 });
 
@@ -743,10 +872,10 @@ function rustChanged() {
 }
 
 async function compileRust() {
-  const key = JSON.stringify([state.ksy.path, ksy.value]);
+  const key = JSON.stringify([state.ksy.path, mainSpec(), state.extra.map((f) => f.text)]);
   if (key === rust.key) return;
   const run = ++rust.run;
-  if (!ksy.value.trim()) {
+  if (!mainSpec().trim()) {
     rust.key = key;
     return showRust('', 'No spec yet');
   }
@@ -754,7 +883,7 @@ async function compileRust() {
   rust.key = null;
   $('rust-info').textContent = 'Compiling…';
   const t0 = performance.now();
-  const r = await call({ type: 'compile', ksy: ksy.value, path: state.ksy.path });
+  const r = await call({ type: 'compile', ksy: mainSpec(), path: state.ksy.path });
   if (run !== rust.run) return;
   rust.key = key;
   const error = r.crash ? `The compiler crashed (${r.crash}).` : r.spec_error;
@@ -1453,7 +1582,7 @@ function fieldTypes(bytes) {
   const raw = ['bytes', [`size: ${n}`]];
   const out = [];
   if ([1, 2, 4, 8].includes(n)) {
-    const spec = /^\s*endian:\s*(le|be)\b/m.exec(ksy.value)?.[1];
+    const spec = /^\s*endian:\s*(le|be)\b/m.exec(mainSpec())?.[1];
     const dv = new DataView(bytes.buffer, bytes.byteOffset, n);
     const read = (t, le) => dv[`get${n === 8 && t !== 'f' ? 'Big' : ''}${{ u: 'Uint', s: 'Int', f: 'Float' }[t]}${n * 8}`](0, le);
     // Without a default order, the one that gives the smallest number.
@@ -1511,6 +1640,7 @@ async function addField(name, keys) {
   }
   candidates.push(['instances', [`${name}:`, `  pos: 0x${a.toString(16)}`, ...keys.map((l) => `  ${l}`)]]);
   let why = 'this spec cannot be extended here (its sections must be in block style)';
+  selectFile(-1);
   for (const [section, lines] of candidates) {
     const text = insertField(ksy.value, section, lines);
     if (!text) continue;
@@ -1630,10 +1760,10 @@ const partial = (n) => n.k === 'truncated' || n.k === 'more' || children(n).some
 async function compareWith(name, data) {
   const inst = $('instances').checked;
   const file = state.file;
-  const gallery = state.ksy.original !== null && ksy.value === state.ksy.original;
+  const gallery = state.ksy.original !== null && mainSpec() === state.ksy.original;
   const message = gallery
     ? { type: 'parse', format: state.format.id, instances: inst }
-    : { type: 'interpret', ksy: ksy.value, path: state.ksy.path, instances: inst };
+    : { type: 'interpret', ksy: mainSpec(), path: state.ksy.path, instances: inst };
   const r = await call({ type: 'other', data, name, message });
   if (state.file !== file || !state.tree) return;
   if (!r.tree) return toast(`${name} cannot be parsed: ${r.crash || r.spec_error || r.tried?.[0]?.error || r.error}`);
@@ -1845,7 +1975,7 @@ async function reparse() {
   await call({ type: 'data', data: state.file.bytes, name: state.file.name });
   state.hints = null;
   if (!$('hints').hidden) loadHints();
-  if (state.ksy.original !== null && ksy.value === state.ksy.original) await detect(state.format?.id);
+  if (state.ksy.original !== null && mainSpec() === state.ksy.original) await detect(state.format?.id);
   else await runSpec();
   // Where the cursor is now (it moves while typing), not where selecting the
   // field again puts it.
@@ -2534,7 +2664,7 @@ $('file').addEventListener('change', async (e) => {
   if (f) loadFile(f.name, new Uint8Array(await f.arrayBuffer()));
 });
 $('format').addEventListener('change', () => detect());
-$('instances').addEventListener('change', () => (state.ksy.original !== null && ksy.value === state.ksy.original ? detect() : runSpec()));
+$('instances').addEventListener('change', () => (state.ksy.original !== null && mainSpec() === state.ksy.original ? detect() : runSpec()));
 document.addEventListener('dragover', (e) => {
   e.preventDefault();
   document.body.classList.add('dragging');
@@ -2604,7 +2734,7 @@ async function openSample() {
   const file = state.file;
   await loaded;
   // Unless something else was opened, selected or edited meanwhile.
-  if (state.file !== file || !state.tree || state.format?.id !== 'png' || ksy.value !== state.ksy.original) return;
+  if (state.file !== file || !state.tree || state.format?.id !== 'png' || mainSpec() !== state.ksy.original) return;
   setSpecStatus('ok', 'Sample file: edit this spec, change a value in the structure, or open your own file (nothing is uploaded).');
   $('found').hidden = false;
   showFound();
@@ -2624,8 +2754,10 @@ async function restoreDraft(saved) {
   setSpecStatus('', 'Your last spec, kept by this browser: open a file to parse it.');
 }
 
-// At startup: the file of `?url=<file>`, nothing with a shared spec
-// (`#ksy=…`), else the last spec typed here, else the sample.
+// At startup: the files of one's own first (the parsers need them), then the
+// file of `?url=<file>`, nothing with a shared spec (`#ksy=…`), else the last
+// spec typed here, else the sample.
+loadFiles();
 const params = new URLSearchParams(location.search);
 const startUrl = params.get('url');
 if (startUrl) {

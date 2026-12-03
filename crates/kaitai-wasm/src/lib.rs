@@ -302,13 +302,41 @@ unsafe fn slice<'a>(p: *const u8, n: usize) -> &'a [u8] {
     }
 }
 
+/// Where the user's own files are (see [`set_files`]).
+const USER: &str = "/user";
+
 thread_local! {
-    /// The gallery, for imports.
-    static OPTIONS: kaitai_codegen::Options = kaitai_codegen::Options {
-        import_paths: vec!["/gallery".into()],
+    /// The gallery and the user's files, for imports.
+    static OPTIONS: RefCell<kaitai_codegen::Options> = RefCell::new(kaitai_codegen::Options {
+        import_paths: vec!["/gallery".into(), USER.into()],
         files: kaitai_formats::gallery_files(),
         ..Default::default()
-    };
+    });
+}
+
+/// Sets the user's own `.ksy` files, importable by name from any spec
+/// (`imports: [common]` finds `/user/common.ksy`): `files` is pairs of name
+/// and source, each followed by a NUL. They replace those set before.
+pub fn set_files(files: &str) {
+    let mut parts = files.split('\0');
+    OPTIONS.with(|o| {
+        let mut o = o.borrow_mut();
+        o.files.retain(|p, _| !p.starts_with(USER));
+        while let (Some(name), Some(src)) = (parts.next(), parts.next()) {
+            if !name.is_empty() {
+                o.files.insert(std::path::Path::new(USER).join(name), src.to_string());
+            }
+        }
+    });
+}
+
+/// See [`set_files`].
+///
+/// # Safety
+/// The pointer must be valid for its length.
+#[no_mangle]
+pub unsafe extern "C" fn kaitai_set_files(files: *const u8, len: usize) {
+    set_files(&String::from_utf8_lossy(unsafe { slice(files, len) }));
 }
 
 /// Interprets `ksy` (at `path`, e.g. `/gallery/image/png.ksy`, for relative
@@ -319,7 +347,7 @@ thread_local! {
 pub fn interpret_json(ksy: &str, path: &str, data: &[u8], instances: bool) -> String {
     let mut ctx = Ctx { instances, max_bytes: 256, max_items: 2000, max_nodes: 200_000, ..Ctx::default() };
     let path = (!path.is_empty()).then(|| std::path::Path::new(path));
-    let r = OPTIONS.with(|o| kaitai_codegen::interpret(ksy, path, data, o, &mut ctx));
+    let r = OPTIONS.with(|o| kaitai_codegen::interpret(ksy, path, data, &o.borrow(), &mut ctx));
     let mut out = String::new();
     match r {
         Err(e) => spec_error(&e, &mut out),
@@ -354,8 +382,8 @@ pub fn interpret_json(ksy: &str, path: &str, data: &[u8], instances: bool) -> St
 /// [...]}`, or `{"spec_error": msg, "line": n | null}`.
 pub fn compile_json(ksy: &str, path: &str) -> String {
     let r = OPTIONS.with(|o| match path {
-        "" => kaitai_codegen::compile_str_with(ksy, o),
-        p => kaitai_codegen::compile_str_at(ksy, std::path::Path::new(p), o),
+        "" => kaitai_codegen::compile_str_with(ksy, &o.borrow()),
+        p => kaitai_codegen::compile_str_at(ksy, std::path::Path::new(p), &o.borrow()),
     });
     let mut out = String::new();
     match r {
@@ -534,6 +562,14 @@ mod tests {
         let j = super::interpret_json("meta: {id: t}\nseq:\n  - id: a\n    type: u4le\n", "", b"ab", false);
         assert!(j.contains("\"error\":\"unexpected end of stream") && j.contains("\"error_at\":0"), "{j}");
         assert!(j.contains("\"error_field\":[\"t\",\"a\"]"), "{j}");
+        // The user's files, imported by name; replaced by the next ones.
+        let main = "meta: {id: m, imports: [common]}\nseq:\n  - {id: h, type: common}\n";
+        super::set_files("common.ksy\0meta: {id: common}\nseq:\n  - {id: a, type: u1}\n\0");
+        let j = super::interpret_json(main, "", b"\x07", false);
+        assert!(j.contains("\"error\":null") && j.contains("\"a\""), "{j}");
+        super::set_files("");
+        let j = super::interpret_json(main, "", b"\x07", false);
+        assert!(j.starts_with("{\"spec_error\":"), "{j}");
         let j = super::interpret_json("meta: [", "", b"", false);
         assert!(j.starts_with("{\"spec_error\":") && j.contains("\"line\":1"), "{j}");
     }

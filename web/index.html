@@ -337,6 +337,11 @@ button:disabled { opacity: 0.4; cursor: default; }
 #inspector .none { color: var(--faint); }
 
 /* Spec / Rust tabs */
+#files { display: flex; flex-wrap: wrap; align-items: center; padding: 0 8px; border-bottom: 1px solid var(--border); background: var(--glass-2); }
+#files [role="tab"] { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--muted); padding: 5px 8px; font: 12px var(--mono); text-transform: none; letter-spacing: 0; }
+#files [role="tab"][aria-selected="true"] { border-bottom-color: var(--accent); color: var(--text); font-weight: 700; }
+#files .close { margin-left: 6px; color: var(--faint); font-weight: 400; }
+#files .close:hover { color: var(--error); }
 #tabs { display: flex; align-items: center; padding: 0 8px; border-bottom: 1px solid var(--border); background: var(--glass-2); }
 #tabs [role="tab"] { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--muted); padding: 6px 10px; }
 #tabs [role="tab"][aria-selected="true"] { border-bottom-color: var(--accent); color: var(--text); font-weight: 700; }
@@ -490,9 +495,11 @@ body.dragging main { outline: 1px dashed var(--accent); outline-offset: -6px; bo
     <h2>Spec <span class="grow" id="spec-name"></span><span class="chip" id="spec-mode">gallery</span>
       <button class="ghost" id="reset" title="Back to the gallery spec">Reset</button>
       <button class="ghost" id="new" title="Start a new spec">New</button>
+      <button class="ghost" id="add-file" title="Add a .ksy file of your own, that specs import by its id (meta/imports)">+ file</button>
       <button class="ghost" id="save" title="Download the spec (.ksy)">Save</button>
       <button class="ghost" id="share" title="Copy a link to this spec (the file is not shared)">Share</button>
     </h2>
+    <div id="files" role="tablist" aria-label="Spec files" hidden></div>
     <div id="tabs" role="tablist" aria-label="Spec views" hidden>
       <button role="tab" id="tab-spec" aria-controls="spec-body" aria-selected="true">Spec</button>
       <button role="tab" id="tab-rust" aria-controls="rust-body" aria-selected="false" tabindex="-1">Rust</button>

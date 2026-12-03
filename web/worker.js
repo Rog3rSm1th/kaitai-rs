@@ -10,11 +10,14 @@
 // {type: 'checksums', format} (those of the data that are wrong),
 // {type: 'other', data, message}: `message`, on other data than the file,
 // {type: 'scan'} (files and compressed streams inside the data),
-// {type: 'hints'} (leads in data no spec describes).
+// {type: 'hints'} (leads in data no spec describes),
+// {type: 'files', files: {name: source}} (the user's .ksy files, importable
+// by name; kept for the next calls).
 // Replies carry JSON; {crash: message} when the module trapped.
 let wasm = null;
 let file = null; // {data, name}
 let data = null; // [ptr, len] of the file in wasm memory
+let files = ''; // the user's files, for kaitai_set_files
 
 /// The module, downloaded gzipped (4x smaller) when the browser can inflate it.
 async function fetchModule() {
@@ -33,6 +36,7 @@ async function load() {
   const { instance } = await WebAssembly.instantiate(await fetchModule(), {});
   wasm = instance.exports;
   data = file ? put(file.data) : null;
+  if (files) withStrings([files], wasm.kaitai_set_files);
 }
 
 const enc = new TextEncoder();
@@ -96,6 +100,12 @@ function handle(msg) {
       return withStrings([], () => wasm.kaitai_hints(...data));
     case 'compile':
       return withStrings([msg.ksy, msg.path], wasm.kaitai_compile);
+    case 'files':
+      files = Object.entries(msg.files)
+        .map(([name, src]) => `${name}\0${src}\0`)
+        .join('');
+      withStrings([files], wasm.kaitai_set_files);
+      return 'null';
     case 'interpret':
       return withStrings([msg.ksy, msg.path], (a, b, c, d) => wasm.kaitai_interpret(a, b, c, d, ...data, inst));
   }

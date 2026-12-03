@@ -18,6 +18,9 @@
   that measure the field changed follow, bookmarks move, Undo reverts each
   at once. Typing fast in the hex view no longer loses the cursor to the
   parse that follows each edit.
+- Web IDE: specs in several files: *+ file* adds a `.ksy` file of one's own
+  that specs import by its id, edited in a tab over the editor and kept by
+  the browser. The WebAssembly module takes them with `kaitai_set_files`.
 
 ## 0.1.4
 
