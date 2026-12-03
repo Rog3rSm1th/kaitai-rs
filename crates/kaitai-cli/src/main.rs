@@ -5,6 +5,7 @@
 mod checksum;
 mod diff;
 mod find;
+mod help;
 mod hex;
 mod hints;
 mod identify;
@@ -19,64 +20,6 @@ use std::process::ExitCode;
 
 use kaitai_formats::{Format, FORMATS};
 use kaitai_rt::tree::{Ctx, Value};
-
-const USAGE: &str = "\
-usage: kaitai <file>...          what each file is, with its key facts
-       kaitai tree <file>        its structure, field by field
-       kaitai hex <file>         its bytes, colored and named by field
-       kaitai peek <file>        bytes read every way: numbers, dates, text, xor (-s, -l)
-       kaitai hints <file>       leads in a file with no spec: strings, sizes, dates, padding...
-       kaitai diff <file>...     files of one format byte by byte: what is the same, what differs
-       kaitai study <file>...    all of it at once for unknown files: what they are, what they
-                                 share, the leads in each (start here)
-       kaitai find <file> <value> where a value one knows is stored (1600, 21.5, IHDR, --bytes '89 50')
-       kaitai get <file> <path>  one value (`ihdr.width`, `chunks[2]`, `chunks[type=iend]`)
-       kaitai scan <file>        the files and compressed streams inside it
-       kaitai check <spec.ksy>   errors and warnings of a spec, by line
-       kaitai formats            the formats kaitai knows
-       kaitai guide              how to study an unknown file with these commands
-       kaitai guide ksy [topic]  how to write a .ksy spec (topic: repeat, switch...)
-       kaitai licenses           the licenses of these formats
-
-options of `kaitai <file>...`, `tree`, `hex` and `get`:
-  -f, --format <id>   use this format instead of detecting it (see `kaitai formats`)
-  -k, --ksy <spec>    use this .ksy spec (interpreted; imports are looked up next
-                      to it, then in the gallery)
-      --json          print JSON
-
-options of `kaitai tree`, `kaitai hex` and `kaitai get`:
-      --at <n>        the file from offset <n>: a spec or format (-k, -f) for a part of it
-
-options of `kaitai tree`:
-      --flat          one line per value: `path = value  [type @offset+size]`
-  -i, --instances     also evaluate instances (values computed from others)
-  -d, --depth <n>     expand nested structs down to depth <n> (default 64)
-  -a, --all           show every array element, full byte arrays, null fields
-  -o, --offsets       show the byte range of each field
-
-options of `kaitai hex`, `kaitai peek` and `kaitai diff`:
-  -s, --start <n>     from offset <n> (decimal, or hex with 0x)
-  -l, --length <n>    only <n> bytes (peek: 16, diff: 256 by default)
-  -a, --all           every line, even inside long fields
-  The bytes no field describes are dim, and listed at the end.
-
-options of `kaitai get`:
-      --raw           write the bytes the value was read from
-      --inflate       the same, inflated (zlib, gzip or raw deflate: a zip entry)
-
-options of `kaitai find`:
-      --bytes         the value is hex bytes
-  -a, --all           every place, not the first 50
-
-options of `kaitai scan`:
-  -x, --extract <dir> write what is found to <dir>
-      --json          print JSON
-
-      --color <when>  auto (default), always or never
-  -h, --help          show this help
-  -V, --version       show the version
-
-A file named like a command is given as a path: `kaitai ./tree`.";
 
 /// `kaitai guide`: how to study a file with these commands, for people and
 /// agents alike.
@@ -101,6 +44,7 @@ enum Command {
     Formats,
     Guide,
     Licenses,
+    Agent,
 }
 
 struct Args {
@@ -175,6 +119,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         Some("guide") => Command::Guide,
         Some("formats") => Command::Formats,
         Some("licenses") => Command::Licenses,
+        Some("agent") => Command::Agent,
         _ => Command::Identify,
     };
     if a.command != Command::Identify {
@@ -274,16 +219,19 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                 std::process::exit(0);
             }
             "-h" | "--help" => {
-                println!("{USAGE}");
+                match cmd {
+                    Command::Identify => print!("{}", help::MAIN),
+                    _ => print!("{}", help::for_command(name(cmd))),
+                }
                 std::process::exit(0);
             }
             _ => return Err(format!("unknown option `{arg}`")),
         }
     }
     match (a.command, a.files.len()) {
-        (Command::Formats | Command::Licenses | Command::Guide, 0) => {}
+        (Command::Formats | Command::Licenses | Command::Guide | Command::Agent, 0) => {}
         (Command::Guide, 1 | 2) if a.files[0] == "ksy" => {}
-        (Command::Formats | Command::Licenses | Command::Guide, _) => {
+        (Command::Formats | Command::Licenses | Command::Guide | Command::Agent, _) => {
             return Err(format!("unexpected argument `{}`", a.files[0]))
         }
         (_, 0) => return Err("no file given".into()),
@@ -301,8 +249,31 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
 }
 
 /// The words that name a command.
-const COMMANDS: &[&str] =
-    &["tree", "hex", "peek", "find", "diff", "study", "hints", "get", "scan", "check", "guide", "formats", "licenses"];
+const COMMANDS: &[&str] = &[
+    "tree", "hex", "peek", "find", "diff", "study", "hints", "get", "scan", "check", "guide", "formats", "licenses",
+    "agent",
+];
+
+/// The word of a command, as `kaitai <command> --help` names it.
+fn name(cmd: Command) -> &'static str {
+    match cmd {
+        Command::Identify => "identify",
+        Command::Tree => "tree",
+        Command::Hex => "hex",
+        Command::Peek => "peek",
+        Command::Find => "find",
+        Command::Diff => "diff",
+        Command::Study => "study",
+        Command::Hints => "hints",
+        Command::Get => "get",
+        Command::Scan => "scan",
+        Command::Check => "check",
+        Command::Formats => "formats",
+        Command::Guide => "guide",
+        Command::Licenses => "licenses",
+        Command::Agent => "agent",
+    }
+}
 
 /// `42` or `0x2a`.
 fn number(s: &str) -> Option<usize> {
@@ -327,7 +298,7 @@ fn main() -> ExitCode {
 
 fn run() -> ExitCode {
     if std::env::args().len() == 1 {
-        eprintln!("{USAGE}");
+        eprint!("{}", help::MAIN);
         return ExitCode::from(2);
     }
     let args = match parse_args(std::env::args().skip(1)) {
@@ -350,6 +321,10 @@ fn run() -> ExitCode {
         }
         Command::Formats => {
             formats();
+            return ExitCode::SUCCESS;
+        }
+        Command::Agent => {
+            print!("{}", help::agent());
             return ExitCode::SUCCESS;
         }
         Command::Guide => {

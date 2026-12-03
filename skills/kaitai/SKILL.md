@@ -7,7 +7,8 @@ description: Identify binary files and study their structure with the `kaitai` C
 
 `kaitai` knows the ~180 formats of the Kaitai Struct gallery (images, archives,
 executables, fonts, audio, filesystems, network captures...) and reads any
-other format from a `.ksy` spec. Run `kaitai guide` for the full method; in
+other format from a `.ksy` spec. `kaitai agent` is the full reference (every
+command and option, output formats, exit codes), `kaitai guide` the method; in
 short:
 
 ```sh

@@ -440,6 +440,9 @@ kaitai diff a.bin b.bin c.bin   # samples of a format, byte by byte (see below)
 kaitai study a.bin b.bin c.bin  # unknown files: what they are, share, and hold, at once
 kaitai check my.ksy             # a spec's errors and warnings, by line
 kaitai guide                    # how to study a file with these commands
+kaitai --help                   # the main commands, with examples
+kaitai tree --help              # one command: what it does, its options
+kaitai agent                    # everything, for AI agents (see below)
 kaitai scan firmware.bin        # what is inside (see below)
 kaitai scan -x out/ fw.bin      # ... and extract it to out/
 kaitai licenses                 # the licenses of the built-in formats
@@ -514,7 +517,9 @@ error, 2 usage error. A file named like a command is given as a path:
 ### For agents (and scripts)
 
 The commands work for people and programs alike; an agent can study a file
-with them alone (`kaitai guide` prints the method, `kaitai guide ksy` the
+with them alone (`kaitai agent` prints the full reference: every command and
+option, what to run when, output formats, JSON shapes and exit codes;
+`kaitai guide` prints the method, `kaitai guide ksy` the
 guide to writing specs, [Writing a .ksy spec](writing-ksy.md);
 [`skills/kaitai`](../skills/kaitai/SKILL.md) is the same as a skill to
 install, e.g. in `~/.claude/skills/`):

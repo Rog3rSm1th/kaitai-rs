@@ -1,0 +1,312 @@
+//! The two helps: `kaitai --help` (short, for people), `kaitai <command>
+//! --help` (one command), and `kaitai agent` (everything, for AI agents:
+//! the command helps, then output formats, conventions and exit codes).
+//! The command helps are the one source of both.
+
+/// `kaitai --help`.
+pub const MAIN: &str = "\
+usage: kaitai [command] <file>... [options]
+
+kaitai tells what files are and what is in them: their structure, field by
+field, with the formats it knows (`kaitai formats`) or a .ksy spec you write.
+
+  kaitai photo.png                 what it is, in one line
+  kaitai tree photo.png            its structure, field by field
+  kaitai hex photo.png             its bytes, named by field
+  kaitai get photo.png ihdr.width  one value
+  kaitai scan firmware.bin         the files and compressed streams inside it
+  kaitai study a.bin b.bin         leads in files of an unknown format
+  kaitai -k my.ksy file.bin        read a file with your own spec
+
+other commands: peek, hints, find, diff, check, formats, guide, licenses
+  kaitai <command> --help          what a command does, its options, examples
+  kaitai guide                     how to study an unknown file, step by step
+  kaitai guide ksy                 how to write a .ksy spec
+
+AI agents: `kaitai agent` is the full reference (every command and option,
+output formats, exit codes).
+";
+
+/// The commands, in the order of `kaitai agent`.
+pub const COMMANDS: &[&str] = &[
+    "identify", "tree", "get", "hex", "find", "scan", "study", "hints", "peek", "diff", "check", "formats", "guide",
+    "licenses",
+];
+
+/// `kaitai <command> --help`; `identify` is `kaitai <file>...`.
+pub fn command(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "identify" => {
+            "\
+kaitai <file>... [-f <id> | -k <spec>] [--json]
+  What each file is: one line per file with its format and key facts, then
+  indented lines for what is wrong (a bad checksum, why a file with a known
+  signature does not parse) and what is hidden inside.
+  -f, --format <id>   use this format instead of detecting it (`kaitai formats`)
+  -k, --ksy <spec>    use this .ksy spec: says how much of each file it describes
+      --json          print JSON
+  kaitai photo.png
+  kaitai *.bin
+  kaitai -k my.ksy *.bin
+"
+        }
+        "tree" => {
+            "\
+kaitai tree <file> [-f <id> | -k <spec>] [options]
+  The structure of a file, field by field.
+      --flat          one line per value: `path = value  [type @offset+size]`
+  -i, --instances     also evaluate instances (values computed or read elsewhere)
+  -d, --depth <n>     expand nested structs down to depth <n> (default 64)
+  -a, --all           every array element, full byte arrays, null fields
+  -o, --offsets       the byte range of each field
+      --at <n>        the file from offset <n>: a spec or format for a part of it
+  -f, --format <id>   use this format instead of detecting it
+  -k, --ksy <spec>    use this .ksy spec
+      --json          print JSON
+  kaitai tree photo.png
+  kaitai tree --flat -i photo.png
+  kaitai tree -f zip --at 0x104 photo.png
+"
+        }
+        "get" => {
+            "\
+kaitai get <file> <path> [-f <id> | -k <spec>] [options]
+  One value. Paths: `ihdr.width`, `chunks.2` (= `chunks[2]`),
+  `chunks[type=iend]` (first match), `segments[marker=sof*]` (prefix).
+  Quote paths with brackets: shells expand them. A wrong path says which
+  fields exist there.
+      --raw           write the bytes the value was read from
+      --inflate       the same, inflated (zlib, gzip or raw deflate: a zip entry)
+      --at <n>        the file from offset <n>
+  -f, --format <id>   use this format instead of detecting it
+  -k, --ksy <spec>    use this .ksy spec
+      --json          print JSON
+  kaitai get photo.png ihdr.width
+  kaitai get --raw photo.png 'chunks[type=idat].body' > idat.bin
+"
+        }
+        "hex" => {
+            "\
+kaitai hex <file> [-f <id> | -k <spec>] [options]
+  The bytes, each line named by the field it belongs to; then how much of the
+  file the spec describes and the ranges it does not (the gaps).
+  -s, --start <n>     from offset <n>
+  -l, --length <n>    only <n> bytes
+  -a, --all           every line, even inside long fields
+      --at <n>        the file from offset <n>
+  -f, --format <id>   use this format instead of detecting it
+  -k, --ksy <spec>    use this .ksy spec
+      --json          print JSON: fields and gaps
+  kaitai hex photo.png
+  kaitai hex -k my.ksy -s 0x400 -l 64 file.bin
+"
+        }
+        "find" => {
+            "\
+kaitai find <file> <value> [--bytes] [-a]
+  Where a value one knows is stored: a number (every width and byte order,
+  floats too), a text (ASCII, UTF-8, UTF-16) or bytes, with the field that
+  holds each place when the format is known.
+      --bytes         the value is hex bytes: `--bytes '89 50 4e 47'`
+  -a, --all           every place, not the first 50
+  -f, --format <id>   name the fields with this format
+  -k, --ksy <spec>    name the fields with this spec
+  kaitai find photo.png 1600
+  kaitai find save.dat 'Player One'
+"
+        }
+        "scan" => {
+            "\
+kaitai scan <file> [-x <dir>] [--json]
+  The files (by signature) and zlib/gzip streams inside a file, by offset.
+  -x, --extract <dir> write them to <dir> (streams also inflated: OFFSET.inflated)
+      --json          print JSON
+  kaitai scan firmware.bin
+  kaitai scan -x out firmware.bin
+"
+        }
+        "study" => {
+            "\
+kaitai study <file>... [-a]
+  For files of an unknown format, all at once: what they are, what the
+  samples share (bytes equal in all, sizes), and the leads in each.
+  -a, --all           every lead, not the first ones of each kind
+  kaitai study *.sav
+"
+        }
+        "hints" => {
+            "\
+kaitai hints <file> [-a]
+  Leads in raw bytes: strings with their length before them, NUL-terminated
+  and UTF-16 strings, xored text, numbers pointing at other leads, the file
+  size, padding, compressed or encrypted parts. Leads are guesses: check them.
+  -a, --all           every lead
+  kaitai hints unknown.bin
+"
+        }
+        "peek" => {
+            "\
+kaitai peek <file> [-s <n>] [-l <n>]
+  Some bytes read every way: integers and floats in both byte orders (and
+  which could be an offset or a length), Unix dates, ASCII/UTF-8/UTF-16
+  text, one-byte xor keys.
+  -s, --start <n>     from offset <n>
+  -l, --length <n>    <n> bytes (default 16)
+  kaitai peek -s 0x27 -l 8 file.bin
+"
+        }
+        "diff" => {
+            "\
+kaitai diff <file> <file>... [-s <n>] [-l <n>]
+  Samples of one format byte by byte: what is the same in all (magic,
+  version), what differs (fields), and the size fields.
+  -s, --start <n>     from offset <n>
+  -l, --length <n>    <n> bytes (default 256)
+  kaitai diff a.sav b.sav c.sav
+"
+        }
+        "check" => {
+            "\
+kaitai check <spec.ksy>
+  The errors and warnings of a spec, as `file:line:column: error: message`,
+  or `spec.ksy: ok`.
+  kaitai check my.ksy
+"
+        }
+        "formats" => {
+            "\
+kaitai formats
+  The formats kaitai knows: `id  title [.extensions]`.
+"
+        }
+        "guide" => {
+            "\
+kaitai guide [ksy [topic]]
+  `kaitai guide`: how to study a file with these commands, step by step.
+  `kaitai guide ksy`: how to write a .ksy spec, in full.
+  `kaitai guide ksy <topic>`: one part of it (repeat, switch, instances,
+  enums, errors...; words like array, offset or endianness work too).
+"
+        }
+        "licenses" => {
+            "\
+kaitai licenses
+  The license of kaitai and of each format it includes.
+"
+        }
+        "agent" => {
+            "\
+kaitai agent
+  The reference for AI agents: every command and option, what to run when,
+  output formats, conventions and exit codes.
+"
+        }
+        _ => return None,
+    })
+}
+
+/// The options every command takes.
+const GLOBAL: &str = "\
+options of every command:
+      --color <when>  auto (default: when the output is a terminal and NO_COLOR
+                      is not set), always or never
+  -h, --help          the help of the command
+  -V, --version       the version
+";
+
+const AGENT_HEAD: &str = "\
+kaitai: reference for AI agents
+
+kaitai tells what files are and what is in them, with the formats of the
+Kaitai Struct gallery (`kaitai formats`) or a .ksy spec. It never changes
+the files it reads. Everything below is also in `kaitai <command> --help`.
+Method: `kaitai guide`. Writing a spec: `kaitai guide ksy [topic]`.
+
+What to run:
+  a file of a known format    kaitai FILE, then kaitai tree --flat FILE,
+                              kaitai get FILE PATH
+  something hidden inside     kaitai scan FILE, then the commands with --at
+  where a known value is      kaitai find FILE VALUE
+  an unknown format           kaitai study FILE..., then write a spec and loop:
+                                kaitai check SPEC        until `ok`
+                                kaitai -k SPEC FILE...   until 100% described
+                                kaitai hex -k SPEC FILE  shows the gaps (`not
+                                                         described: a..b`)
+                                kaitai tree --flat -i -k SPEC FILE
+                                                         the values make sense
+                                                         (sizes, texts, offsets)
+
+Commands (one per paragraph: usage, what it does, options, examples)
+
+";
+
+const AGENT_TAIL: &str = "
+Conventions
+  - Options go anywhere after the command; a file named like a command is
+    given as a path (`./tree`), and `--` ends the options.
+  - Numbers in options: decimal or hex (`1024`, `0x400`). Offsets are printed
+    in hex. A range `a..b` excludes b. `@0x30+4`: 4 bytes at 0x30.
+  - Without a terminal (a pipe, a program), there is no color: no need for
+    `--color never`.
+  - Leads (`study`, `hints`, `peek`) are guesses: check them in the bytes and
+    in other samples before relying on them.
+
+Output formats
+  kaitai FILE...
+    FILE  LABEL · FACT · FACT · SIZE         one line per file; LABEL is
+                                             `data` when the format is unknown
+              not a valid ID: REASON         a known signature, but it does not parse
+              wrong CRC of X at 0xOFF (should be ..)
+              contains ID at 0xOFF → kaitai scan
+              (by extension)                 only the file name points to it
+    with -k:  FILE  SPEC · P% described · SIZE
+  kaitai tree --flat
+    # FILE: FORMAT
+    path = value  [type @0xOFF+SIZE]         path as `get` takes it
+  kaitai hex (the end)
+    N of M bytes described by the spec (P%)
+    not described: 0xA..0xB (N bytes), ...
+    the last 4 bytes are the CRC-32 (le) of 0x0..0xN
+  kaitai find
+    FILE: VALUE found N times
+    0xOFF: READING at 0xOFF  → in PATH
+  kaitai study: sections `== what they are`, `== what they share`, `== leads
+    in FILE`, each lead as `0xOFF: what it is`.
+  JSON (--json)
+    kaitai FILE...: [{file, size, id, label, facts, signature_only,
+      by_extension, bad_checksums, errors, inside: [{offset, id}]}]
+    kaitai hex: {size, described, fields: [{start, end, path}], gaps: [[start, end]]}
+    kaitai scan: {found: [{offset, len, id, inflated}], stopped_at}
+    kaitai tree / get: a node {\"s\": [start, end] | null, \"k\": kind, ...}; kinds:
+      int, float (\"v\": the number as a string), bool, str, bytes (\"v\": hex,
+      \"len\"), enum (\"v\": name, \"n\": value), struct (\"t\": type, \"f\": [{\"name\",
+      \"kind\", \"ty\", \"node\"}]), list (\"v\": nodes), null, error (\"v\"),
+      truncated, context, more (\"v\": elements left out)
+
+Exit codes
+  0  done, whatever the answer: a file of no known format (`data`), a value
+     found 0 times, a spec describing 60% of a file
+  1  failed: a file that cannot be read, a spec that does not load or has
+     errors (`check`), a file the spec or format cannot parse (tree, hex,
+     get), a path that does not exist (get); the reason is on stderr
+  2  wrong usage: an unknown option or command, a missing argument
+";
+
+/// `kaitai agent`.
+pub fn agent() -> String {
+    let mut s = String::from(AGENT_HEAD);
+    for name in COMMANDS {
+        s.push_str(command(name).unwrap_or(""));
+        s.push('\n');
+    }
+    s.push_str(command("agent").unwrap_or(""));
+    s.push('\n');
+    s.push_str(GLOBAL);
+    s.push_str(AGENT_TAIL);
+    s
+}
+
+/// `kaitai <command> --help`.
+pub fn for_command(name: &str) -> String {
+    format!("{}\n{GLOBAL}", command(name).unwrap_or(MAIN))
+}

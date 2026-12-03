@@ -296,6 +296,41 @@ fn usage() {
     assert_eq!(kaitai(&["/no/such/file"]).0, 1);
 }
 
+/// The two helps: short for people, complete for agents.
+#[test]
+fn helps() {
+    let (code, main, _) = kaitai(&["--help"]);
+    assert!(code == 0 && main.lines().count() < 30 && main.contains("kaitai agent"), "{main}");
+    let (code, agent, _) = kaitai(&["agent"]);
+    assert_eq!(code, 0);
+    // Every option the CLI takes is in the reference.
+    let src = include_str!("../src/main.rs");
+    let parse = &src[src.find("fn parse_args").unwrap()..src.find("/// The words that name a command").unwrap()];
+    let mut options = 0;
+    for part in parse.split('"').skip(1).step_by(2) {
+        if part.starts_with('-') && part.len() > 1 && part != "--" && !part.contains(' ') {
+            assert!(agent.contains(part), "`{part}` is not in `kaitai agent`");
+            options += 1;
+        }
+    }
+    assert!(options > 30, "{options}");
+    for part in ["Exit codes", "Output formats", "not described: 0xA..0xB", "\"s\": [start, end]"] {
+        assert!(agent.contains(part), "{part:?} not in `kaitai agent`");
+    }
+    // Each command has its own help, which is also in the reference.
+    for cmd in [
+        "tree", "hex", "peek", "find", "diff", "study", "hints", "get", "scan", "check", "guide", "formats",
+        "licenses", "agent",
+    ] {
+        let (code, out, _) = kaitai(&[cmd, "--help"]);
+        assert!(code == 0 && out.starts_with(&format!("kaitai {cmd}")), "{cmd}: {out}");
+        assert!(agent.contains(out.split("\noptions of every command").next().unwrap()), "{cmd}");
+        assert_eq!(kaitai(&["--help", cmd]).1, out);
+    }
+    assert!(kaitai(&["x.bin", "--help"]).1.starts_with("usage"));
+    assert_eq!(kaitai(&["agent", "x"]).0, 2);
+}
+
 /// Every complete spec of docs/writing-ksy.md compiles, with no warning.
 #[test]
 fn guide_specs_compile() {

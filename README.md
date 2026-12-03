@@ -120,7 +120,8 @@ $ kaitai get icon.png ihdr.width     # one value
 
 For AI agents too: `kaitai tree --flat` gives one line per value (`ihdr.width =
 22  [u4be @0x10+4]`), `kaitai get` one value, `kaitai check` a spec's errors by
-line, and `kaitai guide` the method; [`skills/kaitai`](skills/kaitai/SKILL.md)
+line, `kaitai agent` the whole reference (commands, options, output formats,
+exit codes) and `kaitai guide` the method; [`skills/kaitai`](skills/kaitai/SKILL.md)
 is a skill to drop into an agent (`~/.claude/skills/` for Claude Code).
 
 ## Status

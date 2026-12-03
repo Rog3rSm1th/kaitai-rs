@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Two helps: `kaitai --help` is short (the main commands, with examples) and
+  `kaitai <command> --help` shows one command; `kaitai agent` is the reference
+  for AI agents: every command and option, what to run when, output formats,
+  JSON shapes, conventions and exit codes. A test keeps every option of the
+  CLI in it.
+
 ## 0.1.3
 
 The `kaitai` CLI, for people and AI agents: what files are (like `file`),

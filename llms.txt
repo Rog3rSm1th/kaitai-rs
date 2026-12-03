@@ -2,7 +2,7 @@
 
 > A Rust rewrite of Kaitai Struct: compiles `.ksy` binary format specs into zero-copy Rust parsers from `build.rs` (no Java), with a `.ksy` interpreter, a CLI that detects and displays any file of the official format gallery, and a WebAssembly Web IDE with live spec editing. It reads binary data (no serialization).
 
-- CLI for agents: `kaitai FILE` (what it is), `kaitai tree --flat FILE` (path = value [type @offset+size]), `kaitai get FILE PATH`, `kaitai hex FILE` (bytes and gaps), `kaitai check SPEC.ksy`, `kaitai guide` (method); skill: [skills/kaitai/SKILL.md](skills/kaitai/SKILL.md)
+- CLI for agents: `kaitai FILE` (what it is), `kaitai tree --flat FILE` (path = value [type @offset+size]), `kaitai get FILE PATH`, `kaitai hex FILE` (bytes and gaps), `kaitai check SPEC.ksy`, `kaitai agent` (full reference: commands, options, output formats, exit codes), `kaitai guide` (method); skill: [skills/kaitai/SKILL.md](skills/kaitai/SKILL.md)
 - Library: `kaitai-codegen` (build dependency, `kaitai_codegen::build::compile("x.ksy")`) + `kaitai-rt` (runtime, `kaitai_rt::include_ksy!("x")`); then `X::parse(&data)?`.
 - All 192 formats of the official gallery compile (the 185 under permissive licenses are built into the tools); 314/320 official test specs pass with compiled parsers, 316/320 with the interpreter.
 - On crates.io: `kaitai-rt` (dependency) and `kaitai-codegen` (build-dependency), or
