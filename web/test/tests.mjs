@@ -121,6 +121,20 @@ export const tests = [
     },
   },
   {
+    name: 'marks in the spec where parsing stopped',
+    async test({ run, eq }) {
+      const spec = 'meta: {id: t, endian: be}\nseq:\n  - {id: magic, size: 8}\n  - {id: chunk, type: c}\ntypes:\n  c:\n    seq:\n      - {id: len, type: u4}\n      - {id: big, size: len * 1000}\n';
+      await run(setSpec(spec));
+      await eq(`$('spec-status').textContent.startsWith('Parsing stopped in c.big: ')`, true);
+      await eq(`[...document.querySelectorAll('#hl .ln-err')].map((e) => e.textContent)`, ['      - {id: big, size: len * 1000}']);
+      await eq(`[...document.querySelectorAll('#gutter .err')].map((e) => e.textContent)`, ['9']);
+      await eq(`document.querySelector('#tree .banner').textContent.startsWith('Parsing stopped in c.big at 0xc: ')`, true);
+      // Fixed: nothing marked.
+      await run(setSpec(spec.replace('len * 1000', 'len')));
+      await eq(`$('spec-status').className !== 'err' && document.querySelectorAll('#hl .ln-err, #gutter .err').length`, 0);
+    },
+  },
+  {
     name: 'coverage and gaps',
     async test({ run, eq }) {
       await run(setSpec(PARTIAL));

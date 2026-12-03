@@ -31,6 +31,9 @@ pub struct Interpretation {
     pub error: Option<String>,
     /// Offset in the data where it stopped, when known.
     pub error_at: Option<usize>,
+    /// The innermost field whose reading failed: the name of its type (as
+    /// in [`tree::Struct::type_name`]) and its id.
+    pub error_field: Option<(String, String)>,
     /// Compiler warnings about the spec.
     pub warnings: Vec<String>,
 }
@@ -61,6 +64,7 @@ pub fn interpret(
         depth: 0,
         partial: None,
         error_at: None,
+        error_field: None,
         building: Vec::new(),
     };
     let result = it.read_obj(0, 0, None, Vec::new());
@@ -71,7 +75,8 @@ pub fn interpret(
     warnings.extend(crate::LATE_WARNINGS.with(|l| std::mem::take(&mut *l.borrow_mut())));
     let own = |w: &String| w.strip_prefix(c.root_id.as_str()).is_some_and(|r| r.starts_with(':'));
     warnings.retain(own);
-    Ok(Interpretation { tree, error_at: if error.is_some() { it.error_at } else { None }, error, warnings })
+    let (error_at, error_field) = if error.is_some() { (it.error_at, it.error_field) } else { (None, None) };
+    Ok(Interpretation { tree, error_at, error_field, error, warnings })
 }
 
 /// A runtime error.
@@ -281,6 +286,8 @@ struct Interp<'c> {
     /// What was read of a field whose reading failed (shown in the tree).
     partial: Option<V>,
     error_at: Option<usize>,
+    /// (type, field) of the innermost field that failed.
+    error_field: Option<(String, String)>,
     /// Repeated fields being read: (object, name, elements so far); inside
     /// the loop, the field's name means these elements.
     building: Vec<(usize, &'c str, Vec<V>)>,
@@ -409,6 +416,9 @@ impl<'c> Interp<'c> {
                     // The start of the innermost field that failed.
                     if self.error_at.is_none() {
                         self.error_at = start.or_else(|| self.streams[io].abs());
+                    }
+                    if self.error_field.is_none() {
+                        self.error_field = Some((t.path.last().unwrap_or(&t.ns).to_string(), f.ks_id.clone()));
                     }
                     if let Some(v) = self.partial.take() {
                         self.objs[id].fields[i] = Some(Slot { v, raw: None, span });

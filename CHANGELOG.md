@@ -5,6 +5,10 @@
 - Web IDE: *find field or value*, above the tree, finds fields by name,
   value or type, in the whole tree (folded parts included); Enter and
   Shift+Enter go from one to the next.
+- Web IDE: when parsing stops early, the declaration of the field that
+  failed is marked in the spec, and named in the status and over the tree.
+  The interpreter says which field it is: `Interpretation::error_field`
+  (its type and id).
 
 ## 0.1.4
 

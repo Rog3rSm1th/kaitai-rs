@@ -33,6 +33,9 @@ const state = {
   ksy: { path: '', original: null }, // spec in the editor; `original`: gallery text
   tree: null,
   errorAt: null,
+  /// Where parsing stopped: { type, id, error, sym } (`sym`: the declaration
+  /// of the field in the spec, from its outline, when found).
+  stop: null,
   /// Fields matching the tree's search box: { paths, set, within, i } (see
 /// findFields).
   treeHits: null,
@@ -307,6 +310,7 @@ async function runSpec() {
   const r = await call({ type: 'interpret', ksy: ksy.value, path: state.ksy.path, instances: $('instances').checked });
   if (run !== state.run) return;
   const ms = Math.round(performance.now() - t0);
+  state.stop = null;
   if (r.crash) {
     setSpecStatus('err', `The interpreter crashed (${r.crash}).`);
     return;
@@ -321,15 +325,38 @@ async function runSpec() {
     $('tree').classList.add('stale');
     return;
   }
+  const [type, id] = r.error_field || [];
+  state.stop = r.error ? { type, id, error: r.error, sym: null } : null;
   highlight(null);
-  if (r.error) setSpecStatus('err', `Parsing stopped: ${r.error}`, r.warnings);
+  if (r.error) setSpecStatus('err', `Parsing stopped${id ? ` in ${type}.${id}` : ''}: ${r.error}`, r.warnings);
   else setSpecStatus(r.warnings.length ? 'warn' : 'ok', `Parsed with the spec in ${ms} ms`, r.warnings);
   setStatus(`${state.file.name} · interpreted in ${ms} ms`);
   showTree(r.tree, r.error, r.error_at);
+  if (id) markStop(state.stop);
+}
+
+/// Marks in the spec the declaration of the field where parsing stopped (a
+/// field of `seq` of that type), if the spec declares it (not an import).
+async function markStop(stop) {
+  const o = await outline();
+  if (!o || state.stop !== stop) return;
+  stop.sym = o.symbols.find((s) => s.kind === 'seq' && s.name === stop.id && typeOf(o, s.path) === stop.type) || null;
+  highlight(null);
+  if (stop.sym) $('spec-status').onclick = () => showStop();
+}
+
+/// Brings the declaration where parsing stopped into view.
+function showStop() {
+  const sym = state.stop?.sym;
+  if (!sym) return;
+  const body = $('spec-body');
+  const [top, bottom] = [sym.line * 19, (sym.end + 1) * 19 + 20];
+  if (top < body.scrollTop || bottom > body.scrollTop + body.clientHeight) body.scrollTop = Math.max(0, top - body.clientHeight / 3);
 }
 
 function setSpecStatus(kind, text, warnings = []) {
   const s = $('spec-status');
+  s.onclick = null;
   s.className = kind;
   s.textContent = text;
   if (warnings.length) {
@@ -421,14 +448,18 @@ function highlightLine(line) {
 function highlight(errLine) {
   const lines = ksy.value.split('\n');
   const def = state.def;
+  // The field where parsing stopped, while the spec is the one parsed.
+  const stop = outlines.text === ksy.value ? state.stop?.sym : null;
+  const bad = (i) => i + 1 === errLine || (stop && stop.line <= i && i <= stop.end);
   $('hl').innerHTML = lines
     .map((l, i) => {
       const h = highlightLine(l) || ' ';
-      if (i + 1 === errLine) return `<span class="ln-err">${h}</span>`;
+      if (bad(i)) return `<span class="ln-err">${h}</span>`;
       return def && def.line <= i && i <= def.end ? `<span class="ln-def">${h}</span>` : h;
     })
     .join('\n') + '\n';
-  $('gutter').innerHTML = lines.map((_, i) => (i + 1 === errLine ? `<span class="err">${i + 1}</span>` : i + 1)).join('\n');
+  const mark = (i) => i + 1 === errLine || stop?.line === i;
+  $('gutter').innerHTML = lines.map((_, i) => (mark(i) ? `<span class="err">${i + 1}</span>` : i + 1)).join('\n');
 }
 
 // ---------- editor help: completion, documentation ----------
@@ -869,6 +900,7 @@ function showFailure(r) {
 }
 
 function showTree(tree, error, errorAt) {
+  if (!error) state.stop = null;
   state.tree = tree;
   $('export').disabled = $('compare').disabled = !tree;
   // It was about the tree before.
@@ -885,8 +917,12 @@ function showTree(tree, error, errorAt) {
   if (error) {
     chip.className = 'chip err';
     chip.textContent = 'partial';
-    const b = el('div', 'banner', `Parsing stopped${errorAt != null ? ` at 0x${errorAt.toString(16)}` : ''}: ${error}`);
-    if (errorAt != null) b.onclick = () => revealByte(errorAt);
+    const where = state.stop?.id ? ` in ${state.stop.type}.${state.stop.id}` : '';
+    const b = el('div', 'banner', `Parsing stopped${where}${errorAt != null ? ` at 0x${errorAt.toString(16)}` : ''}: ${error}`);
+    b.onclick = () => {
+      if (errorAt != null) revealByte(errorAt);
+      showStop();
+    };
     t.append(b);
   }
   $('tree-name').textContent = tree && tree.k === 'struct' ? tree.t : '';

@@ -395,6 +395,7 @@ let mut ctx = kaitai_rt::tree::Ctx { instances: true, ..Default::default() };
 let out = kaitai_codegen::interpret(&ksy_source, Some(path), &data, &opts, &mut ctx)?; // Err: invalid spec
 println!("{}", out.tree.to_json());
 if let Some(e) = out.error { eprintln!("stopped at {:?}: {e}", out.error_at); } // the tree is partial
+if let Some((ty, id)) = out.error_field { eprintln!("in {ty}.{id}"); } // the innermost field that failed
 ```
 
 It returns the same tree as compiled `_tree` methods. It is slower than
@@ -668,6 +669,12 @@ declaration in the spec (a field of `seq`, an instance, a parameter, a type)
 selects it in the tree: in the struct around the selection when it has that
 type, else in the first struct of that type. Structs are known by the name
 of their type, so the types of imported specs are not found in the spec.
+
+When the spec stops parsing early, the declaration of the field that failed
+(the innermost one) is marked in the spec, and the status under it and the
+banner over the tree say which (`Parsing stopped in chunk.body at 0x1c: …`);
+a click on either brings the declaration into view (the banner also selects
+the bytes where it stopped). Fields of imported specs are named, not marked.
 
 *Find field or value*, above the tree, finds fields by name, by value
 (numbers in decimal or `0x…` hex, enums by name or number, strings, bytes as

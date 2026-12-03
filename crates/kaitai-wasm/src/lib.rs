@@ -313,7 +313,8 @@ thread_local! {
 
 /// Interprets `ksy` (at `path`, e.g. `/gallery/image/png.ksy`, for relative
 /// imports) on `data`. Result: `{"tree": node, "error": msg | null,
-/// "error_at": offset | null, "warnings": [...]}`, or `{"spec_error": msg,
+/// "error_at": offset | null, "error_field": [type, id] | null, "warnings":
+/// [...]}`, or `{"spec_error": msg,
 /// "line": n | null}` when the spec is invalid.
 pub fn interpret_json(ksy: &str, path: &str, data: &[u8], instances: bool) -> String {
     let mut ctx = Ctx { instances, max_bytes: 256, max_items: 2000, max_nodes: 200_000, ..Ctx::default() };
@@ -331,6 +332,17 @@ pub fn interpret_json(ksy: &str, path: &str, data: &[u8], instances: bool) -> St
                 None => out.push_str("null"),
             }
             let _ = write!(out, ",\"error_at\":{}", i.error_at.map_or("null".into(), |p| p.to_string()));
+            out.push_str(",\"error_field\":");
+            match &i.error_field {
+                Some((ty, id)) => {
+                    out.push('[');
+                    json_str(ty, &mut out);
+                    out.push(',');
+                    json_str(id, &mut out);
+                    out.push(']');
+                }
+                None => out.push_str("null"),
+            }
             warnings(&i.warnings, &mut out);
         }
     }
@@ -521,6 +533,7 @@ mod tests {
         assert!(j.starts_with("{\"tree\":{\"s\":[0,") && j.contains("\"error\":null"), "{j}");
         let j = super::interpret_json("meta: {id: t}\nseq:\n  - id: a\n    type: u4le\n", "", b"ab", false);
         assert!(j.contains("\"error\":\"unexpected end of stream") && j.contains("\"error_at\":0"), "{j}");
+        assert!(j.contains("\"error_field\":[\"t\",\"a\"]"), "{j}");
         let j = super::interpret_json("meta: [", "", b"", false);
         assert!(j.starts_with("{\"spec_error\":") && j.contains("\"line\":1"), "{j}");
     }
