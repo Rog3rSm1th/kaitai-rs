@@ -135,6 +135,30 @@ export const tests = [
     },
   },
   {
+    name: 'follows offsets, and back',
+    async test({ run, eq }) {
+      const links = `[...document.querySelectorAll('#details button.link')].map((b) => b.textContent)`;
+      const click = (text) => `[...document.querySelectorAll('#details button.link')].find((b) => b.textContent === ${JSON.stringify(text)}).click()`;
+      await run(`revealNode(state.tree.f.find((f) => f.name === 'ihdr_len').node)`);
+      await eq(links, ['go to 0xd']);
+      await run(click('go to 0xd'));
+      await eq(`pathOf(state.selected)`, 'ihdr_type');
+      await eq(`${links}.includes('‹ back')`, true);
+      await run(click('‹ back'));
+      await eq(`pathOf(state.selected)`, 'ihdr_len');
+      await eq(links, ['go to 0xd']);
+      // In a struct: from its start too (from the file's start, 0x10 is the
+      // field itself).
+      await run(`revealByte(0x10)`);
+      await eq(links, ['go to struct start + 0x10']);
+      await run(click('go to struct start + 0x10'));
+      await eq(`pathOf(state.selected)`, 'ihdr_crc');
+      // Past the end: nothing to follow.
+      await run(`revealNode(state.tree.f.find((f) => f.name === 'ihdr_crc').node)`);
+      await eq(`${links}.filter((t) => t.startsWith('go to')).length`, 0);
+    },
+  },
+  {
     name: 'coverage and gaps',
     async test({ run, eq }) {
       await run(setSpec(PARTIAL));

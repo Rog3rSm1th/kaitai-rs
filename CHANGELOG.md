@@ -9,6 +9,8 @@
   failed is marked in the spec, and named in the status and over the tree.
   The interpreter says which field it is: `Interpretation::error_field`
   (its type and id).
+- Web IDE: an integer whose value falls in the file can be followed as an
+  offset (from the file's start or its struct's), and back.
 
 ## 0.1.4
 

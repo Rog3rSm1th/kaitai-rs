@@ -36,6 +36,8 @@ const state = {
   /// Where parsing stopped: { type, id, error, sym } (`sym`: the declaration
   /// of the field in the spec, from its outline, when found).
   stop: null,
+  /// Nodes selected before following offsets (see offsetLinks).
+  jumps: [],
   /// Fields matching the tree's search box: { paths, set, within, i } (see
 /// findFields).
   treeHits: null,
@@ -901,6 +903,8 @@ function showFailure(r) {
 
 function showTree(tree, error, errorAt) {
   if (!error) state.stop = null;
+  // Nodes of the previous tree.
+  state.jumps = [];
   state.tree = tree;
   $('export').disabled = $('compare').disabled = !tree;
   // It was about the tree before.
@@ -1056,6 +1060,42 @@ function details() {
     };
     d.append(form);
   }
+  offsetLinks(n, d);
+}
+
+/// An integer may be an offset: links to where it points, from the start of
+/// the file and from the start of the struct holding it, when that is in the
+/// file. And back from a jump.
+function offsetLinks(n, d) {
+  const size = state.file?.bytes.length ?? 0;
+  const links = [];
+  if (n.k === 'int' && BigInt(n.v) > 0n) {
+    const v = Number(BigInt.asUintN(53, BigInt(n.v)));
+    const holder = owner(n)?.struct;
+    const base = holder?.s && holder !== state.tree ? holder.s[0] : 0;
+    const hex = `0x${v.toString(16)}`;
+    const targets = [[v, `go to ${hex}`]];
+    if (base) targets.push([base + v, `go to struct start + ${hex}`]);
+    for (const [at, text] of targets) if (at < size && at !== n.s?.[0]) links.push([text, () => jumpTo(at)]);
+  }
+  if (state.jumps.length) links.push(['‹ back', jumpBack]);
+  for (const [text, go] of links) {
+    const b = el('button', 'link', text);
+    b.onclick = go;
+    d.append(' ', b);
+  }
+}
+
+/// Goes to offset `at` (the field there), remembering where from.
+function jumpTo(at) {
+  state.jumps.push(state.selected);
+  revealByte(at);
+}
+
+function jumpBack() {
+  const node = state.jumps.pop();
+  if (node) revealNode(node);
+  else details();
 }
 
 /// Path to the node with the smallest span containing `off`.

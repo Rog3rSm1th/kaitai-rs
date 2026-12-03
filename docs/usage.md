@@ -682,6 +682,11 @@ hex pairs) or by type (`u4be`): matching fields are underlined, folded structs
 and lists say how many they hold, Enter goes to the next one (unfolding what
 holds it), Shift+Enter to the previous one, Escape clears.
 
+An integer may be an offset: when its value falls in the file, the footer
+offers to *go to* it, from the start of the file and, inside a struct, from
+the start of that struct; *‹ back* returns to the field followed (as many
+times as followed).
+
 The data inspector under the hex view reads the bytes at the cursor as
 integers (8 to 64 bits, signed and unsigned), floats, a Unix time, bits and
 UTF-8, little- and big-endian side by side. *Find* searches bytes (`89 50
