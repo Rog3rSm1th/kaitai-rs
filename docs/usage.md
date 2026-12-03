@@ -710,6 +710,14 @@ too), it goes at the end of the top-level `seq`; elsewhere it is an instance
 with a `pos`. The spec only changes if the new field reads these bytes.
 Sections must be in block style (one field per line, not `[{…}]`).
 
+**Hints**: *hints*, above the hex view (or in the tree when the format is
+not recognized), lists the leads of [`kaitai hints`](#kaitai-what-files-are) in the file:
+strings with their length, NUL-terminated and UTF-16 strings, text xored
+with one byte, offsets, sizes, padding, high entropy. Click one to select its
+bytes, ready to be made a field. They are computed again after an edit. In
+Rust: `kaitai_formats::hints(data)`, each `Hint` with its kind, byte range
+and text.
+
 **Checksums**: when an edit makes one wrong, *Fix* updates it. Known: PNG,
 gzip, ZIP, OGG, TrueType and EDID checksums, and the file size in RIFF and
 BMP headers when it is past the end (`kaitai_formats::checksums`). Specs do

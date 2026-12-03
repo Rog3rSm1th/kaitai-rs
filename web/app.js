@@ -139,6 +139,10 @@ async function loadFile(name, bytes, format, parent) {
   state.found = [];
   state.foundSel = null;
   showFound();
+  state.hints = null;
+  state.hintSel = null;
+  $('hints').hidden = true;
+  showHints();
   state.undo = [];
   state.edited = new Uint8Array(bytes.length);
   state.nibble = null;
@@ -842,7 +846,13 @@ function showFailure(r) {
   const box = el('div', 'empty');
   box.append(el('strong', '', r.crash ? 'The parser crashed' : r.error));
   if (r.crash) box.append(r.crash);
-  else box.append('Pick a format in the list, or write a spec on the left.');
+  else {
+    box.append('Pick a format in the list, or write a spec on the left (');
+    const leads = el('button', 'link', 'hints');
+    leads.id = 'hints-open';
+    leads.onclick = openHints;
+    box.append(leads, ': strings, sizes, offsets to start one).');
+  }
   if (r.tried && r.tried.length) {
     const list = el('div', 'list');
     for (const x of r.tried) {
@@ -1474,6 +1484,8 @@ async function reparse() {
   for (let n = state.selected; n && state.parents.get(n); n = state.parents.get(n)) names.unshift(state.rows.get(n)._entry.name);
   const cursor = state.cursor;
   await call({ type: 'data', data: state.file.bytes, name: state.file.name });
+  state.hints = null;
+  if (!$('hints').hidden) loadHints();
   if (state.ksy.original !== null && ksy.value === state.ksy.original) await detect(state.format?.id);
   else await runSpec();
   state.cursor = cursor;
@@ -1646,6 +1658,68 @@ async function openFound(f) {
   $('format').value = '';
   await loadFile(name, bytes, format, parent);
 }
+
+// ---------- hints: leads for bytes no spec describes ----------
+
+async function loadHints() {
+  const file = state.file;
+  if (!file) return;
+  $('hints-toggle').textContent = 'hints…';
+  const r = await call({ type: 'hints' });
+  if (state.file !== file) return;
+  state.hints = r.crash ? { sections: [], looked_at: 0, crash: r.crash } : r;
+  showHints();
+}
+
+function openHints() {
+  $('hints').hidden = false;
+  if (state.hints) showHints();
+  else loadHints();
+}
+
+function showHints() {
+  const list = $('hints');
+  const r = state.hints;
+  const n = r ? r.sections.reduce((a, s) => a + s.hints.length, 0) : null;
+  const arrow = list.hidden ? '▸' : '▾';
+  $('hints-toggle').textContent = n === null ? `hints ${arrow}` : `${n} hint${n === 1 ? '' : 's'} ${arrow}`;
+  list.textContent = '';
+  if (!r) return;
+  if (r.crash) list.append(el('div', 'note', `Failed: ${r.crash}`));
+  else if (!n) list.append(el('div', 'note', 'No lead found: no strings, sizes, offsets nor padding that chance rarely gives.'));
+  for (const sec of r.sections) {
+    list.append(el('div', 'head', sec.title));
+    for (const h of sec.hints) {
+      const item = el('div', 'item' + (h === state.hintSel ? ' on' : ''));
+      // The offset is in its own column.
+      item.append(el('span', 'off', '0x' + h.start.toString(16)), el('span', 'what', h.text.replace(/^0x[0-9a-f]+(\.\.0x[0-9a-f]+)?: /, '')));
+      item.title = `${h.text}\nClick: select these bytes (then Add field)`;
+      item.onclick = () => selectHint(h);
+      list.append(item);
+    }
+  }
+  if (r.looked_at < state.file.bytes.length) list.append(el('div', 'note', `(the first ${size(r.looked_at)} looked at)`));
+}
+
+/// Selects the bytes of a hint: the form to make a field of them shows.
+function selectHint(h) {
+  state.hintSel = h;
+  state.gap = null;
+  state.foundRange = null;
+  state.cursor = h.start;
+  scrollHexTo(h.start);
+  inspect();
+  setRange([h.start, h.end - 1]);
+  showHints();
+}
+
+$('hints-toggle').addEventListener('click', () => {
+  if ($('hints').hidden) openHints();
+  else {
+    $('hints').hidden = true;
+    showHints();
+  }
+});
 
 $('found-toggle').addEventListener('click', () => {
   $('found').hidden = !$('found').hidden;

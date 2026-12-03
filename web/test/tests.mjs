@@ -183,6 +183,30 @@ export const tests = [
     },
   },
   {
+    name: 'hints for a file no spec describes',
+    async test({ run, eq }) {
+      const data = [...Buffer.from('MYFMT\x09demo pack\0'), ...Array(9).fill(0)];
+      await run(`$('format').value = ''; await loadFile('blob.bin', ${bytes(data)})`);
+      await eq(`state.format`, null);
+      // Offered where the format is not recognized, and above the hex view.
+      await run(`$('hints-open').click()`);
+      const items = `[...document.querySelectorAll('#hints .item')].map((e) => e.textContent)`;
+      await eq(items, ['0x5u1 9, then "demo pack"', '0x6"demo pack" (9 bytes + NUL)', '0xf10 × 0x00']);
+      await eq(`[...document.querySelectorAll('#hints .head')].length`, 3);
+      await eq(`$('hints-toggle').textContent`, '3 hints ▾');
+      // A hint selects its bytes, ready to be made a field.
+      await run(`document.querySelector('#hints .item').click()`);
+      await eq(`state.range`, [5, 15]);
+      await eq(`$('new-field').hidden`, false);
+      await eq(`$('nf-range').textContent`, '0x5–0xf · 10 bytes');
+      // Another file: computed again when asked.
+      await run(`await loadFile('none.bin', ${bytes([1, 2, 3])})`);
+      await eq(`$('hints').hidden`, true);
+      await run(`$('hints-toggle').click()`);
+      await eq(`$('hints').textContent.startsWith('No lead found')`, true);
+    },
+  },
+  {
     name: 'inflates embedded streams',
     async test({ run, eq }) {
       const { deflateSync, gzipSync } = await import('node:zlib');

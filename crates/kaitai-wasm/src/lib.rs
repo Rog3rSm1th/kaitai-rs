@@ -192,6 +192,50 @@ pub unsafe extern "C" fn kaitai_hover(ksy: *const u8, ksy_len: usize, line: usiz
     set_result(out);
 }
 
+/// Leads in data no spec describes (`kaitai_formats::hints`), by kind:
+/// `{"sections": [{"kind", "title", "hints": [{"start", "end", "text"}]}],
+/// "looked_at": bytes}`.
+///
+/// # Safety
+/// The pointer must be valid for its length.
+#[no_mangle]
+pub unsafe extern "C" fn kaitai_hints(data: *const u8, data_len: usize) {
+    set_result(hints_json(unsafe { slice(data, data_len) }));
+}
+
+fn hints_json(data: &[u8]) -> String {
+    use kaitai_formats::HintKind;
+    let found = kaitai_formats::hints(data);
+    let mut out = String::from("{\"sections\":[");
+    let mut first = true;
+    for kind in HintKind::ALL {
+        let mut hints = found.iter().filter(|h| h.kind == kind).peekable();
+        if hints.peek().is_none() {
+            continue;
+        }
+        out.push_str(if first { "{\"kind\":\"" } else { ",{\"kind\":\"" });
+        first = false;
+        out.push_str(kind.as_str());
+        out.push_str("\",\"title\":");
+        json_str(kind.title(), &mut out);
+        out.push_str(",\"hints\":[");
+        for (i, h) in hints.enumerate() {
+            let _ = write!(
+                out,
+                "{}{{\"start\":{},\"end\":{},\"text\":",
+                if i > 0 { "," } else { "" },
+                h.range.start,
+                h.range.end
+            );
+            json_str(&h.text, &mut out);
+            out.push('}');
+        }
+        out.push_str("]}");
+    }
+    let _ = write!(out, "],\"looked_at\":{}}}", data.len().min(kaitai_formats::hints::MAX));
+    out
+}
+
 /// Where things are declared in a spec (`kaitai_lsp::outline`): `{"id": name
 /// | null, "symbols": [{"path": [type names], "name", "kind", "line", "end",
 /// "col"}]}`.
@@ -422,6 +466,17 @@ mod tests {
         assert!(j.contains("pub struct Png<'a>"), "{j}");
         let j = super::compile_json("meta: {id: t}\nseq: [{id: n, type: nope}]", "");
         assert!(j.starts_with("{\"spec_error\":") && j.ends_with(",\"line\":null}"), "{j}");
+    }
+
+    #[test]
+    fn hints_json() {
+        let mut d = b"MYFMT\x09demo pack\0".to_vec();
+        d.extend_from_slice(&[0; 9]);
+        assert_eq!(
+            super::hints_json(&d),
+            r#"{"sections":[{"kind":"prefixed","title":"strings with their length before them (u1, u2 or u4):","hints":[{"start":5,"end":15,"text":"0x5: u1 9, then \"demo pack\""}]},{"kind":"terminated","title":"NUL-terminated strings:","hints":[{"start":6,"end":16,"text":"0x6: \"demo pack\" (9 bytes + NUL)"}]},{"kind":"run","title":"runs of one byte (padding?):","hints":[{"start":15,"end":25,"text":"0xf..0x19: 10 × 0x00"}]}],"looked_at":25}"#
+        );
+        assert_eq!(super::hints_json(&[1, 2]), r#"{"sections":[],"looked_at":2}"#);
     }
 
     #[test]

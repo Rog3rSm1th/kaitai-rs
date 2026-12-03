@@ -3,8 +3,11 @@
 //! format and view it as a generic [`tree::Value`](kaitai_rt::tree::Value).
 
 mod checksums;
+pub mod hints;
 mod scan;
+pub mod text;
 pub use checksums::{checksums, Checksum};
+pub use hints::{hints, Hint, HintKind};
 pub use scan::{inflate, scan, Embedded, Scan};
 
 use kaitai_rt::tree::{Ctx, Value};

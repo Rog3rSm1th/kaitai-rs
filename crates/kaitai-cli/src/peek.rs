@@ -87,18 +87,18 @@ pub fn peek(data: &[u8], start: usize, len: usize, style: &Style) -> String {
     // A one-byte xor that makes text, in any language: printable bytes with
     // spaces between words. The key that makes the most frequent byte a
     // space comes first when it is one of them.
-    let space_key = crate::text::mode(b).0 ^ b' ';
+    let space_key = kaitai_formats::text::mode(b).0 ^ b' ';
     let mut keys: Vec<(f64, u8, Vec<u8>)> = (1..=255u8)
         .filter(|&k| k != 0x20)
         .map(|k| {
             let t: Vec<u8> = b.iter().map(|&x| x ^ k).collect();
-            (crate::text::score(&t) + if k == space_key { 0.05 } else { 0.0 }, k, t)
+            (kaitai_formats::text::score(&t) + if k == space_key { 0.05 } else { 0.0 }, k, t)
         })
-        .filter(|(_, _, t)| crate::text::printable(t) >= 0.85)
+        .filter(|(_, _, t)| kaitai_formats::text::printable(t) >= 0.85)
         .collect();
     keys.sort_by(|a, b| b.0.total_cmp(&a.0));
     let distinct = b.iter().collect::<std::collections::BTreeSet<_>>().len();
-    let plain = crate::text::printable(b) >= 0.9 && crate::text::spaces(b) >= 0.05;
+    let plain = kaitai_formats::text::printable(b) >= 0.9 && kaitai_formats::text::spaces(b) >= 0.05;
     if b.len() >= 4 && distinct * 2 > b.len().min(16) && !keys.is_empty() && !plain {
         let _ = writeln!(out, "{}", style.dim("xor with one byte (keys giving text: printable, with spaces):"));
         for (_, k, t) in keys.iter().take(3) {

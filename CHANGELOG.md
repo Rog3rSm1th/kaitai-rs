@@ -11,6 +11,11 @@
   tree. `kaitai_lsp::outline` says where the types, fields, instances and
   parameters of a spec are declared (lines it spans), even while it is being
   typed; checked on the whole gallery.
+- Web IDE: *hints* lists the leads of `kaitai hints` for the file (also
+  offered when its format is not recognized); a click selects the bytes of
+  one, ready to be made a field. `kaitai_formats::hints` returns them, each
+  with its kind and byte range (`kaitai hints` prints the same text as
+  before), and `kaitai_formats::text` the text heuristics they use.
 - Two helps: `kaitai --help` is short (the main commands, with examples) and
   `kaitai <command> --help` shows one command; `kaitai agent` is the reference
   for AI agents: every command and option, what to run when, output formats,

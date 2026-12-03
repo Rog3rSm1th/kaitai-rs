@@ -9,7 +9,8 @@
 // {type: 'outline', ksy} (where its types and fields are declared),
 // {type: 'checksums', format} (those of the data that are wrong),
 // {type: 'other', data, message}: `message`, on other data than the file,
-// {type: 'scan'} (files and compressed streams inside the data).
+// {type: 'scan'} (files and compressed streams inside the data),
+// {type: 'hints'} (leads in data no spec describes).
 // Replies carry JSON; {crash: message} when the module trapped.
 let wasm = null;
 let file = null; // {data, name}
@@ -91,6 +92,8 @@ function handle(msg) {
     }
     case 'scan':
       return withStrings([], () => wasm.kaitai_scan(...data));
+    case 'hints':
+      return withStrings([], () => wasm.kaitai_hints(...data));
     case 'compile':
       return withStrings([msg.ksy, msg.path], wasm.kaitai_compile);
     case 'interpret':
