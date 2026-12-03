@@ -9,6 +9,26 @@ const $ = (id) => document.getElementById(id);
 
 const worker = new Worker('worker.js');
 
+/// The module, downloaded gzipped (4x smaller) when the browser can inflate it.
+async function fetchModule() {
+  try {
+    const res = await fetch('kaitai_wasm.wasm.gz');
+    if (res.ok && typeof DecompressionStream !== 'undefined') {
+      return await new Response(res.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+    }
+  } catch {
+    // Not there, or already inflated by the server: use the plain file.
+  }
+  const res = await fetch('kaitai_wasm.wasm');
+  if (!res.ok) throw new Error(`kaitai_wasm.wasm: ${res.status} ${res.statusText}`);
+  return res.arrayBuffer();
+}
+// Fetched here, not in the worker: see worker.js.
+fetchModule().then(
+  (bytes) => worker.postMessage({ type: 'module', bytes }, [bytes]),
+  (e) => worker.postMessage({ type: 'module', error: `cannot load the parsers: ${e.message}` }),
+);
+
 // Offline, once seen online; installable as an app (see sw.js).
 if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
 const pending = new Map();

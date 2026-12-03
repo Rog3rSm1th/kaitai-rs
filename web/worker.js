@@ -1,5 +1,10 @@
 // Runs the parsers (kaitai_wasm.wasm) off the main thread.
 //
+// The page sends the module first: {type: 'module', bytes} (or {type:
+// 'module', error}); no reply. It fetches it itself so that the service
+// worker serves it offline: Safari does not route a dedicated worker's
+// requests through it.
+//
 // Messages: {type: 'formats'}, {type: 'source', path},
 // {type: 'data', data, name} (kept for the next calls),
 // {type: 'parse', format, instances} (compiled gallery parsers),
@@ -21,21 +26,14 @@ let file = null; // {data, name}
 let data = null; // [ptr, len] of the file in wasm memory
 let files = ''; // the user's files, for kaitai_set_files
 
-/// The module, downloaded gzipped (4x smaller) when the browser can inflate it.
-async function fetchModule() {
-  try {
-    const res = await fetch('kaitai_wasm.wasm.gz');
-    if (res.ok && typeof DecompressionStream !== 'undefined') {
-      return await new Response(res.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
-    }
-  } catch {
-    // Not there, or already inflated by the server: use the plain file.
-  }
-  return (await fetch('kaitai_wasm.wasm')).arrayBuffer();
-}
+/// The module, compiled once (a reload after a crash only instantiates it).
+let giveModule;
+const given = new Promise((resolve, reject) => (giveModule = (m) => (m.error ? reject(new Error(m.error)) : resolve(m.bytes))));
+let module = null;
 
 async function load() {
-  const { instance } = await WebAssembly.instantiate(await fetchModule(), {});
+  module ??= await WebAssembly.compile(await given);
+  const instance = await WebAssembly.instantiate(module, {});
   wasm = instance.exports;
   data = file ? put(file.data) : null;
   if (files) withStrings([files], wasm.kaitai_set_files);
@@ -117,6 +115,7 @@ function handle(msg) {
 }
 
 self.onmessage = async ({ data: msg }) => {
+  if (msg.type === 'module') return giveModule(msg);
   let json;
   try {
     await ready;

@@ -39,6 +39,10 @@ evaluates expressions (`interpret_eval`).
   opened while the editor showed an imported file is parsed with the spec.
 - Web IDE: works offline once opened online, and installs as an app: a
   service worker (network first, so never stale online), a manifest, icons.
+- Web IDE: offline in Safari too: the page fetches the parsers' module
+  and gives it to its worker (Safari does not route a worker's requests
+  through the service worker); the module is compiled once, not again after
+  a crash.
 
 ## 0.1.4
 

@@ -756,6 +756,16 @@ export const tests = [
     },
   })),
   {
+    name: 'parsers recover after a crash',
+    async test({ run, eq }) {
+      // `other` without its message: the worker throws, as on a trap, and
+      // instantiates the module again.
+      await eq(`call({ type: 'other', data: new Uint8Array(1), name: 'x' }).then((r) => (window.r = r)), window.r?.crash !== undefined`, true);
+      await run(`loadFile('sample.png', samplePng())`);
+      await eq(`state.tree?.t`, 'png');
+    },
+  },
+  {
     // Last: the service worker stays for the tests after it.
     name: 'works offline, once seen online',
     async test({ run, eq }, page) {
