@@ -27,9 +27,11 @@ function program(env, names) {
   return found;
 }
 
-function start(cmd, args, profile) {
-  const child = spawn(cmd, args, { stdio: 'ignore' });
+/// Starts a browser; `onError(text)`, if given, gets what it writes on stderr.
+function start(cmd, args, profile, onError) {
+  const child = spawn(cmd, args, { stdio: ['ignore', 'ignore', onError ? 'pipe' : 'ignore'] });
   child.on('error', () => {});
+  child.stderr?.setEncoding('utf8').on('data', onError);
   return async (kill = true) => {
     if (kill) child.kill();
     if (child.exitCode === null) await Promise.race([new Promise((r) => child.on('exit', r)), sleep(5000)]);
@@ -115,8 +117,26 @@ async function chrome(url) {
 
 async function firefox() {
   const profile = mkdtempSync(join(tmpdir(), 'kaitai-firefox-'));
-  const port = 20000 + Math.floor(Math.random() * 20000);
-  const stop = start(program('FIREFOX', ['firefox']), ['--headless', '--no-remote', '--profile', profile, '--remote-debugging-port', String(port), '--width=1500', '--height=950', 'about:blank'], profile);
+  // Port 0: Firefox takes a free one, and says which (a port drawn at random
+  // may be taken).
+  let said = '';
+  let saidPort;
+  const portSaid = new Promise((resolve) => (saidPort = resolve));
+  const stop = start(
+    program('FIREFOX', ['firefox']),
+    ['--headless', '--no-remote', '--profile', profile, '--remote-debugging-port', '0', '--width=1500', '--height=950', 'about:blank'],
+    profile,
+    (text) => {
+      said = (said + text).slice(-4096);
+      const m = /WebDriver BiDi listening on ws:\/\/[^:]+:(\d+)/.exec(said);
+      if (m) saidPort(m[1]);
+    },
+  );
+  const port = await Promise.race([portSaid, sleep(90000)]);
+  if (!port) {
+    await stop();
+    throw new Error(`Firefox did not start: ${said.trim().split('\n').slice(-5).join(' / ')}`);
+  }
   const errors = [];
   const s = await retry(
     () =>
