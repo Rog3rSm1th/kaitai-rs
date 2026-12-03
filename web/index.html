@@ -63,7 +63,9 @@ body::before {
   position: fixed;
   z-index: -1;
   inset: 0;
-  background: url(img/landscape.png) top center / cover no-repeat;
+  /* Shown as it is (1-pixel dots, dithered at this size): scaled, some rows
+     and columns of dots would be doubled into thick patches. */
+  background: url(img/landscape.png) top center / auto no-repeat;
   filter: invert(var(--invert));
   pointer-events: none;
   -webkit-mask-image: linear-gradient(rgb(0 0 0 / 14%) 65px, rgb(0 0 0 / 90%) 130px, rgb(0 0 0 / 90%) calc(100% - 110px), rgb(0 0 0 / 10%) calc(100% - 50px));
@@ -71,6 +73,10 @@ body::before {
   image-rendering: pixelated;
 }
 .panel, .hexhead, #suggest, #hover { background: var(--glass); -webkit-backdrop-filter: blur(7px); backdrop-filter: blur(7px); }
+/* Wider than the picture: stretched, rather than cut short. */
+@media (min-width: 2521px) {
+  body::before { background-size: cover; }
+}
 @media (prefers-reduced-transparency: reduce) {
   .panel, .hexhead, #suggest, #hover { background: var(--panel); -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
