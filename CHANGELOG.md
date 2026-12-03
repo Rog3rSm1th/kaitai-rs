@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.1.5
+
+The Web IDE as a tool for reverse engineering and for writing specs: find
+fields by name or value, see in the spec where parsing stopped, follow
+offsets, bookmark byte ranges, insert and delete bytes (lengths follow),
+split a spec into files of one's own, evaluate expressions in a struct;
+faster on large files, and it works offline and installs as an app. The
+interpreter says which field failed (`Interpretation::error_field`) and
+evaluates expressions (`interpret_eval`).
 
 - Web IDE: *find field or value*, above the tree, finds fields by name,
   value or type, in the whole tree (folded parts included); Enter and
