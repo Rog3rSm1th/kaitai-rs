@@ -14,6 +14,10 @@
 - Web IDE: bookmarks, named byte ranges kept by the browser for the file:
   marked in the hex view and on the strip, listed under it, renamed, made
   fields. The selected item of the lists under the strip stays readable.
+- Web IDE: bytes can be inserted (insert mode) and deleted; the lengths
+  that measure the field changed follow, bookmarks move, Undo reverts each
+  at once. Typing fast in the hex view no longer loses the cursor to the
+  parse that follows each edit.
 
 ## 0.1.4
 

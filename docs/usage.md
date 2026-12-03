@@ -711,6 +711,18 @@ length field) is not rewritten around: the following fields are read from
 where they are. Trees carry the type of scalar fields for this
 (`tree::Field::ty`, `"ty"` in JSON).
 
+Bytes can be inserted and deleted too. *insert* (or the Insert key) turns on
+insert mode: bytes typed go in before the cursor. *Delete* (or the Delete
+key) deletes the selected bytes, or the byte at the cursor. The lengths that
+measure the field changed follow: an integer of the same struct, before the
+field, whose value was the field's length (or the length from the field to
+the end of the struct); a toast says which (`chunks[1].len 18 → 20`). Bytes
+inserted go into the field of the byte at the cursor. Bookmarks after move
+with the bytes. Each insertion or deletion, with its lengths, is undone at
+once; checksums are offered to fix as after any edit. While the size of the
+file has changed, the browser keeps the bookmarks as they were in the file
+opened.
+
 Files found inside the file (see [scanning](#scanning-for-embedded-files))
 are marked on the coverage strip and listed under it (*N embedded files*):
 click one to see its bytes, *Open* to open it as a file of its own (zlib

@@ -387,6 +387,8 @@ button:disabled { opacity: 0.4; cursor: default; }
 button.link { border: 0; font: inherit; }
 #hex:focus { outline: none; }
 .mk { box-shadow: inset 0 2px var(--text); }
+#hex.ins .cur { outline: none; box-shadow: inset 2px 0 var(--accent); }
+#ins[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); text-decoration: none; }
 .edited { font-weight: 700; color: var(--ok); box-shadow: inset 0 -2px var(--ok); }
 .gapb { background: var(--error-soft); }
 .foundb { background: var(--band-4); }
@@ -533,6 +535,7 @@ body.dragging main { outline: 1px dashed var(--accent); outline-offset: -6px; bo
     <h2>Hex <button class="ghost" id="back" title="Back to the file this one was found in" hidden>‹ Back</button><span class="grow" id="hex-name"></span>
       <input id="search" type="search" placeholder="find: 89 50 4e or text" aria-label="Find bytes or text" spellcheck="false">
       <button class="ghost" id="fix" title="Update the checksums and sizes the edits made wrong" hidden></button>
+      <button class="ghost" id="ins" title="Insert mode: bytes typed in the hex view are inserted before the cursor, instead of overwriting it (Insert key); Delete deletes" aria-pressed="false">insert</button>
       <button class="ghost" id="undo" title="Undo the last edit (Ctrl+Z)" hidden>Undo</button>
       <button class="ghost" id="save-file" title="Download the edited file" hidden>Download</button>
     </h2>
@@ -559,6 +562,7 @@ body.dragging main { outline: 1px dashed var(--accent); outline-offset: -6px; bo
       <input id="nf-name" aria-label="Field name" spellcheck="false" autocomplete="off" size="14">
       <select id="nf-type" aria-label="Field type"></select>
       <button type="submit">Add field</button>
+      <button type="button" id="nf-delete" title="Delete these bytes (Delete key); lengths that measure them follow">Delete</button>
       <button type="button" id="nf-mark" title="Name these bytes; bookmarks are kept for this file">Bookmark</button>
       <button type="button" class="ghost" id="nf-cancel" aria-label="Clear the selection">✕</button>
     </form>

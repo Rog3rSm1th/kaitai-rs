@@ -40,6 +40,8 @@ const state = {
   /// the browser under `fileKey` (see bookmarks).
   marks: [],
   fileKey: null,
+  /// Bytes typed in the hex view are inserted (see setInsert).
+  insert: false,
   markSel: null,
   /// Nodes selected before following offsets (see offsetLinks).
   jumps: [],
@@ -1374,14 +1376,54 @@ hex.addEventListener('keydown', (e) => {
       const at = state.cursor;
       const b = state.nibble * 16 + d;
       state.nibble = null;
-      state.cursor = Math.min(bytes.length - 1, at + 1);
-      applyEdit(at, Uint8Array.of(b));
-      inspect();
+      const insert = state.insert;
+      // On to the next byte now: the next one typed goes there, even before
+      // this edit is made.
+      state.cursor = insert ? at + 1 : Math.min(bytes.length - 1, at + 1);
+      queueEdit(() => {
+        if (insert) resize(at, 0, Uint8Array.of(b));
+        else applyEdit(at, Uint8Array.of(b));
+        state.cursor = Math.min(state.cursor, state.file.bytes.length - 1);
+        inspect();
+        renderHex(false);
+      });
     }
+  } else if (e.key === 'Delete') {
+    e.preventDefault();
+    deleteBytes();
+  } else if (e.key === 'Insert') {
+    e.preventDefault();
+    setInsert(!state.insert);
   } else if (e.key === 'Escape') {
     state.nibble = null;
     setRange(null);
   }
+});
+
+/// Deletes the selected bytes, or the byte at the cursor.
+function deleteBytes() {
+  const [a, b] = state.range ?? (state.cursor != null ? [state.cursor, state.cursor + 1] : []);
+  if (a === undefined) return;
+  state.nibble = null;
+  return queueEdit(() => {
+    resize(a, b - a, new Uint8Array(0));
+    state.cursor = Math.min(a, state.file.bytes.length - 1);
+    inspect();
+  });
+}
+
+/// Insert mode: bytes typed in the hex view are inserted before the cursor
+/// instead of overwriting it.
+function setInsert(on) {
+  state.insert = on;
+  state.nibble = null;
+  $('ins').setAttribute('aria-pressed', String(on));
+  hex.classList.toggle('ins', on);
+  renderHex(false);
+}
+$('ins').addEventListener('click', () => {
+  setInsert(!state.insert);
+  hex.focus();
 });
 
 // ---------- a field from selected bytes ----------
@@ -1501,6 +1543,7 @@ $('new-field').addEventListener('submit', async (e) => {
   }
 });
 $('nf-cancel').addEventListener('click', () => setRange(null));
+$('nf-delete').addEventListener('click', deleteBytes);
 
 // Dragging, or Shift and a click, selects.
 hex.addEventListener('pointerdown', (e) => {
@@ -1641,50 +1684,172 @@ $('compare-file').addEventListener('change', async (e) => {
 
 // ---------- editing ----------
 
+// Edits are groups of splices, undone together: `state.undo` holds { ops,
+// marks, sized } (`marks`: the bookmarks before, when they moved; `sized`:
+// the size of the file changed).
+
+/// Replaces `remove` bytes at `off` with `insert`, marking these as edited;
+/// returns what undoes it (see unsplice).
+function splice(off, remove, insert) {
+  const file = state.file.bytes;
+  const op = { off, removed: file.slice(off, off + remove), len: insert.length, editedBefore: state.edited.slice(off, off + remove) };
+  if (remove === insert.length) {
+    file.set(insert, off);
+    state.edited.fill(1, off, off + remove);
+  } else {
+    const n = file.length - remove + insert.length;
+    const bytes = new Uint8Array(n);
+    const ed = new Uint8Array(n);
+    bytes.set(file.subarray(0, off));
+    bytes.set(insert, off);
+    bytes.set(file.subarray(off + remove), off + insert.length);
+    ed.set(state.edited.subarray(0, off));
+    ed.fill(1, off, off + insert.length);
+    ed.set(state.edited.subarray(off + remove), off + insert.length);
+    state.file.bytes = bytes;
+    state.edited = ed;
+  }
+  return op;
+}
+
+function unsplice(op) {
+  splice(op.off, op.len, op.removed);
+  state.edited.set(op.editedBefore, op.off);
+}
+
 /// Writes `bytes` at `off` in the file, then parses it again.
 function applyEdit(off, bytes) {
   const file = state.file.bytes;
   if (off + bytes.length > file.length) throw new Error('past the end of the file');
-  const old = file.slice(off, off + bytes.length);
-  if (old.every((b, i) => b === bytes[i])) return;
-  state.undo.push([off, old]);
-  file.set(bytes, off);
-  state.edited.fill(1, off, off + bytes.length);
+  if (file.subarray(off, off + bytes.length).every((b, i) => b === bytes[i])) return;
+  state.undo.push({ ops: [splice(off, bytes.length, bytes)] });
   edited();
+}
+
+/// Lengths the tree shows: an integer of `seq` holding the length of a field
+/// after it in its struct (the nearest one), or of everything from that field
+/// to the end of the struct. [{ path, node, ty, at, value, target }]
+function lengthLinks(tree) {
+  const out = [];
+  const walk = (node, path) => {
+    if (node.k === 'struct') {
+      const ints = [];
+      for (const f of node.f) {
+        const p = `${path}${path && '.'}${f.name}`;
+        const s = f.node.s;
+        if (f.kind === 'seq' && s && f.node.k === 'int' && /^[us][1248](le|be)?$/.test(f.ty ?? '')) {
+          ints.push({ path: p, node: f.node, ty: f.ty, at: s[0], end: s[1], value: BigInt(f.node.v) });
+        } else if (f.kind === 'seq' && s) {
+          const len = BigInt(s[1] - s[0]);
+          const blob = f.node.k === 'bytes' || f.node.k === 'str';
+          const own = [...ints].reverse().find((i) => i.end <= s[0] && i.value === len && (len > 0n || blob));
+          if (own) out.push({ ...own, target: s });
+          if (node.s && node.s[1] > s[1]) {
+            const rest = BigInt(node.s[1] - s[0]);
+            const all = [...ints].reverse().find((i) => i.end <= s[0] && i.value === rest && rest > 0n);
+            if (all) out.push({ ...all, target: [s[0], node.s[1]] });
+          }
+        }
+        walk(f.node, p);
+      }
+    } else if (node.k === 'list') node.v.forEach((n, i) => walk(n, `${path}[${i}]`));
+  };
+  walk(tree, '');
+  return out;
+}
+
+/// Inserts or deletes bytes: replaces `remove` bytes at `off` with `insert`.
+/// The lengths that measure the field changed (see lengthLinks) follow, and
+/// bookmarks move with the bytes after. One edit, for Undo.
+function resize(off, remove, insert) {
+  const file = state.file.bytes;
+  const n = file.length - remove + insert.length;
+  if (n < 1) throw new Error('a file keeps at least one byte');
+  const delta = insert.length - remove;
+  // The field holding the edit: that of the byte inserted before, or all
+  // the bytes deleted.
+  const inside = (t) => t[0] <= off && off + Math.max(remove, 1) <= t[1];
+  const updates = [];
+  for (const l of state.tree ? lengthLinks(state.tree) : []) {
+    if (!inside(l.target) || (l.end > off && l.at < off + remove)) continue;
+    const value = l.value + BigInt(delta);
+    try {
+      const bytes = encodeValue(l.ty, String(value), l.node);
+      updates.push({ at: l.at >= off + remove ? l.at + delta : l.at, bytes, text: `${l.path} ${l.value} → ${value}` });
+    } catch {
+      // Out of range for its type: left as it is.
+    }
+  }
+  const marks = state.marks.map((m) => ({ ...m }));
+  const ops = [splice(off, remove, insert)];
+  for (const u of updates) ops.push(splice(u.at, u.bytes.length, u.bytes));
+  moveMarks(off, remove, insert.length);
+  state.undo.push({ ops, marks, sized: true });
+  saveMarks();
+  if (state.cursor != null) state.cursor = Math.min(state.cursor, n - 1);
+  edited();
+  if (updates.length) toast(`Updated ${updates.map((u) => u.text).join(', ')}`);
 }
 
 function undo() {
   const last = state.undo.pop();
   if (!last) return;
-  const [off, old] = last;
-  state.file.bytes.set(old, off);
-  // Still edited if an earlier edit touched it.
-  state.edited.fill(0, off, off + old.length);
-  for (const [o, b] of state.undo) state.edited.fill(1, Math.max(o, off), Math.min(o + b.length, off + old.length));
+  for (const op of [...last.ops].reverse()) unsplice(op);
+  if (last.marks) {
+    state.marks = last.marks;
+    saveMarks();
+  }
+  if (state.cursor != null) state.cursor = Math.min(state.cursor, state.file.bytes.length - 1);
   edited();
 }
 
 let reparseTimer = 0;
 function edited() {
   $('undo').hidden = !state.undo.length;
+  $('hex-name').textContent = `${state.file.name} · ${state.file.bytes.length.toLocaleString()} bytes`;
+  setRange(null);
   $('save-file').hidden = !state.edited.some((b) => b);
   entropy = null;
   renderHex(false);
   clearTimeout(reparseTimer);
-  reparseTimer = setTimeout(reparse, 120);
+  reparseTimer = setTimeout(() => {
+    reparseTimer = 0;
+    reparsing = reparse();
+  }, 120);
+}
+
+let reparsing = null;
+let editQueue = Promise.resolve();
+
+/// Runs edits made in the hex view one after the other, each once the file
+/// edited by the previous one is parsed: lengths follow the tree.
+function queueEdit(fn) {
+  editQueue = editQueue
+    .then(async () => {
+      if (reparseTimer) {
+        clearTimeout(reparseTimer);
+        reparseTimer = 0;
+        reparsing = reparse();
+      }
+      await reparsing;
+      fn();
+    })
+    .catch((err) => toast(err.message));
+  return editQueue;
 }
 
 /// Parses the edited file again, keeping the selected field.
 async function reparse() {
   const names = [];
   for (let n = state.selected; n && state.parents.get(n); n = state.parents.get(n)) names.unshift(state.rows.get(n)._entry.name);
-  const cursor = state.cursor;
   await call({ type: 'data', data: state.file.bytes, name: state.file.name });
   state.hints = null;
   if (!$('hints').hidden) loadHints();
   if (state.ksy.original !== null && ksy.value === state.ksy.original) await detect(state.format?.id);
   else await runSpec();
-  state.cursor = cursor;
+  // Where the cursor is now (it moves while typing), not where selecting the
+  // field again puts it.
+  const cursor = state.cursor;
   let node = state.tree;
   for (const name of names) {
     const kid = node && children(node).find((k) => k.name === name);
@@ -1694,6 +1859,7 @@ async function reparse() {
     node = kid.node;
   }
   if (node && names.length) select(node, true);
+  state.cursor = cursor;
   inspect();
   renderHex(false);
   // What is inside may have changed too (slow on large files: when idle).
@@ -1883,7 +2049,11 @@ function loadMarks() {
 function saveMarks() {
   const key = MARKS + state.fileKey;
   try {
-    state.marks.length ? localStorage.setItem(key, JSON.stringify(state.marks)) : localStorage.removeItem(key);
+    // Offsets of the file as opened: not kept while bytes are inserted or
+    // deleted.
+    if (!state.undo.some((g) => g.sized)) {
+      state.marks.length ? localStorage.setItem(key, JSON.stringify(state.marks)) : localStorage.removeItem(key);
+    }
   } catch {
     toast('The browser does not keep the bookmarks (storage is full or off)');
   }
@@ -1901,6 +2071,17 @@ function addMark(a, b, name) {
   state.marks.sort((x, y) => x.a - y.a || x.b - y.b);
   state.markSel = same || state.marks.find((m) => m.a === a && m.b === b);
   saveMarks();
+}
+
+/// Bookmarks after `remove` bytes at `off` replaced with `len` bytes: those
+/// after move, those around grow or shrink, those deleted go.
+function moveMarks(off, remove, len) {
+  const end = off + remove;
+  const delta = len - remove;
+  const start = (x) => (x <= off ? x : x >= end ? x + delta : off + len);
+  const stop = (x) => (x <= off ? x : x >= end ? x + delta : off);
+  state.marks = state.marks.map((m) => ({ ...m, a: start(m.a), b: stop(m.b) })).filter((m) => m.a < m.b);
+  if (!state.marks.includes(state.markSel)) state.markSel = null;
 }
 
 function removeMark(m) {

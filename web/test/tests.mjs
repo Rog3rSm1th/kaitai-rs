@@ -189,6 +189,44 @@ export const tests = [
     },
   },
   {
+    name: 'inserts and deletes bytes, lengths follow',
+    async test({ run, eq }) {
+      const text = `state.tree.f.find((f) => f.name === 'chunks').node.v.find((c) => c.f.find((f) => f.name === 'type').node.v === 'tEXt')`;
+      const field = (name) => `${text}.f.find((f) => f.name === '${name}').node`;
+      const [len, body] = await run(`return [Number(${field('len')}.v), ${field('body')}.s]`);
+      const size = await run(`return state.file.bytes.length`);
+      // A bookmark after the chunk moves with its bytes.
+      await run(`state.marks = [{ a: ${body[1] + 8}, b: ${body[1] + 12}, name: 'after' }]; showMarks()`);
+      // Insert mode: two bytes typed fast go in, in order, inside the body.
+      await run(`state.cursor = ${body[0] + 1}; $('ins').click(); ${keys(['a', 'b', 'c', 'd'])}`);
+      await eq(`$('ins').getAttribute('aria-pressed')`, 'true');
+      await eq(`[state.file.bytes.length, [...state.file.bytes.slice(${body[0] + 1}, ${body[0] + 3})]]`, [size + 2, [0xab, 0xcd]]);
+      await eq(`state.tree && Number(${field('len')}.v)`, len + 2);
+      await eq(`${field('body')}.s`, [body[0], body[1] + 2]);
+      await eq(`state.marks.map((m) => [m.a, m.b])`, [[body[1] + 10, body[1] + 14]]);
+      await eq(`state.cursor`, body[0] + 3);
+      // The CRC is wrong now: offered to fix.
+      await eq(`$('fix').hidden`, false);
+      // Undo, one byte at a time: the file as it was.
+      await run(`undo(); undo()`);
+      await eq(`state.file.bytes.length === ${size} && state.file.bytes.every((b, i) => b === samplePng()[i]) && Number(${field('len')}.v)`, len);
+      await eq(`[state.marks.map((m) => m.a), state.edited.some((b) => b)]`, [[body[1] + 8], false]);
+      // Deleting a selection.
+      await run(`$('ins').click(); setRange([${body[0] + 2}, ${body[0] + 4}]); $('nf-delete').click()`);
+      await eq(`[state.file.bytes.length, state.tree && Number(${field('len')}.v)]`, [size - 3, len - 3]);
+      // The Delete key deletes the byte at the cursor.
+      await run(`state.cursor = ${body[0] + 1}; ${keys(['Delete'])}`);
+      await eq(`[state.file.bytes.length, state.tree && Number(${field('len')}.v)]`, [size - 4, len - 4]);
+      // The browser keeps the bookmarks of the file as opened, not as moved.
+      await eq(`[state.marks[0].a, JSON.parse(localStorage.getItem('kaitai-rs:marks:' + state.fileKey))[0].a]`, [body[1] + 4, body[1] + 8]);
+      await run(`localStorage.removeItem('kaitai-rs:marks:' + state.fileKey)`);
+      // A file keeps one byte.
+      await run(`loadFile('one.bin', Uint8Array.of(7))`);
+      await run(`state.cursor = 0; ${keys(['Delete'])}`);
+      await eq(`[state.file.bytes.length, $('toast').textContent.includes('at least one byte')]`, [1, true]);
+    },
+  },
+  {
     name: 'coverage and gaps',
     async test({ run, eq }) {
       await run(setSpec(PARTIAL));
