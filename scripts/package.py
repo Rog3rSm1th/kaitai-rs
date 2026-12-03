@@ -63,7 +63,7 @@ dest = lambda f: os.path.join("dist", name, f)
 for f in ("LICENSE-MIT", "LICENSE-APACHE", "CHANGELOG.md"):
     shutil.copy(f, dest(f))
 if target == "web":
-    for f in ("index.html", "app.js", "worker.js", "kaitai_wasm.wasm", "kaitai_wasm.wasm.gz"):
+    for f in ("index.html", "app.js", "worker.js", "sw.js", "manifest.webmanifest", "kaitai_wasm.wasm", "kaitai_wasm.wasm.gz"):
         shutil.copy(os.path.join("web", f), dest(f))
     for d in ("fonts", "img"):
         shutil.copytree(os.path.join("web", d), dest(d))

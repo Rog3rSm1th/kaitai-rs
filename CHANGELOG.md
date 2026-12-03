@@ -29,6 +29,8 @@
   `indexOf` (~20× faster), coverage gaps come from the fields' spans instead
   of every byte, and the overview keeps its pixels between drawings. A file
   opened while the editor showed an imported file is parsed with the spec.
+- Web IDE: works offline once opened online, and installs as an app: a
+  service worker (network first, so never stale online), a manifest, icons.
 
 ## 0.1.4
 

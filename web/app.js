@@ -8,6 +8,9 @@ const $ = (id) => document.getElementById(id);
 // ---------- worker ----------
 
 const worker = new Worker('worker.js');
+
+// Offline, once seen online; installable as an app (see sw.js).
+if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
 const pending = new Map();
 let nextId = 1;
 function call(msg) {

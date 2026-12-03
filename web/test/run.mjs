@@ -20,8 +20,25 @@ const only = option('--only');
 const shots = option('--shots');
 const root = option('--root') || dirname(dirname(fileURLToPath(import.meta.url)));
 const sub = option('--base') || '';
-const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.gz': 'application/gzip', '.woff2': 'font/woff2', '.png': 'image/png' };
+const types = {
+  '.html': 'text/html',
+  '.js': 'text/javascript',
+  '.wasm': 'application/wasm',
+  '.gz': 'application/gzip',
+  '.woff2': 'font/woff2',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.webmanifest': 'application/manifest+json',
+};
+// `/__offline?on` / `/__offline?off` (from the tests): the server then
+// drops every other request, as without a network.
+let offline = false;
 const server = createServer((req, res) => {
+  if (req.url.startsWith('/__offline?')) {
+    offline = req.url.endsWith('?on');
+    return res.writeHead(204, { 'access-control-allow-origin': '*' }).end();
+  }
+  if (offline) return req.socket.destroy();
   const path = normalize(decodeURIComponent(req.url.split('?')[0]));
   try {
     const body = readFileSync(join(root, path.endsWith('/') ? `${path}index.html` : path));

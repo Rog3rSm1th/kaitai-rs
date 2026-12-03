@@ -755,6 +755,33 @@ export const tests = [
       if (r.length) throw new Error(r.join('\n'));
     },
   })),
+  {
+    // Last: the service worker stays for the tests after it.
+    name: 'works offline, once seen online',
+    async test({ run, eq }, page) {
+      const reload = async () => {
+        await run(`window.old = true; location.reload()`).catch(() => {});
+        await new Promise((r) => setTimeout(r, 300));
+        for (let i = 0; i < 100 && !(await page.run(`return !window.old && typeof ready === 'function' && ready()`).catch(() => false)); i++) await new Promise((r) => setTimeout(r, 100));
+      };
+      await eq(`document.querySelector('link[rel=manifest]').href.endsWith('manifest.webmanifest')`, true);
+      await run(`return navigator.serviceWorker.ready.then(() => 0)`);
+      // Kept: the page, its scripts, the module.
+      const kept = `caches.open('kaitai-rs-ide').then((c) => c.keys()).then((k) => ['/', '/app.js', '/worker.js', '/kaitai_wasm.wasm.gz'].every((f) => k.some((r) => r.url.endsWith(f))))`;
+      await eq(`(async () => { window.keptAll = await ${kept}; })(), window.keptAll`, true);
+      await reload();
+      await eq(`navigator.serviceWorker.controller !== null`, true);
+      try {
+        await run(`return fetch('/__offline?on').then(() => 0)`);
+        await reload();
+        await eq(`[window.old ?? 'reloaded', typeof ready === 'function' && ready(), document.title]`, ['reloaded', true, 'kaitai-rs Web IDE']);
+        await run(`loadFile('sample.png', samplePng())`);
+        await eq(`state.tree?.t`, 'png');
+      } finally {
+        await page.run(`return fetch('/__offline?off').then(() => 0)`).catch(() => {});
+      }
+    },
+  },
 ];
 
 /// Pairs of theme colors under WCAG AA (4.5:1) for text.

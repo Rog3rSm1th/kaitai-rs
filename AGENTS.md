@@ -28,7 +28,7 @@ plus a `.ksy` interpreter, a CLI and a WebAssembly Web IDE.
 | `crates/kaitai-py` | Python bindings (PyO3, `import kaitai_rs`): `pip install ./crates/kaitai-py`, tests in `tests/test_kaitai.py` |
 | `crates/kaitai-lsp` | `.ksy` language server (stdio JSON-RPC, no framework): diagnostics from the compiler, hover and contextual completion in `src/lib.rs` (also used by the Web IDE) |
 | `crates/kaitai-wasm` | C-ABI WebAssembly interface (no wasm-bindgen) for `web/` |
-| `web/` | Web IDE (plain HTML/JS, no build step): `index.html`, `app.js`, `worker.js`; `build.sh` builds the module; `test/`: tests in real browsers (no dependencies) |
+| `web/` | Web IDE (plain HTML/JS, no build step): `index.html`, `app.js`, `worker.js`, `sw.js` (offline, network first); `build.sh` builds the module; `test/`: tests in real browsers (no dependencies) |
 | `vendor/` | Git submodules: `kaitai_struct_formats` (gallery), `kaitai_struct_tests` (KST). Never edit them. |
 | `scripts/coverage.sh` | Line coverage of `cargo test` (build scripts included) |
 

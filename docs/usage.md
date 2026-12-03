@@ -777,6 +777,12 @@ are compared by position: an element added at the start makes the next ones
 differ. Trees are limited (2000 elements of a list): it says when only a part
 is compared.
 
+**Offline, as an app**: once opened with a network, the Web IDE works
+without one (a service worker keeps its files; online, they always come from
+the server). Browsers offer to install it as an app (*Install* in Chrome's
+address bar). Specs, files of one's own and bookmarks stay in the browser
+either way; files opened are never kept.
+
 **Files of one's own**: *+ file*, in the spec's header, adds a `.ksy` file
 that specs import by its id (`meta: {imports: [common]}` finds the file whose
 `meta/id` is `common`), from any spec, gallery ones included. Tabs over the
