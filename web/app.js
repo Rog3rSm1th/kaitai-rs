@@ -33,6 +33,9 @@ const state = {
   ksy: { path: '', original: null }, // spec in the editor; `original`: gallery text
   tree: null,
   errorAt: null,
+  /// Fields matching the tree's search box: { paths, set, within, i } (see
+/// findFields).
+  treeHits: null,
   selected: null,
   hover: null,
   rows: new Map(), // node -> row
@@ -893,6 +896,7 @@ function showTree(tree, error, errorAt) {
     expand(root);
     for (const c of root._kids?.children || []) if (c._node.k === 'struct') expand(c);
   }
+  findFields();
   computeCoverage();
   renderHex(false);
   details();
@@ -913,6 +917,8 @@ function makeRow(entry, depth) {
   }
   line.append(...summary(node));
   if (entry.ty) line.append(el('span', 'ty', entry.ty.replace(/^str:/, 'str ')));
+  if (state.treeHits?.set.has(node)) line.classList.add('match');
+  if (state.treeHits?.within.has(node)) markWithin(line, state.treeHits.within.get(node));
   row.append(line);
   Object.assign(row, { _node: node, _entry: entry, _depth: depth, _line: line, _twist: twist, _kids: null });
   state.rows.set(node, row);
@@ -1038,14 +1044,118 @@ function findPath(root, off) {
 
 function revealByte(off) {
   if (!state.tree) return;
-  const path = findPath(state.tree, off);
+  revealPath(findPath(state.tree, off));
+  scrollHexTo(off);
+}
+
+/// Expands the rows down to the last node of `path` (root first), and
+/// selects it.
+function revealPath(path) {
   for (const n of path.slice(0, -1)) {
     const row = state.rows.get(n);
     if (row) expand(row);
   }
   select(path[path.length - 1], true);
-  scrollHexTo(off);
 }
+
+// ---------- finding fields ----------
+
+/// What a field is found by: its name, its value as shown (numbers in
+/// decimal and hex, enums by name and number, bytes as hex) and its type.
+function fieldText(name, node, ty) {
+  const v = node.v;
+  let s;
+  switch (node.k) {
+    case 'int':
+      s = `${v} 0x${BigInt(v).toString(16)}`;
+      break;
+    case 'enum':
+      s = `${v ?? ''} ${node.n}`;
+      break;
+    case 'bytes':
+      s = `${v} ${(v.match(/../g) || []).join(' ')}`;
+      break;
+    case 'struct':
+      s = node.t;
+      break;
+    case 'float':
+    case 'bool':
+    case 'str':
+      s = String(v);
+      break;
+    default:
+      s = '';
+  }
+  return `${name}\n${s}\n${ty ?? ''}`.toLowerCase();
+}
+
+const MAX_HITS = 10000;
+
+/// Finds the fields matching the search box in the tree (paths from the
+/// root, in tree order), and marks their rows.
+function findFields() {
+  const q = $('tree-search').value.trim().toLowerCase();
+  const old = state.treeHits;
+  state.treeHits = null;
+  if (old) for (const n of [...old.set, ...old.within.keys()]) state.rows.get(n)?._line.classList.remove('match', 'within');
+  $('tree-search').classList.remove('miss');
+  $('tree-hits').hidden = !q || !state.tree;
+  if (!q || !state.tree) return;
+  const paths = [];
+  const walk = (name, node, ty, path) => {
+    path.push(node);
+    if (name && fieldText(name, node, ty).includes(q)) paths.push(path.slice());
+    for (const k of children(node)) {
+      if (paths.length >= MAX_HITS) break;
+      walk(k.name, k.node, k.ty, path);
+    }
+    path.pop();
+  };
+  walk('', state.tree, '', []);
+  const set = new Set(paths.map((p) => p[p.length - 1]));
+  // The structs and lists holding matches, and how many: said while folded.
+  const within = new Map();
+  for (const p of paths) for (const n of p.slice(1, -1)) within.set(n, (within.get(n) ?? 0) + 1);
+  state.treeHits = { paths, set, within, i: -1 };
+  for (const n of set) state.rows.get(n)?._line.classList.add('match');
+  for (const [n, k] of within) if (state.rows.has(n)) markWithin(state.rows.get(n)._line, k);
+  $('tree-search').classList.toggle('miss', !paths.length);
+  showHitCount();
+}
+
+function markWithin(line, n) {
+  line.classList.add('within');
+  line.dataset.hits = n >= MAX_HITS ? `${MAX_HITS}+` : n;
+}
+
+function showHitCount() {
+  const h = state.treeHits;
+  const n = h.paths.length >= MAX_HITS ? `${MAX_HITS}+` : h.paths.length;
+  $('tree-hits').textContent = h.i < 0 ? `${n}` : `${h.i + 1}/${n}`;
+}
+
+function nextField(backwards) {
+  if (!state.treeHits) findFields();
+  const h = state.treeHits;
+  if (!h) return;
+  if (!h.paths.length) {
+    toast('No field matches');
+    return;
+  }
+  const n = h.paths.length;
+  h.i = h.i < 0 ? (backwards ? n - 1 : 0) : (h.i + (backwards ? n - 1 : 1)) % n;
+  revealPath(h.paths[h.i]);
+  showHitCount();
+}
+
+$('tree-search').addEventListener('input', findFields);
+$('tree-search').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') nextField(e.shiftKey);
+  if (e.key === 'Escape') {
+    $('tree-search').value = '';
+    findFields();
+  }
+});
 
 // ---------- hex ----------
 

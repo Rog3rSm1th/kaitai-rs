@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Web IDE: *find field or value*, above the tree, finds fields by name,
+  value or type, in the whole tree (folded parts included); Enter and
+  Shift+Enter go from one to the next.
+
 ## 0.1.4
 
 The Web IDE for files no spec describes yet, and for writing specs: the

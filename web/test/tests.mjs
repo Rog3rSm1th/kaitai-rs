@@ -233,6 +233,40 @@ export const tests = [
     },
   },
   {
+    name: 'finds fields by name or value',
+    async test({ run, eq }) {
+      const enter = (shift = false) => `$('tree-search').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: ${shift} }))`;
+      await run(`${type('tree-search', 'WIDTH')} ${enter()}`);
+      await eq(`pathOf(state.selected)`, 'ihdr.width');
+      await eq(`$('tree-hits').textContent`, '1/1');
+      await eq(`document.querySelectorAll('#tree .row.match').length`, 1);
+      // By value, in hex: the CRC (u4) of a chunk deep in a list, whose row
+      // did not exist yet.
+      const crc = await run(`return state.tree.f.find((f) => f.name === 'chunks').node.v[1].f.find((f) => f.name === 'crc').node.v`);
+      await run(`${type('tree-search', '0x' + BigInt(crc).toString(16))} ${enter()}`);
+      await eq(`pathOf(state.selected)`, 'chunks[1].crc');
+      await eq(`state.rows.get(state.selected)._line.classList.contains('match')`, true);
+      // Folded, the list says it holds matches.
+      await eq(`state.rows.get(state.tree.f.find((f) => f.name === 'chunks').node)._line.classList.contains('within')`, true);
+      // Several matches, both ways round.
+      await run(type('tree-search', 'crc'));
+      const n = await run(`return state.treeHits.paths.length`);
+      if (n < 2) throw new Error(`${n} CRCs`);
+      await run(enter(true));
+      await eq(`$('tree-hits').textContent`, `${n}/${n}`);
+      await run(enter());
+      await eq(`$('tree-hits').textContent`, `1/${n}`);
+      // Kept across a parse: the spec edited, the search still marks rows.
+      await run(`ksy.value = ksy.value.replace('- id: magic', '- id: signature'); ksy.dispatchEvent(new Event('input'))`);
+      await eq(`state.tree && children(state.tree)[0].name === 'signature' && state.treeHits.paths.length`, n);
+      // Nothing: said, and cleared by Escape.
+      await run(type('tree-search', 'no such field'));
+      await eq(`$('tree-search').classList.contains('miss') && $('tree-hits').textContent`, '0');
+      await run(`$('tree-search').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
+      await eq(`[$('tree-search').value, $('tree-hits').hidden, state.treeHits]`, ['', true, null]);
+    },
+  },
+  {
     name: 'generated Rust',
     async test({ run, eq }) {
       await run(`$('rust-on').click()`);
