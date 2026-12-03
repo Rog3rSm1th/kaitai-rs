@@ -662,6 +662,13 @@ file is not kept. Select a
 field to highlight its bytes, click a byte to find its field. Everything
 runs in the browser.
 
+The tree and the spec are linked too: the field selected (in the tree or the
+hex view) has its declaration marked in the spec, and a click on a
+declaration in the spec (a field of `seq`, an instance, a parameter, a type)
+selects it in the tree: in the struct around the selection when it has that
+type, else in the first struct of that type. Structs are known by the name
+of their type, so the types of imported specs are not found in the spec.
+
 The data inspector under the hex view reads the bytes at the cursor as
 integers (8 to 64 bits, signed and unsigned), floats, a Unix time, bits and
 UTF-8, little- and big-endian side by side. *Find* searches bytes (`89 50

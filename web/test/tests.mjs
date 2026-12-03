@@ -78,6 +78,35 @@ export const tests = [
     },
   },
   {
+    name: 'tree and spec are linked',
+    async test({ run, eq }) {
+      const marked = `[...document.querySelectorAll('#hl .ln-def')].map((e) => e.textContent.trim()).join(' | ')`;
+      const clickLine = (text) => `ksy.focus(); const i = ksy.value.indexOf(${JSON.stringify(text)}); ksy.setSelectionRange(i, i); ksy.dispatchEvent(new MouseEvent('click'));`;
+      // The sample opens on `ihdr`: its declaration is marked, the spec not scrolled.
+      await eq(marked, '- id: ihdr | type: ihdr_chunk');
+      await eq(`$('spec-body').scrollTop`, 0);
+      await run(`revealByte(0x10)`);
+      await eq(`${marked}.startsWith('- id: width')`, true);
+      await eq(`ksy.value.split('\\n')[state.def.line]`, '      - id: width');
+      // Brought into view, unlike the sample's first selection.
+      await eq(`$('spec-body').scrollTop > 0`, true);
+      // A click on a declaration selects it: in the struct of the selection,
+      // else in the first one of its type.
+      await run(clickLine('id: height'));
+      await eq(`pathOf(state.selected)`, 'ihdr.height');
+      await run(clickLine('      - id: len'));
+      await eq(`pathOf(state.selected)`, 'chunks[0].len');
+      await run(clickLine('  ihdr_chunk:'));
+      await eq(`pathOf(state.selected)`, 'ihdr');
+      // Selected in the tree, a list element marks the list.
+      await run(`revealNode(state.tree.f.find((f) => f.name === 'chunks').node.v[1])`);
+      await eq(`${marked}.startsWith('- id: chunks')`, true);
+      // Edited: no mark left on lines that moved.
+      await run(setSpec('meta: {id: t}\n'));
+      await eq(`document.querySelectorAll('#hl .ln-def').length`, 0);
+    },
+  },
+  {
     name: 'live spec, errors, reset',
     async test({ run, eq }) {
       await run(setSpec(PARTIAL));

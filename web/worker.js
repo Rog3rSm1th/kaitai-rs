@@ -6,6 +6,7 @@
 // {type: 'interpret', ksy, path, instances} (.ksy interpreter),
 // {type: 'compile', ksy, path} (the Rust generated for a spec),
 // {type: 'complete' | 'hover', ksy, line, col} (help for the editor),
+// {type: 'outline', ksy} (where its types and fields are declared),
 // {type: 'checksums', format} (those of the data that are wrong),
 // {type: 'other', data, message}: `message`, on other data than the file,
 // {type: 'scan'} (files and compressed streams inside the data).
@@ -73,6 +74,8 @@ function handle(msg) {
       return withStrings([msg.ksy], (p, n) => wasm.kaitai_complete(p, n, msg.line, msg.col));
     case 'hover':
       return withStrings([msg.ksy], (p, n) => wasm.kaitai_hover(p, n, msg.line, msg.col));
+    case 'outline':
+      return withStrings([msg.ksy], wasm.kaitai_outline);
     case 'checksums':
       return withStrings([msg.format], (p, n) => wasm.kaitai_checksums(...data, p, n));
     case 'other': {

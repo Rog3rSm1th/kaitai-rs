@@ -1,9 +1,12 @@
 //! Help for writing `.ksy` specs, shared by the language server and the Web
-//! IDE: documentation under the cursor, completion, where a message is about.
+//! IDE: documentation under the cursor, completion, where a message is about,
+//! where things are declared.
 
 mod docs;
+mod outline;
 
 pub use docs::describe;
+pub use outline::{outline, Outline, Symbol, SymbolKind};
 
 /// A suggestion of [`complete`].
 #[derive(Debug, Clone, PartialEq, Eq)]

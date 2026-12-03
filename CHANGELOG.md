@@ -6,6 +6,11 @@
   it next time, instead of the sample (*Reset* forgets it). A spec written or
   edited here also parses the next files opened, instead of being replaced by
   the spec of their detected format.
+- Web IDE: the tree and the spec are linked: the declaration of the selected
+  field is marked in the spec, and a click on a declaration selects it in the
+  tree. `kaitai_lsp::outline` says where the types, fields, instances and
+  parameters of a spec are declared (lines it spans), even while it is being
+  typed; checked on the whole gallery.
 - Two helps: `kaitai --help` is short (the main commands, with examples) and
   `kaitai <command> --help` shows one command; `kaitai agent` is the reference
   for AI agents: every command and option, what to run when, output formats,

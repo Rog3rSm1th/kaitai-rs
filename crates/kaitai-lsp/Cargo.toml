@@ -17,3 +17,6 @@ path = "src/main.rs"
 [dependencies]
 kaitai-codegen.workspace = true
 serde_json = "1"
+
+[dev-dependencies]
+kaitai-ksy.workspace = true

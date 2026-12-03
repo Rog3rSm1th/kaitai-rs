@@ -206,6 +206,7 @@ let editTimer = 0;
 function setEditor(text) {
   // The same spec again (the file was edited): stay where the reader is.
   if (ksy.value !== text) {
+    state.def = null;
     ksy.value = text;
     ksy.setSelectionRange(0, 0);
     $('spec-body').scrollTop = 0;
@@ -215,6 +216,7 @@ function setEditor(text) {
 }
 
 ksy.addEventListener('input', () => {
+  state.def = null;
   highlight(null);
   rustChanged();
   hideHover();
@@ -411,10 +413,12 @@ function highlightLine(line) {
 
 function highlight(errLine) {
   const lines = ksy.value.split('\n');
+  const def = state.def;
   $('hl').innerHTML = lines
     .map((l, i) => {
       const h = highlightLine(l) || ' ';
-      return i + 1 === errLine ? `<span class="ln-err">${h}</span>` : h;
+      if (i + 1 === errLine) return `<span class="ln-err">${h}</span>`;
+      return def && def.line <= i && i <= def.end ? `<span class="ln-def">${h}</span>` : h;
     })
     .join('\n') + '\n';
   $('gutter').innerHTML = lines.map((_, i) => (i + 1 === errLine ? `<span class="err">${i + 1}</span>` : i + 1)).join('\n');
@@ -562,6 +566,90 @@ ksy.addEventListener('mousemove', (e) => {
   if (line >= 0 && col >= 0) help.timer = setTimeout(() => showHover(line, col), 350);
 });
 ksy.addEventListener('mouseleave', hideHover);
+
+// ---------- tree <-> spec ----------
+
+// A field selected in the tree (or the hex view) has its declaration marked in
+// the spec; a click on a declaration in the spec selects it in the tree.
+// Declarations come from `kaitai_lsp::outline`; structs are known by the name
+// of their type (`t`), the top-level one by `meta/id`.
+
+const outlines = { text: null, value: null };
+
+async function outline() {
+  const text = ksy.value;
+  if (outlines.text !== text) {
+    const value = await call({ type: 'outline', ksy: text });
+    if (ksy.value !== text) return null;
+    Object.assign(outlines, { text, value: value.crash ? { id: null, symbols: [] } : value });
+  }
+  return outlines.value;
+}
+
+/// The name of the type of declarations at `path` (`[]`: the top-level type).
+const typeOf = (o, path) => (path.length ? path[path.length - 1] : o.id);
+
+/// The struct that declares a node and the entry of the node in it (list
+/// elements: the list's).
+function owner(node) {
+  for (let n = node; ; ) {
+    const parent = state.parents.get(n);
+    if (!parent) return null;
+    if (parent.k === 'struct') return { struct: parent, entry: state.rows.get(n)._entry };
+    n = parent;
+  }
+}
+
+async function showDefinition(node, scroll) {
+  const o = await outline();
+  if (!o || state.selected !== node) return;
+  const own = owner(node);
+  let def = null;
+  if (own) {
+    const kinds = { seq: 'seq', instance: 'instance', param: 'param' };
+    const fits = (s) => s.name === own.entry.name && s.kind !== 'type' && typeOf(o, s.path) === own.struct.t;
+    def = o.symbols.find((s) => fits(s) && s.kind === kinds[own.entry.kind]) || o.symbols.find(fits) || null;
+  }
+  if (def?.line === state.def?.line && def?.end === state.def?.end) return;
+  state.def = def;
+  highlight(null);
+  if (!def || !scroll) return;
+  // Into view, unless it is already.
+  const body = $('spec-body');
+  const [top, bottom] = [def.line * 19, (def.end + 1) * 19 + 20];
+  if (top < body.scrollTop || bottom > body.scrollTop + body.clientHeight) body.scrollTop = Math.max(0, top - body.clientHeight / 3);
+}
+
+/// Nodes of the tree, depth first.
+function* walk(node) {
+  yield node;
+  for (const k of children(node)) yield* walk(k.node);
+}
+
+/// The node declared on a line of the spec: in the struct around the selection
+/// if it is of the right type, else in the first one.
+async function nodeAt(line) {
+  const o = await outline();
+  const sym = o && o.symbols.filter((s) => s.line <= line && line <= s.end).sort((a, b) => a.end - a.line - (b.end - b.line))[0];
+  if (!sym || !state.tree) return null;
+  const type = sym.kind === 'type' ? sym.name : typeOf(o, sym.path);
+  const inStruct = (st) => (sym.kind === 'type' ? st : st.f.find((f) => f.name === sym.name)?.node);
+  for (let n = state.selected; n; n = state.parents.get(n)) {
+    if (n.k === 'struct' && n.t === type && inStruct(n)) return inStruct(n);
+  }
+  for (const n of walk(state.tree)) {
+    if (n.k === 'struct' && n.t === type && inStruct(n)) return inStruct(n);
+  }
+  return null;
+}
+
+ksy.addEventListener('click', async () => {
+  if (ksy.selectionStart !== ksy.selectionEnd || $('tree').classList.contains('stale')) return;
+  const text = ksy.value;
+  const [line] = lineCol(ksy.selectionStart);
+  const node = await nodeAt(line);
+  if (node && ksy.value === text && node !== state.selected) revealNode(node);
+});
 
 // ---------- generated Rust (optional tab) ----------
 
@@ -862,7 +950,8 @@ function pathOf(node) {
   return parts.join('').replace(/^\./, '') || (state.tree?.t ?? '(root)');
 }
 
-function select(node, scrollTree) {
+/// `scrollSpec`: bring the declaration of the node into view in the spec.
+function select(node, scrollTree, scrollSpec = true) {
   state.gap = null;
   state.foundRange = null;
   if (node.s) {
@@ -877,6 +966,7 @@ function select(node, scrollTree) {
   if (node.s) scrollHexTo(node.s[0]);
   renderHex(false);
   details();
+  showDefinition(node, scrollSpec);
 }
 
 function details() {
@@ -1957,7 +2047,7 @@ async function openSample() {
   $('found').hidden = false;
   showFound();
   const ihdr = children(state.tree).find((k) => k.name === 'ihdr');
-  if (!state.selected && state.cursor == null && ihdr) select(ihdr.node, false);
+  if (!state.selected && state.cursor == null && ihdr) select(ihdr.node, false, false);
 }
 
 /// The spec kept by `draft`, without a file.

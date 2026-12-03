@@ -186,7 +186,11 @@ inlining otherwise. Measure with `examples/bench.rs` (kaitai-tests).
   (`kaitai_formats::SOURCES`).
 - `worker.js` loads `kaitai_wasm.wasm.gz` (inflated in JS), keeps the file
   in wasm memory, and answers `formats`, `source`, `data`, `parse`,
-  `interpret` messages. A trap reloads the module.
+  `interpret`, `outline`… messages (listed at its top). A trap reloads the
+  module.
+- Help in the editor comes from `kaitai-lsp`: `complete`, `hover`, and
+  `outline` (where types and fields are declared, read from the indentation
+  so that a spec being typed has one) for the links between tree and spec.
 - `app.js`: editor (textarea over a highlighted `<pre>`), tree (rows built
   lazily), virtualized hex view, splitters, theme. No framework, no build.
 - `web/build.sh` uses the size-optimized `wasm` profile (`Cargo.toml`).

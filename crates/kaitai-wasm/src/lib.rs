@@ -192,6 +192,43 @@ pub unsafe extern "C" fn kaitai_hover(ksy: *const u8, ksy_len: usize, line: usiz
     set_result(out);
 }
 
+/// Where things are declared in a spec (`kaitai_lsp::outline`): `{"id": name
+/// | null, "symbols": [{"path": [type names], "name", "kind", "line", "end",
+/// "col"}]}`.
+///
+/// # Safety
+/// The pointer must be valid for its length.
+#[no_mangle]
+pub unsafe extern "C" fn kaitai_outline(ksy: *const u8, ksy_len: usize) {
+    let ksy = String::from_utf8_lossy(unsafe { slice(ksy, ksy_len) });
+    set_result(outline_json(&ksy));
+}
+
+fn outline_json(ksy: &str) -> String {
+    let o = kaitai_lsp::outline(ksy);
+    let mut out = String::from("{\"id\":");
+    match &o.id {
+        Some(id) => json_str(id, &mut out),
+        None => out.push_str("null"),
+    }
+    out.push_str(",\"symbols\":[");
+    for (i, s) in o.symbols.iter().enumerate() {
+        out.push_str(if i > 0 { ",{\"path\":[" } else { "{\"path\":[" });
+        for (j, p) in s.path.iter().enumerate() {
+            if j > 0 {
+                out.push(',');
+            }
+            json_str(p, &mut out);
+        }
+        out.push_str("],\"name\":");
+        json_str(&s.name, &mut out);
+        let _ =
+            write!(out, ",\"kind\":\"{}\",\"line\":{},\"end\":{},\"col\":{}}}", s.kind.as_str(), s.line, s.end, s.col);
+    }
+    out.push_str("]}");
+    out
+}
+
 /// Checksums and sizes to update (`kaitai_formats::checksums`): `[{"offset",
 /// "bytes": [...], "what"}]`.
 ///
@@ -385,6 +422,15 @@ mod tests {
         assert!(j.contains("pub struct Png<'a>"), "{j}");
         let j = super::compile_json("meta: {id: t}\nseq: [{id: n, type: nope}]", "");
         assert!(j.starts_with("{\"spec_error\":") && j.ends_with(",\"line\":null}"), "{j}");
+    }
+
+    #[test]
+    fn outline_json() {
+        assert_eq!(
+            super::outline_json("meta:\n  id: t\nseq:\n  - id: \"a\"\n    type: u1\ntypes:\n  b:\n    instances:\n      c: {value: 1}\n"),
+            r#"{"id":"t","symbols":[{"path":[],"name":"a","kind":"seq","line":3,"end":4,"col":2},{"path":[],"name":"b","kind":"type","line":6,"end":8,"col":2},{"path":["b"],"name":"c","kind":"instance","line":8,"end":8,"col":6}]}"#
+        );
+        assert_eq!(super::outline_json(""), r#"{"id":null,"symbols":[]}"#);
     }
 
     #[test]

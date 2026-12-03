@@ -66,7 +66,8 @@ for (const name of args.length ? args : ['chrome', 'firefox']) {
         console.log(`${name}: FAILED ${t.name}\n${e.message.replace(/^/gm, '    ')}`);
       }
       // Tests share the browser's profile: what one keeps must not open the next one.
-      await page.run(`localStorage.clear()`).catch(() => {});
+      // (A spec typed less than 300 ms ago would be saved when the page goes.)
+      await page.run(`if (typeof draft === 'object') draft.clear(); localStorage.clear()`).catch(() => {});
       if (shots) await page.screenshot(join(shots, `${name}-${t.name.replace(/\W+/g, '-')}.png`)).catch(() => {});
     }
   } finally {
