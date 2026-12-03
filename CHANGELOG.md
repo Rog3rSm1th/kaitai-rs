@@ -25,6 +25,10 @@
   struct. `kaitai_codegen::interpret_eval` evaluates an expression in every
   struct of a type (as an instance added to it); `kaitai_eval` in the
   WebAssembly module.
+- Web IDE: faster on large files (64 MB): byte search goes through native
+  `indexOf` (~20× faster), coverage gaps come from the fields' spans instead
+  of every byte, and the overview keeps its pixels between drawings. A file
+  opened while the editor showed an imported file is parsed with the spec.
 
 ## 0.1.4
 

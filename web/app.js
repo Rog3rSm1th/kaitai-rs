@@ -178,7 +178,7 @@ async function loadFile(name, bytes, format, parent) {
   await call({ type: 'data', data: bytes, name });
   renderHex(true);
   // A spec written or edited here parses the file; else its format is detected.
-  const mine = state.ksy.original === null ? $('ksy').value.trim() : $('ksy').value !== state.ksy.original;
+  const mine = state.ksy.original === null ? mainSpec().trim() : mainSpec() !== state.ksy.original;
   if (!format && mine) await runSpec();
   else await detect(format);
   await scanFile();
@@ -2427,24 +2427,31 @@ function computeCoverage() {
   coverage = null;
   gaps = [];
   if (bytes && state.tree) {
-    const cov = new Uint8Array(bytes.length);
+    const n = bytes.length;
+    const cov = new Uint8Array(n);
+    const spans = [];
     const walk = (node, band) => {
       const kids = children(node);
       if (kids.some((k) => k.node.s && k.node.s[1] > k.node.s[0])) kids.forEach((k) => walk(k.node, band));
-      else if (node.s) cov.fill(band, Math.max(0, node.s[0]), Math.min(bytes.length, node.s[1]));
+      else if (node.s) {
+        const [a, b] = [Math.max(0, node.s[0]), Math.min(n, node.s[1])];
+        if (a < b) {
+          cov.fill(band, a, b);
+          spans.push([a, b]);
+        }
+      }
     };
     const top = children(state.tree);
     if (top.some((k) => k.node.s)) top.forEach((k, i) => walk(k.node, (i % 6) + 1));
     else walk(state.tree, 1);
-    for (let i = 0; i < cov.length; ) {
-      if (cov[i]) {
-        i++;
-        continue;
-      }
-      const a = i;
-      while (i < cov.length && !cov[i]) i++;
-      gaps.push([a, i]);
+    // Gaps: between the leaves' spans (not byte by byte: large files).
+    spans.sort((x, y) => x[0] - y[0]);
+    let end = 0;
+    for (const [a, b] of spans) {
+      if (a > end) gaps.push([end, a]);
+      end = Math.max(end, b);
     }
+    if (end < n) gaps.push([end, n]);
     coverage = cov;
   }
   drawOverview();
@@ -2476,6 +2483,25 @@ function computeEntropy(bytes, w) {
   return out;
 }
 
+/// Per pixel of a strip `w` wide: 0 if any of its bytes is undescribed, else
+/// the band of its first field. Kept until the coverage or the width change:
+/// on large files, going through every byte at each drawing is slow.
+let covPixels = null;
+function coveragePixels(w) {
+  if (covPixels?.cov === coverage && covPixels.px.length === w) return covPixels.px;
+  const n = coverage.length;
+  const px = new Uint8Array(w);
+  for (let x = 0; x < w; x++) {
+    const a = Math.floor((x * n) / w);
+    const b = Math.min(n, Math.max(a + 1, Math.floor(((x + 1) * n) / w)));
+    // The first undescribed byte, if any (fill gives a typed array view).
+    const sub = coverage.subarray(a, b);
+    px[x] = sub.indexOf(0) >= 0 ? 0 : sub[0];
+  }
+  covPixels = { cov: coverage, px };
+  return px;
+}
+
 function drawOverview() {
   const bytes = state.file?.bytes;
   $('overview').hidden = !bytes || !bytes.length;
@@ -2502,19 +2528,14 @@ function drawOverview() {
   g.fillRect(0, 0, w, covH);
   const dot = Math.max(1, Math.round(2 * dpr));
   if (coverage) {
+    const px = coveragePixels(w);
+    const [panel, error] = [color('--panel'), color('--error')];
     for (let x = 0; x < w; x++) {
-      const a = Math.floor((x * n) / w);
-      const b = Math.max(a + 1, Math.floor(((x + 1) * n) / w));
-      let gap = false;
-      let band = 0;
-      for (let i = a; i < b && i < n; i++) {
-        if (!coverage[i]) gap = true;
-        else band ||= coverage[i];
-      }
-      g.fillStyle = gap ? color('--panel') : bands[band - 1];
+      const gap = px[x] === 0;
+      g.fillStyle = gap ? panel : bands[px[x] - 1];
       g.fillRect(x, 0, 1, covH);
       if (gap) {
-        g.fillStyle = color('--error');
+        g.fillStyle = error;
         for (let y = (Math.floor(x / dot) % 2) * dot; y < covH; y += 2 * dot) g.fillRect(x, y, 1, Math.min(dot, covH - y));
       }
     }
@@ -2663,12 +2684,26 @@ function findNext(backwards) {
   const p = searchPattern(q);
   const n = bytes.length;
   const from = state.hit ? state.hit[0] + (backwards ? -1 : 1) : (state.cursor ?? 0);
-  for (let k = 0; k < n; k++) {
-    const i = (((backwards ? from - k : from + k) % n) + n) % n;
-    if (i + p.length > n) continue;
-    let ok = true;
-    for (let j = 0; j < p.length && ok; j++) ok = bytes[i + j] === p[j];
-    if (ok) {
+  const at = (i) => i + p.length <= n && p.every((b, j) => bytes[i + j] === b);
+  // Candidates by their first byte (indexOf is native: fast on large files),
+  // from `from` on, then around.
+  const find = () => {
+    if (!p.length) return -1;
+    if (!backwards) {
+      for (const [start, end] of [[Math.max(0, from), n], [0, Math.min(n, Math.max(0, from))]]) {
+        for (let i = bytes.indexOf(p[0], start); i >= 0 && i < end; i = bytes.indexOf(p[0], i + 1)) if (at(i)) return i;
+      }
+    } else {
+      for (const [start, end] of [[Math.min(n - 1, from), 0], [n - 1, Math.max(0, from + 1)]]) {
+        if (start < 0) continue;
+        for (let i = bytes.lastIndexOf(p[0], start); i >= end; i = i > 0 ? bytes.lastIndexOf(p[0], i - 1) : -1) if (at(i)) return i;
+      }
+    }
+    return -1;
+  };
+  {
+    const i = find();
+    if (i >= 0) {
       state.hit = [i, i + p.length];
       state.cursor = i;
       input.classList.remove('miss');

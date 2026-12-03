@@ -408,6 +408,18 @@ export const tests = [
       await run(type('search', '49 44 41 54'));
       await run(`$('search').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))`);
       await eq(`state.hit !== null && [...state.file.bytes.slice(...state.hit)]`, [0x49, 0x44, 0x41, 0x54]);
+      // Forward, backward, around the end: as a plain search finds them.
+      const all = await run(`const b = state.file.bytes, p = [0x00, 0x00], r = []; for (let i = 0; i + 1 < b.length; i++) if (b[i] === p[0] && b[i + 1] === p[1]) r.push(i); return r`);
+      const key = (shift) => `$('search').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: ${shift} }))`;
+      await run(`${type('search', '00 00')} state.hit = null; state.cursor = ${all.at(-1) + 1}; ${key(false)}`);
+      await eq(`state.hit?.[0]`, all[0]);
+      await run(key(false));
+      await eq(`state.hit?.[0]`, all[1]);
+      await run(key(true));
+      await run(key(true));
+      await eq(`state.hit?.[0]`, all.at(-1));
+      await run(`${type('search', 'de ad be ef 99')} ${key(false)}`);
+      await eq(`[state.hit, $('search').classList.contains('miss')]`, [null, true]);
     },
   },
   {
