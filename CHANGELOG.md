@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Web IDE: the last spec typed is kept by the browser and the page opens on
+  it next time, instead of the sample (*Reset* forgets it). A spec written or
+  edited here also parses the next files opened, instead of being replaced by
+  the spec of their detected format.
 - Two helps: `kaitai --help` is short (the main commands, with examples) and
   `kaitai <command> --help` shows one command; `kaitai agent` is the reference
   for AI agents: every command and option, what to run when, output formats,

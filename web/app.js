@@ -151,7 +151,9 @@ async function loadFile(name, bytes, format, parent) {
   $('hex-name').textContent = `${name} · ${bytes.length.toLocaleString()} bytes`;
   await call({ type: 'data', data: bytes, name });
   renderHex(true);
-  if (!format && state.ksy.original === null && $('ksy').value.trim()) await runSpec();
+  // A spec written or edited here parses the file; else its format is detected.
+  const mine = state.ksy.original === null ? $('ksy').value.trim() : $('ksy').value !== state.ksy.original;
+  if (!format && mine) await runSpec();
   else await detect(format);
   await scanFile();
 }
@@ -220,7 +222,44 @@ ksy.addEventListener('input', () => {
   setMode(state.ksy.original === null ? 'custom' : 'live');
   clearTimeout(editTimer);
   editTimer = setTimeout(runSpec, 250);
+  clearTimeout(draft.timer);
+  draft.timer = setTimeout(draft.save, 300);
 });
+
+// The last spec typed here is kept in the browser and comes back when the page
+// is opened again (instead of the sample). What was not typed here (a gallery
+// spec, a shared spec) is not kept: it can be got again.
+const draft = {
+  KEY: 'kaitai-rs-spec',
+  timer: 0,
+  save() {
+    clearTimeout(draft.timer);
+    draft.timer = 0;
+    const path = state.ksy.original === null ? '' : state.ksy.path;
+    const value = JSON.stringify({ text: ksy.value, path, name: $('spec-name').textContent });
+    try {
+      localStorage.setItem(draft.KEY, value);
+    } catch {}
+  },
+  clear() {
+    clearTimeout(draft.timer);
+    draft.timer = 0;
+    try {
+      localStorage.removeItem(draft.KEY);
+    } catch {}
+  },
+  /// `{text, path, name}`, or null.
+  load() {
+    try {
+      const d = JSON.parse(localStorage.getItem(draft.KEY));
+      return typeof d?.text === 'string' && typeof d.path === 'string' ? d : null;
+    } catch {
+      return null;
+    }
+  },
+};
+// Typed less than 300 ms before leaving.
+addEventListener('pagehide', () => draft.timer && draft.save());
 ksy.addEventListener('keydown', (e) => {
   if (suggestKey(e)) return;
   if (e.key === 'Tab' && !e.altKey && !e.ctrlKey && !e.metaKey) {
@@ -231,6 +270,7 @@ ksy.addEventListener('keydown', (e) => {
 
 $('reset').addEventListener('click', () => {
   if (state.ksy.original === null) return;
+  draft.clear();
   setEditor(state.ksy.original);
   setMode('gallery');
   detect();
@@ -1920,8 +1960,20 @@ async function openSample() {
   if (!state.selected && state.cursor == null && ihdr) select(ihdr.node, false);
 }
 
+/// The spec kept by `draft`, without a file.
+async function restoreDraft(saved) {
+  let original = null;
+  if (saved.path.startsWith('/gallery/')) original = (await call({ type: 'source', path: saved.path.slice(9) })) || null;
+  if (state.file) return;
+  state.ksy = { path: original === null ? '' : saved.path, original };
+  setEditor(saved.text);
+  $('spec-name').textContent = saved.name || 'saved spec';
+  setMode(original === null ? 'custom' : saved.text === original ? 'gallery' : 'live');
+  setSpecStatus('', 'Your last spec, kept by this browser: open a file to parse it.');
+}
+
 // At startup: the file of `?url=<file>`, nothing with a shared spec
-// (`#ksy=…`), else the sample.
+// (`#ksy=…`), else the last spec typed here, else the sample.
 const params = new URLSearchParams(location.search);
 const startUrl = params.get('url');
 if (startUrl) {
@@ -1930,7 +1982,9 @@ if (startUrl) {
     .then((buf) => loadFile(startUrl.split('/').pop(), new Uint8Array(buf)))
     .catch((e) => setStatus(`Cannot open ${startUrl}: ${e.message}`));
 } else if (!location.hash.startsWith('#ksy=')) {
-  openSample();
+  const saved = draft.load();
+  if (saved) restoreDraft(saved);
+  else openSample();
 }
 highlight(null);
 setMode('custom');

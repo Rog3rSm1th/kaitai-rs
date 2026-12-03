@@ -650,10 +650,15 @@ python3 -m http.server -d web 8000   # http://localhost:8000
 ```
 
 The page opens on a sample (a PNG with a GIF hidden after its end), unless
-the address has a file (`?url=<file>`) or a shared spec (`#ksy=…`).
+the address has a file (`?url=<file>`) or a shared spec (`#ksy=…`), or a spec
+was typed here last time.
 
 Drop a file: its format is detected and its spec opens in the editor. Edit
-the spec (or press *New*) and the file is parsed again as you type. Select a
+the spec (or press *New*) and the file is parsed again as you type. A spec
+written or edited here is kept for the next files opened (pick a format in
+the list, or *Reset*, to have it detected again), and by the browser: the
+page opens on it next time, instead of the sample (*Reset* forgets it). The
+file is not kept. Select a
 field to highlight its bytes, click a byte to find its field. Everything
 runs in the browser.
 

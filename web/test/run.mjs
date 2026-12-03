@@ -65,6 +65,8 @@ for (const name of args.length ? args : ['chrome', 'firefox']) {
         failed++;
         console.log(`${name}: FAILED ${t.name}\n${e.message.replace(/^/gm, '    ')}`);
       }
+      // Tests share the browser's profile: what one keeps must not open the next one.
+      await page.run(`localStorage.clear()`).catch(() => {});
       if (shots) await page.screenshot(join(shots, `${name}-${t.name.replace(/\W+/g, '-')}.png`)).catch(() => {});
     }
   } finally {

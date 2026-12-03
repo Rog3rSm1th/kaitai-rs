@@ -28,6 +28,38 @@ export const tests = [
     },
   },
   {
+    name: 'keeps the last spec typed, until reset',
+    async test({ run, eq }, page) {
+      const reload = async () => {
+        await run(`window.old = true; location.reload()`).catch(() => {});
+        await new Promise((r) => setTimeout(r, 300));
+        for (let i = 0; i < 100 && !(await page.run(`return !window.old && typeof ready === 'function' && ready()`).catch(() => false)); i++) await new Promise((r) => setTimeout(r, 100));
+      };
+      // A spec of one's own: back without the sample.
+      await run(`$('new').click()`);
+      await run(setSpec(PARTIAL));
+      await reload();
+      await eq(`ksy.value`, PARTIAL);
+      await eq(`state.file`, null);
+      await eq(`$('spec-mode').textContent`, 'custom');
+      // An edited gallery spec: back as an edit of it, parsing the next file.
+      await run(`localStorage.clear()`);
+      await reload();
+      await eq(`state.format?.id`, 'png');
+      await run(`ksy.value = ksy.value.replace('- id: magic', '- id: signature'); ksy.dispatchEvent(new Event('input'))`);
+      await eq(`state.tree && children(state.tree)[0].name`, 'signature');
+      await reload();
+      await eq(`state.file`, null);
+      await eq(`$('spec-mode').textContent`, 'live');
+      await run(`loadFile('sample.png', samplePng())`);
+      await eq(`state.tree && children(state.tree)[0].name`, 'signature');
+      await run(`$('reset').click()`);
+      await eq(`state.tree && children(state.tree)[0].name`, 'magic');
+      await reload();
+      await eq(`state.file?.name`, 'sample.png');
+    },
+  },
+  {
     name: 'opens the file of the url',
     path: '?url=worker.js',
     async test({ eq }) {
