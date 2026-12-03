@@ -608,7 +608,8 @@ mod tests {
         d.extend_from_slice(b"demo pack\0\0");
         d.extend_from_slice(&[0; 12]);
         let h = hints(&d);
-        let of = |k: HintKind| h.iter().filter(|x| x.kind == k).map(|x| (x.range.start, x.range.end)).collect::<Vec<_>>();
+        let of =
+            |k: HintKind| h.iter().filter(|x| x.kind == k).map(|x| (x.range.start, x.range.end)).collect::<Vec<_>>();
         // The length and its text; the text and its NUL; the zeros.
         assert_eq!(of(HintKind::Prefixed), [(5, 15)]);
         assert_eq!(of(HintKind::Terminated), [(6, 16)]);
