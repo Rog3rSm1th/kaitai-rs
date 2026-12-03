@@ -4,6 +4,8 @@
 // {type: 'data', data, name} (kept for the next calls),
 // {type: 'parse', format, instances} (compiled gallery parsers),
 // {type: 'interpret', ksy, path, instances} (.ksy interpreter),
+// {type: 'eval', ksy, path, ty, expr, instances} (interpret, with `expr`
+// evaluated in the structs of type `ty`),
 // {type: 'compile', ksy, path} (the Rust generated for a spec),
 // {type: 'complete' | 'hover', ksy, line, col} (help for the editor),
 // {type: 'outline', ksy} (where its types and fields are declared),
@@ -100,6 +102,8 @@ function handle(msg) {
       return withStrings([], () => wasm.kaitai_hints(...data));
     case 'compile':
       return withStrings([msg.ksy, msg.path], wasm.kaitai_compile);
+    case 'eval':
+      return withStrings([msg.ksy, msg.path, msg.ty, msg.expr], (...p) => wasm.kaitai_eval(...p, ...data, inst));
     case 'files':
       files = Object.entries(msg.files)
         .map(([name, src]) => `${name}\0${src}\0`)

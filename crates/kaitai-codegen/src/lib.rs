@@ -16,7 +16,7 @@ mod lazy;
 mod write;
 
 pub use diagram::{diagram, DiagramFormat};
-pub use interp::{interpret, Interpretation};
+pub use interp::{interpret, interpret_eval, Interpretation, EVAL};
 mod names;
 
 use std::cell::{Cell, RefCell};

@@ -145,6 +145,32 @@ pub unsafe extern "C" fn kaitai_interpret(
     set_result(interpret_json(&ksy, &path, unsafe { slice(data, data_len) }, instances != 0));
 }
 
+/// Evaluates an expression in the structs of a type (see
+/// [`interpret_json_eval`]).
+///
+/// # Safety
+/// The pointers must be valid for their lengths.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn kaitai_eval(
+    ksy: *const u8,
+    ksy_len: usize,
+    path: *const u8,
+    path_len: usize,
+    ty: *const u8,
+    ty_len: usize,
+    expr: *const u8,
+    expr_len: usize,
+    data: *const u8,
+    data_len: usize,
+    instances: u32,
+) {
+    let [ksy, path, ty, expr] = [(ksy, ksy_len), (path, path_len), (ty, ty_len), (expr, expr_len)]
+        .map(|(p, n)| String::from_utf8_lossy(unsafe { slice(p, n) }));
+    let data = unsafe { slice(data, data_len) };
+    set_result(interpret_json_eval(&ksy, &path, data, instances != 0, Some((&ty, &expr))));
+}
+
 /// The Rust parser generated for a `.ksy` source (see [`compile_json`]).
 ///
 /// # Safety
@@ -345,9 +371,20 @@ pub unsafe extern "C" fn kaitai_set_files(files: *const u8, len: usize) {
 /// [...]}`, or `{"spec_error": msg,
 /// "line": n | null}` when the spec is invalid.
 pub fn interpret_json(ksy: &str, path: &str, data: &[u8], instances: bool) -> String {
+    interpret_json_eval(ksy, path, data, instances, None)
+}
+
+/// [`interpret_json`], with an expression evaluated in the structs of a type
+/// (`(type, expr)`, see `kaitai_codegen::interpret_eval`): its value is the
+/// field `kaitai_rs_eval` of these structs (instances are evaluated).
+pub fn interpret_json_eval(ksy: &str, path: &str, data: &[u8], instances: bool, eval: Option<(&str, &str)>) -> String {
+    let instances = instances || eval.is_some();
     let mut ctx = Ctx { instances, max_bytes: 256, max_items: 2000, max_nodes: 200_000, ..Ctx::default() };
     let path = (!path.is_empty()).then(|| std::path::Path::new(path));
-    let r = OPTIONS.with(|o| kaitai_codegen::interpret(ksy, path, data, &o.borrow(), &mut ctx));
+    let r = OPTIONS.with(|o| match eval {
+        None => kaitai_codegen::interpret(ksy, path, data, &o.borrow(), &mut ctx),
+        Some((ty, expr)) => kaitai_codegen::interpret_eval(ksy, path, data, &o.borrow(), &mut ctx, ty, expr),
+    });
     let mut out = String::new();
     match r {
         Err(e) => spec_error(&e, &mut out),
@@ -570,6 +607,15 @@ mod tests {
         super::set_files("");
         let j = super::interpret_json(main, "", b"\x07", false);
         assert!(j.starts_with("{\"spec_error\":"), "{j}");
+        // An expression, in the structs of a type.
+        let j = super::interpret_json_eval(
+            "meta: {id: t}\nseq:\n  - {id: a, type: u1}\n",
+            "",
+            b"\x07",
+            false,
+            Some(("t", "a * 6")),
+        );
+        assert!(j.contains("\"kaitai_rs_eval\"") && j.contains("42"), "{j}");
         let j = super::interpret_json("meta: [", "", b"", false);
         assert!(j.starts_with("{\"spec_error\":") && j.contains("\"line\":1"), "{j}");
     }

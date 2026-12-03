@@ -1163,6 +1163,7 @@ function select(node, scrollTree, scrollSpec = true) {
 }
 
 function details() {
+  showEvalContext();
   const d = $('details');
   const n = state.selected;
   if (!n) {
@@ -1270,6 +1271,72 @@ function revealPath(path) {
   }
   select(path[path.length - 1], true);
 }
+
+// ---------- expressions ----------
+
+/// The struct an expression is evaluated in: the selected one, or the one
+/// holding the selection.
+function evalContext() {
+  for (let n = state.selected; n; n = state.parents.get(n)) if (n.k === 'struct') return n;
+  return state.tree?.k === 'struct' ? state.tree : null;
+}
+
+/// Names from the root down to `node` (fields, `[i]`).
+function namePath(node) {
+  const names = [];
+  for (let n = node; n && state.parents.get(n); n = state.parents.get(n)) names.unshift(state.rows.get(n)._entry.name);
+  return names;
+}
+
+function showEvalContext() {
+  const c = evalContext();
+  $('console').hidden = !c;
+  if (c) $('console-ctx').textContent = `in ${c.t}${c === state.tree ? '' : ` · ${pathOf(c)}`}`;
+}
+
+const evalHistory = { items: [], at: 0 };
+
+/// Evaluates the expression typed in the struct of the selection: the file
+/// is parsed again with it as an instance of that type.
+async function evaluate() {
+  const expr = $('expr').value.trim();
+  const c = evalContext();
+  if (!expr || !c || !state.file) return;
+  if (evalHistory.items[evalHistory.items.length - 1] !== expr) evalHistory.items.push(expr);
+  evalHistory.at = evalHistory.items.length;
+  const names = namePath(c);
+  const r = await call({ type: 'eval', ksy: mainSpec(), path: state.ksy.path, ty: c.t, expr, instances: $('instances').checked });
+  const line = el('div');
+  line.append(el('span', 'q', `${expr} = `));
+  const error = r.crash || r.spec_error;
+  let v = null;
+  if (!error) {
+    let n = r.tree;
+    for (const name of names) n = n && children(n).find((k) => k.name === name)?.node;
+    v = n?.k === 'struct' ? n.f.find((f) => f.name === 'kaitai_rs_eval')?.node : null;
+  }
+  // The instance the expression is put in is not news.
+  if (error) line.append(el('span', 'err', error.replace(/^.*?`?kaitai_rs_eval`?:\s*/s, '').replace(/kaitai_rs_eval/g, 'the expression')));
+  else if (!v) line.append(el('span', 'err', 'not evaluated here (the file was not parsed this far)'));
+  else line.append(...summary(v));
+  const out = $('console-out');
+  out.append(line);
+  while (out.children.length > 20) out.firstChild.remove();
+  out.scrollTop = out.scrollHeight;
+}
+
+$('console').addEventListener('submit', (e) => {
+  e.preventDefault();
+  evaluate();
+});
+$('expr').addEventListener('keydown', (e) => {
+  const h = evalHistory;
+  if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && h.items.length) {
+    e.preventDefault();
+    h.at = Math.max(0, Math.min(h.items.length, h.at + (e.key === 'ArrowUp' ? -1 : 1)));
+    $('expr').value = h.items[h.at] ?? '';
+  }
+});
 
 // ---------- finding fields ----------
 

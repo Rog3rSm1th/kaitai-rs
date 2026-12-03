@@ -337,6 +337,13 @@ button:disabled { opacity: 0.4; cursor: default; }
 #inspector .none { color: var(--faint); }
 
 /* Spec / Rust tabs */
+#console { border-top: 1px solid var(--border); background: var(--glass-2); padding: 4px 10px 6px; font: 12px/18px var(--mono); }
+#console label { display: flex; align-items: center; gap: 8px; }
+#console-ctx { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%; }
+#expr { flex: 1; min-width: 0; font: 12px var(--mono); padding: 3px 6px; border: 1px solid var(--border-strong); border-radius: 0; background: var(--panel); color: var(--text); }
+#console-out { max-height: 80px; overflow: auto; overflow-wrap: anywhere; }
+#console-out:empty { display: none; }
+#console-out .q { color: var(--muted); }
 #files { display: flex; flex-wrap: wrap; align-items: center; padding: 0 8px; border-bottom: 1px solid var(--border); background: var(--glass-2); }
 #files [role="tab"] { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--muted); padding: 5px 8px; font: 12px var(--mono); text-transform: none; letter-spacing: 0; }
 #files [role="tab"][aria-selected="true"] { border-bottom-color: var(--accent); color: var(--text); font-weight: 700; }
@@ -536,6 +543,11 @@ body.dragging main { outline: 1px dashed var(--accent); outline-offset: -6px; bo
       <button class="ghost" id="export" title="Download the tree as JSON" disabled>JSON</button></h2>
     <div id="diff" hidden></div>
     <div class="body" id="tree"></div>
+    <form id="console" hidden>
+      <div id="console-out" aria-live="polite"></div>
+      <label><span id="console-ctx"></span>
+        <input id="expr" placeholder="expression: len * 2, _parent.size, _io.pos…" aria-label="Expression to evaluate in the selected struct" spellcheck="false" autocomplete="off"></label>
+    </form>
   </section>
   <div class="split" data-split="2"></div>
   <section class="panel">

@@ -266,6 +266,39 @@ export const tests = [
     },
   },
   {
+    name: 'evaluates expressions in the selected struct',
+    async test({ run, eq }) {
+      const ask = (expr) => `$('expr').value = ${JSON.stringify(expr)}; $('console').requestSubmit()`;
+      const last = `$('console-out').lastElementChild?.textContent`;
+      // In the struct holding the selected field.
+      await run(`revealByte(0x10)`);
+      await eq(`$('console-ctx').textContent`, 'in ihdr_chunk · ihdr');
+      await run(ask('width * height + _root.ihdr_len'));
+      await eq(last, 'width * height + _root.ihdr_len = 269 0x10d');
+      // At the root, with the stream.
+      await run(`revealNode(state.tree.f.find((f) => f.name === 'ihdr_len').node)`);
+      await eq(`$('console-ctx').textContent`, 'in png');
+      await run(ask('_io.size'));
+      await eq(last, '_io.size = 1214 0x4be');
+      // In a list element: its own fields.
+      const crc = await run(`return state.tree.f.find((f) => f.name === 'chunks').node.v[1].f.find((f) => f.name === 'len').node.v`);
+      await run(`revealNode(state.tree.f.find((f) => f.name === 'chunks').node.v[1].f.find((f) => f.name === 'len').node)`);
+      await eq(`$('console-ctx').textContent`, 'in chunk · chunks[1]');
+      await run(ask('len'));
+      await eq(last, `len = ${crc}${Number(crc) > 9 ? ' 0x' + Number(crc).toString(16) : ''}`);
+      // Errors, said.
+      await run(ask('len +'));
+      await eq(last, 'len + = expression `len +`: unexpected end of expression (column 6)');
+      await run(ask('nope'));
+      await eq(`$('console-out').lastElementChild.querySelector('.err') !== null`, true);
+      // History, with the arrows.
+      await run(`$('expr').value = ''; $('expr').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp' }))`);
+      await eq(`$('expr').value`, 'nope');
+      await run(`$('expr').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp' }))`);
+      await eq(`$('expr').value`, 'len +');
+    },
+  },
+  {
     name: 'coverage and gaps',
     async test({ run, eq }) {
       await run(setSpec(PARTIAL));

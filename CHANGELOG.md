@@ -21,6 +21,10 @@
 - Web IDE: specs in several files: *+ file* adds a `.ksy` file of one's own
   that specs import by its id, edited in a tab over the editor and kept by
   the browser. The WebAssembly module takes them with `kaitai_set_files`.
+- Web IDE: a console under the tree evaluates expressions in the selected
+  struct. `kaitai_codegen::interpret_eval` evaluates an expression in every
+  struct of a type (as an instance added to it); `kaitai_eval` in the
+  WebAssembly module.
 
 ## 0.1.4
 

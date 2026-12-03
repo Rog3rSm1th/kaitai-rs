@@ -398,6 +398,11 @@ if let Some(e) = out.error { eprintln!("stopped at {:?}: {e}", out.error_at); } 
 if let Some((ty, id)) = out.error_field { eprintln!("in {ty}.{id}"); } // the innermost field that failed
 ```
 
+`kaitai_codegen::interpret_eval(…, type_name, expr)` also evaluates an
+expression in every struct of a type (of the spec or its imports): it is
+added to that type as an instance `value: expr` named `kaitai_codegen::EVAL`,
+found in the tree with the other instances (`ctx.instances`).
+
 It returns the same tree as compiled `_tree` methods. It is slower than
 compiled parsers but supports everything they do, plus `_parent` resolved at
 run time; it cannot run custom processors. The gallery is available for
@@ -675,6 +680,12 @@ When the spec stops parsing early, the declaration of the field that failed
 banner over the tree say which (`Parsing stopped in chunk.body at 0x1c: …`);
 a click on either brings the declaration into view (the banner also selects
 the bytes where it stopped). Fields of imported specs are named, not marked.
+
+The console under the tree evaluates an expression (`len * 2`,
+`_parent.header.size`, `_io.size`, `_root.chunks.size`…) in the struct of the
+selection (the selected struct, or the one holding the selected field), as
+an instance of its type would: Enter evaluates, the arrows go through the
+expressions typed. Errors are said: an invalid expression, a missing field.
 
 *Find field or value*, above the tree, finds fields by name, by value
 (numbers in decimal or `0x…` hex, enums by name or number, strings, bytes as

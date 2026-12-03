@@ -47,9 +47,65 @@ pub fn interpret(
     opts: &Options,
     ctx: &mut Ctx,
 ) -> crate::Result<Interpretation> {
+    run(src, path, data, opts, ctx, None)
+}
+
+/// The instance [`interpret_eval`] adds.
+pub const EVAL: &str = "kaitai_rs_eval";
+
+/// [`interpret`], with an expression evaluated in every struct of type
+/// `type_name` (a name of `types:` or a `meta/id`, in the spec or its
+/// imports): it is added to that type as the instance [`EVAL`] (`value:
+/// expr`), whose value is in the tree when `ctx.instances` is set. `Err`
+/// when no type has that name, or the expression is invalid.
+pub fn interpret_eval(
+    src: &str,
+    path: Option<&Path>,
+    data: &[u8],
+    opts: &Options,
+    ctx: &mut Ctx,
+    type_name: &str,
+    expr: &str,
+) -> crate::Result<Interpretation> {
+    run(src, path, data, opts, ctx, Some((type_name, expr)))
+}
+
+/// Adds the instance [`EVAL`] to the types named `ty` in `t` (named `name`);
+/// whether any was.
+fn add_eval(t: &mut kaitai_ksy::TypeSpec, name: &str, ty: &str, expr: &str) -> bool {
+    let mut found = false;
+    if name == ty {
+        let value = Some(kaitai_ksy::Expr(expr.to_string()));
+        t.instances.insert(EVAL.to_string(), kaitai_ksy::Attr { value, ..Default::default() });
+        found = true;
+    }
+    for (n, sub) in t.types.iter_mut() {
+        found |= add_eval(sub, n, ty, expr);
+    }
+    found
+}
+
+fn run(
+    src: &str,
+    path: Option<&Path>,
+    data: &[u8],
+    opts: &Options,
+    ctx: &mut Ctx,
+    eval: Option<(&str, &str)>,
+) -> crate::Result<Interpretation> {
     let what = path.map(|p| format!("{}: ", p.display())).unwrap_or_default();
     let spec = kaitai_ksy::parse(src).map_err(|e| crate::Error(format!("{what}invalid YAML: {e}")))?;
-    let loaded = crate::load_imports(spec, path, opts)?;
+    let mut loaded = crate::load_imports(spec, path, opts)?;
+    if let Some((ty, expr)) = eval {
+        let mut found = false;
+        for l in &mut loaded {
+            let id = l.spec.meta.as_ref().and_then(|m| m.id.clone()).unwrap_or_default();
+            found |= add_eval(&mut l.spec, &id, ty, expr);
+        }
+        if !found {
+            crate::bail!("no type named `{ty}`");
+        }
+    }
     let mut c = Compiler::new(&loaded)?;
     c.resolve_fields()?;
     // A `struct` parameter receiving different types is fine at run time.
