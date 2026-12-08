@@ -9,6 +9,8 @@ use kaitai_rt::tree::Value;
 pub struct Found<'a> {
     pub value: &'a Value,
     pub span: Option<(usize, usize)>,
+    /// How a `seq` field is encoded (see `Field::ty`); empty otherwise.
+    pub ty: &'static str,
 }
 
 /// The value at `path` (empty: the root), or why there is none, saying what
@@ -18,7 +20,7 @@ pub fn resolve<'a>(tree: &'a Value, path: &str) -> Result<Found<'a>, String> {
         Value::Struct(s) => s.span,
         _ => None,
     };
-    let mut at = Found { value: tree, span: root_span };
+    let mut at = Found { value: tree, span: root_span, ty: "" };
     let mut done = String::new();
     for seg in segments(path) {
         at = step(at.value, seg).map_err(|e| match done.as_str() {
@@ -68,7 +70,8 @@ fn step<'a>(v: &'a Value, seg: &str) -> Result<Found<'a>, String> {
         let names: Vec<&str> = s.fields.iter().map(|f| f.name).collect();
         return Err(format!("no field `{name}`; fields: {}", names.join(", ")));
     };
-    let Some(sel) = sel else { return Ok(Found { value: &f.value, span: f.span }) };
+    let seq = f.kind == kaitai_rt::tree::FieldKind::Seq;
+    let Some(sel) = sel else { return Ok(Found { value: &f.value, span: f.span, ty: if seq { f.ty } else { "" } }) };
     let Value::List(items) = &f.value else {
         return Err(format!("`{name}`: not a list, but {}", kind(&f.value)));
     };
@@ -94,7 +97,7 @@ fn pick<'a>(items: &'a [Value], sel: &str, name: &str) -> Result<Found<'a>, Stri
         Value::Struct(s) => s.span,
         _ => None,
     };
-    Ok(Found { value: item, span })
+    Ok(Found { value: item, span, ty: "" })
 }
 
 /// Whether a list element has `field=value` (enum name or number, `prefix*`).

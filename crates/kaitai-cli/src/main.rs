@@ -2,7 +2,9 @@
 //! structure (with the Kaitai Struct gallery formats or a `.ksy`), and the
 //! files hidden inside.
 
+mod audit;
 mod checksum;
+mod compare;
 mod diff;
 mod find;
 mod help;
@@ -12,6 +14,7 @@ mod identify;
 mod path;
 mod peek;
 mod render;
+mod set;
 
 use std::io::{IsTerminal, Write};
 use std::path::Path;
@@ -38,6 +41,9 @@ enum Command {
     Study,
     Hints,
     Get,
+    Set,
+    Compare,
+    Audit,
     Scan,
     Check,
     Formats,
@@ -65,6 +71,8 @@ struct Args {
     inflate: bool,
     at: Option<usize>,
     bytes: bool,
+    out: Option<String>,
+    no_fix: bool,
 }
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
@@ -87,6 +95,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         inflate: false,
         at: None,
         bytes: false,
+        out: None,
+        no_fix: false,
     };
     // Options of every command may come before it: `kaitai --color never
     // diff a b` is `kaitai diff --color never a b`.
@@ -113,6 +123,9 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         Some("study") => Command::Study,
         Some("hints") => Command::Hints,
         Some("get") => Command::Get,
+        Some("set") => Command::Set,
+        Some("compare") => Command::Compare,
+        Some("audit") => Command::Audit,
         Some("scan") => Command::Scan,
         Some("check") => Command::Check,
         Some("guide") => Command::Guide,
@@ -143,21 +156,57 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         match arg.as_str() {
             "--" => paths_only = true,
             "-f" | "--format" => {
-                only(&arg, &[Command::Identify, Command::Tree, Command::Hex, Command::Get, Command::Find])?;
+                only(
+                    &arg,
+                    &[
+                        Command::Identify,
+                        Command::Tree,
+                        Command::Hex,
+                        Command::Get,
+                        Command::Find,
+                        Command::Set,
+                        Command::Compare,
+                        Command::Audit,
+                    ],
+                )?;
                 let id = value(&arg)?;
                 let f = kaitai_formats::find(&id).ok_or(format!("unknown format `{id}` (see `kaitai formats`)"))?;
                 a.format = Some(f);
             }
             "-k" | "--ksy" => {
-                only(&arg, &[Command::Identify, Command::Tree, Command::Hex, Command::Get, Command::Find])?;
+                only(
+                    &arg,
+                    &[
+                        Command::Identify,
+                        Command::Tree,
+                        Command::Hex,
+                        Command::Get,
+                        Command::Find,
+                        Command::Set,
+                        Command::Compare,
+                        Command::Audit,
+                    ],
+                )?;
                 a.ksy = Some(value(&arg)?);
             }
             "--json" => {
-                only(&arg, &[Command::Identify, Command::Tree, Command::Hex, Command::Get, Command::Scan])?;
+                only(
+                    &arg,
+                    &[
+                        Command::Identify,
+                        Command::Tree,
+                        Command::Hex,
+                        Command::Get,
+                        Command::Scan,
+                        Command::Set,
+                        Command::Compare,
+                        Command::Audit,
+                    ],
+                )?;
                 a.json = true;
             }
             "-i" | "--instances" => {
-                only(&arg, &[Command::Tree])?;
+                only(&arg, &[Command::Tree, Command::Compare])?;
                 a.instances = true;
             }
             "-d" | "--depth" => {
@@ -165,7 +214,10 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                 a.depth = value(&arg)?.parse().map_err(|_| "--depth expects a number".to_string())?;
             }
             "-a" | "--all" => {
-                only(&arg, &[Command::Tree, Command::Hex, Command::Hints, Command::Study, Command::Find])?;
+                only(
+                    &arg,
+                    &[Command::Tree, Command::Hex, Command::Hints, Command::Study, Command::Find, Command::Audit],
+                )?;
                 a.all = true;
             }
             "-o" | "--offsets" => {
@@ -200,6 +252,14 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "-l" | "--length" => {
                 only(&arg, &[Command::Hex, Command::Peek, Command::Diff])?;
                 a.length = Some(number(&value(&arg)?).ok_or("--length expects a number")?);
+            }
+            "--out" => {
+                only(&arg, &[Command::Set])?;
+                a.out = Some(value(&arg)?);
+            }
+            "--no-fix" => {
+                only(&arg, &[Command::Set])?;
+                a.no_fix = true;
             }
             "-x" | "--extract" => {
                 only(&arg, &[Command::Scan])?;
@@ -240,6 +300,17 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         | (Command::Tree | Command::Hex | Command::Peek | Command::Hints | Command::Scan | Command::Check, 1)
         | (Command::Identify, _) => {}
         (Command::Diff, 1) => return Err("`kaitai diff` compares several files".into()),
+        (Command::Compare, 2) | (Command::Audit, _) => {}
+        (Command::Compare, _) => return Err("`kaitai compare` compares two files: `kaitai compare <a> <b>`".into()),
+        (Command::Set, 1) => return Err("nothing to set: `kaitai set <file> <path>=<value>... --out <new>`".into()),
+        (Command::Set, _) if a.out.is_none() => {
+            return Err("`kaitai set` writes a new file: give it with `--out <new>` (`--out -`: stdout)".into())
+        }
+        (Command::Set, _) => {
+            if let Some(bad) = a.files[1..].iter().find(|s| set::assignment(s).is_none()) {
+                return Err(format!("`{bad}`: expected <path>=<value>"));
+            }
+        }
         (Command::Diff | Command::Study, _) => {}
         (Command::Get | Command::Find, _) => return Err(format!("unexpected argument `{}`", a.files[2])),
         (_, _) => return Err(format!("one file at a time (unexpected `{}`)", a.files[1])),
@@ -249,8 +320,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
 
 /// The words that name a command.
 const COMMANDS: &[&str] = &[
-    "tree", "hex", "peek", "find", "diff", "study", "hints", "get", "scan", "check", "guide", "formats", "licenses",
-    "agent",
+    "tree", "hex", "peek", "find", "diff", "study", "hints", "get", "set", "compare", "audit", "scan", "check",
+    "guide", "formats", "licenses", "agent",
 ];
 
 /// The word of a command, as `kaitai <command> --help` names it.
@@ -265,6 +336,9 @@ fn name(cmd: Command) -> &'static str {
         Command::Study => "study",
         Command::Hints => "hints",
         Command::Get => "get",
+        Command::Set => "set",
+        Command::Compare => "compare",
+        Command::Audit => "audit",
         Command::Scan => "scan",
         Command::Check => "check",
         Command::Formats => "formats",
@@ -340,6 +414,9 @@ fn run() -> ExitCode {
             };
         }
         Command::Check => return check(&args.files[0]),
+        Command::Compare => return compare(&args, color),
+        Command::Audit => return audit(&args, color),
+        Command::Set => return set_values(&args),
         Command::Identify => return identify_all(&args, color),
         Command::Study => return study(&args, color),
         Command::Diff => {
@@ -485,7 +562,11 @@ fn run() -> ExitCode {
     } else if args.json {
         let _ = writeln!(out, "{}", parsed.tree.to_json());
     } else if args.flat {
-        let _ = writeln!(out, "{}", style.dim(&format!("# {}", parsed.header)));
+        // The file's name, not its path: the same for git's copies of it
+        // (`kaitai tree --flat` as a textconv).
+        let name = path.file_name().map_or(file.clone(), |n| n.to_string_lossy().into_owned());
+        let header = parsed.header.replacen(file.as_str(), &name, 1);
+        let _ = writeln!(out, "{}", style.dim(&format!("# {header}")));
         let _ = write!(out, "{}", render::flat(&parsed.tree, "", &style));
     } else {
         let _ = writeln!(out, "{}", style.header(&parsed.header));
@@ -1063,4 +1144,347 @@ fn interpret(file: &str, ksy: &str, data: &[u8], ctx: &mut Ctx) -> Option<Parsed
             Some(Parsed { header: format!("{file}: {ksy}"), tree: out.tree, stopped })
         }
     }
+}
+
+/// A file parsed for `compare`, `audit` and `set`.
+struct Loaded {
+    /// The format's id, or the spec's file name.
+    label: String,
+    /// The gallery format, to parse other files the same way.
+    format: Option<&'static Format>,
+    tree: Value,
+    /// Where parsing stopped, and why.
+    stopped: Option<String>,
+}
+
+/// Parses `data` with `-k`, `-f`, `format`, or the format detected, quietly:
+/// the reason it cannot is the error.
+fn load(
+    args: &Args,
+    file: &str,
+    data: &[u8],
+    ctx: &mut Ctx,
+    format: Option<&'static Format>,
+) -> Result<Loaded, String> {
+    if let Some(ksy) = &args.ksy {
+        let src = std::fs::read_to_string(ksy).map_err(|e| format!("cannot read {ksy}: {e}"))?;
+        let opts = kaitai_codegen::Options {
+            import_paths: vec!["/gallery".into()],
+            files: kaitai_formats::gallery_files(),
+            ..Default::default()
+        };
+        let out = kaitai_codegen::interpret(&src, Some(Path::new(ksy)), data, &opts, ctx).map_err(|e| e.to_string())?;
+        let stopped = out.error.map(|e| {
+            let at =
+                out.error_at.map(|p| format!(" at {p:#x}{}", where_in(&out.tree, p, data.len()))).unwrap_or_default();
+            format!("parsing stopped{at}: {e}")
+        });
+        let label = Path::new(ksy).file_name().map_or(ksy.clone(), |n| n.to_string_lossy().into_owned());
+        return Ok(Loaded { label, format: None, tree: out.tree, stopped });
+    }
+    let tried: Vec<&'static Format> = match format.or(args.format) {
+        Some(f) => vec![f],
+        None => {
+            let ext = Path::new(file).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            kaitai_formats::candidates(&ext, data)
+        }
+    };
+    if tried.is_empty() {
+        return Err("no format matches its extension or signature (`--format <id>`, or `-k spec.ksy`)".into());
+    }
+    let mut errors = Vec::new();
+    for f in tried {
+        match (f.parse)(data, ctx) {
+            Ok(mut tree) => {
+                if ctx.instances && needs_context(&tree) {
+                    if let Some(t) = interpret_gallery(f, data, ctx) {
+                        tree = t;
+                    }
+                }
+                return Ok(Loaded { label: f.id.to_string(), format: Some(f), tree, stopped: None });
+            }
+            Err(e) => errors.push(format!("{}: {e}", f.id)),
+        }
+    }
+    Err(format!("not recognized ({})", errors.join("; ")))
+}
+
+fn read(file: &str) -> Result<Vec<u8>, ExitCode> {
+    std::fs::read(file).map_err(|e| {
+        eprintln!("kaitai: cannot read {file}: {e}");
+        ExitCode::FAILURE
+    })
+}
+
+/// `kaitai compare`: two files of one format, field by field.
+fn compare(args: &Args, color: bool) -> ExitCode {
+    let (a, b) = (&args.files[0], &args.files[1]);
+    let (da, db) = match (read(a), read(b)) {
+        (Ok(x), Ok(y)) => (x, y),
+        (Err(c), _) | (_, Err(c)) => return c,
+    };
+    let ctx = || Ctx { instances: args.instances, max_bytes: usize::MAX, max_items: usize::MAX, ..Ctx::default() };
+    let la = match load(args, a, &da, &mut ctx(), None) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("kaitai: {a}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // The second file is read as the first one is.
+    let lb = match load(args, b, &db, &mut ctx(), la.format) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("kaitai: {b}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    for (f, l) in [(a, &la), (b, &lb)] {
+        if let Some(e) = &l.stopped {
+            eprintln!("kaitai: {f}: {e} (compared up to there)");
+        }
+    }
+    let changes = compare::changes(&compare::entries(&la.tree), &compare::entries(&lb.tree), false);
+    let style = render::Style { color, all: false, offsets: false };
+    let out = if args.json {
+        format!("{}\n", compare::json((a, b), &la.label, &changes))
+    } else {
+        compare::text((a, b), &la.label, &changes, &style)
+    };
+    let _ = std::io::stdout().lock().write_all(out.as_bytes());
+    ExitCode::SUCCESS
+}
+
+/// The files of `args`, directories walked (sorted, hidden entries left out).
+fn files_of(paths: &[String]) -> Vec<String> {
+    fn walk(dir: &Path, out: &mut Vec<String>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let mut entries: Vec<_> = rd.filter_map(Result::ok).map(|e| e.path()).collect();
+        entries.sort();
+        for p in entries {
+            if p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) {
+                continue;
+            }
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.is_file() {
+                out.push(p.to_string_lossy().into_owned());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for p in paths {
+        if Path::new(p).is_dir() {
+            walk(Path::new(p), &mut out);
+        } else {
+            out.push(p.clone());
+        }
+    }
+    out
+}
+
+/// `kaitai audit`: the bytes no field reads, in each file.
+fn audit(args: &Args, color: bool) -> ExitCode {
+    let style = render::Style { color, all: args.all, offsets: false };
+    let mut out = std::io::stdout().lock();
+    let mut json = Vec::new();
+    let mut failed = false;
+    let mut counts = std::collections::BTreeMap::<&str, usize>::new();
+    let files = files_of(&args.files);
+    for file in &files {
+        let data = match read(file) {
+            Ok(d) => d,
+            Err(_) => {
+                failed = true;
+                continue;
+            }
+        };
+        let mut ctx = Ctx { instances: true, max_bytes: 0, ..Ctx::default() };
+        let loaded = load(args, file, &data, &mut ctx, None);
+        let (text, verdict) = match &loaded {
+            Err(e) => {
+                let s = |t: &str| json_str(t);
+                json.push(format!(
+                    r#"{{"file":{},"format":null,"size":{},"read":null,"verdict":"not parsed","error":{},"regions":[]}}"#,
+                    s(file),
+                    data.len(),
+                    s(e)
+                ));
+                (format!("{}  {}\n", style.name(file), style.dim(&format!("not parsed: {e}"))), "not parsed")
+            }
+            Ok(l) => {
+                let regions = audit::regions(&l.tree, &data, &l.label);
+                let mut t = audit::text(file, &l.label, data.len(), &regions, args.all, &style);
+                if let Some(e) = &l.stopped {
+                    t.push_str(&style.error(&format!("  {e}\n")));
+                }
+                json.push(audit::json(file, &l.label, data.len(), &regions));
+                (t, audit::verdict(&regions))
+            }
+        };
+        *counts.entry(verdict).or_default() += 1;
+        if !args.json && out.write_all(text.as_bytes()).is_err() {
+            return ExitCode::SUCCESS;
+        }
+    }
+    if args.json {
+        let _ = writeln!(out, "[{}]", json.join(","));
+    } else if files.len() > 1 {
+        let parts: Vec<String> = counts.iter().map(|(k, n)| format!("{n} {k}")).collect();
+        let _ = writeln!(out, "{}", style.dim(&format!("{} files: {}", files.len(), parts.join(", "))));
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// Whether `v` (read again) is what `kaitai set` wrote: `want` as
+/// `set::expected` gives it (enums by number).
+fn reads_back(v: &Value, want: &str) -> bool {
+    match v {
+        Value::Enum { value, .. } => value.to_string() == want,
+        _ => render::plain(v).as_deref() == Some(want),
+    }
+}
+
+/// `kaitai set`: values changed in place, into a new file, checked.
+fn set_values(args: &Args) -> ExitCode {
+    let file = &args.files[0];
+    let out_path = args.out.as_deref().unwrap_or("-");
+    let fail = |e: String| {
+        eprintln!("kaitai: {file}: {e}; nothing written");
+        ExitCode::FAILURE
+    };
+    let data = match read(file) {
+        Ok(d) => d,
+        Err(c) => return c,
+    };
+    let ctx = || Ctx { instances: false, max_bytes: usize::MAX, max_items: usize::MAX, ..Ctx::default() };
+    let before = match load(args, file, &data, &mut ctx(), None) {
+        Ok(l) => l,
+        Err(e) => return fail(e),
+    };
+    if let Some(e) = &before.stopped {
+        return fail(format!("the file does not parse to the end ({e})"));
+    }
+    let mut new = data.clone();
+    // (path, old value, expected value, span)
+    let mut done = Vec::new();
+    for arg in &args.files[1..] {
+        let (path, text) = set::assignment(arg).unwrap_or_default();
+        let found = match path::resolve(&before.tree, path) {
+            Ok(f) => f,
+            Err(e) => return fail(e),
+        };
+        let (Some((s, e)), false) = (found.span, found.ty.is_empty()) else {
+            return fail(format!(
+                "`{path}` cannot be set: only numbers, enums and texts read from the file as such can (it is {})",
+                render::plain(found.value).map_or("a struct or a list".into(), |v| format!("`{v}`"))
+            ));
+        };
+        let old = match found.value {
+            Value::Str(s) => Some(s.as_str()),
+            _ => None,
+        };
+        let bytes = match set::encode(found.ty, text, e - s, old) {
+            Ok(b) => b,
+            Err(err) => return fail(format!("`{path}`: {err}")),
+        };
+        new[s..s + bytes.len()].copy_from_slice(&bytes);
+        let old_text = match found.value {
+            Value::Enum { value, .. } => value.to_string(),
+            v => render::plain(v).unwrap_or_default(),
+        };
+        done.push((path.to_string(), old_text, set::expected(found.ty, text), (s, e)));
+    }
+    // Checksums and sizes the format requires, made right again.
+    let mut fixed = Vec::new();
+    if let (Some(f), false) = (before.format, args.no_fix) {
+        for _ in 0..8 {
+            let sums = kaitai_formats::checksums(f.id, &new);
+            if sums.is_empty() {
+                break;
+            }
+            for c in sums {
+                new[c.offset..c.offset + c.bytes.len()].copy_from_slice(&c.bytes);
+                if !fixed.iter().any(|(o, _, _): &(usize, String, usize)| *o == c.offset) {
+                    fixed.push((c.offset, c.what, c.bytes.len()));
+                }
+            }
+        }
+    }
+    // Read again: the values set, and nothing else but checksums, changed.
+    let after = match load(args, file, &new, &mut ctx(), before.format) {
+        Ok(l) => l,
+        Err(e) => return fail(format!("the new file does not parse: {e}")),
+    };
+    if let Some(e) = &after.stopped {
+        return fail(format!("the new file does not parse to the end ({e})"));
+    }
+    for (path, _, want, _) in &done {
+        match path::resolve(&after.tree, path) {
+            Ok(f) if reads_back(f.value, want) => {}
+            Ok(f) => {
+                let got = render::plain(f.value).unwrap_or_default();
+                return fail(format!("`{path}` reads `{got}` in the new file, not `{want}`"));
+            }
+            Err(e) => return fail(format!("`{path}` is no more in the new file: {e}")),
+        }
+    }
+    let touched = |span: Option<(usize, usize)>| {
+        span.is_some_and(|(a, b)| {
+            done.iter().any(|(_, _, _, (s, e))| a < *e && *s < b) || fixed.iter().any(|(o, _, n)| a < o + n && *o < b)
+        })
+    };
+    let changes = compare::changes(&compare::entries(&before.tree), &compare::entries(&after.tree), true);
+    if let Some(c) =
+        changes.iter().find(|c| !(c.old.as_ref().is_some_and(|o| touched(o.span)) && c.kind() == "changed"))
+    {
+        let what = match (&c.old, &c.new) {
+            (Some(o), Some(n)) if o.value != n.value => {
+                format!("`{}` would read `{}` instead of `{}`", c.path, n.value, o.value)
+            }
+            (Some(_), Some(_)) => format!("`{}` would move", c.path),
+            (None, _) => format!("`{}` would appear", c.path),
+            (_, None) => format!("`{}` would disappear", c.path),
+        };
+        return fail(format!("this changes how the file reads: {what} (a size, count or offset was set?)"));
+    }
+    let written =
+        if out_path == "-" { std::io::stdout().lock().write_all(&new) } else { std::fs::write(out_path, &new) };
+    if let Err(e) = written {
+        eprintln!("kaitai: cannot write {out_path}: {e}");
+        return ExitCode::FAILURE;
+    }
+    // What was done: on stdout, unless the file went there.
+    let report = if args.json {
+        let s = |t: &str| json_str(t);
+        let set: Vec<String> = done
+            .iter()
+            .map(|(p, o, n, (a, b))| format!(r#"{{"path":{},"old":{},"new":{},"at":[{a},{b}]}}"#, s(p), s(o), s(n)))
+            .collect();
+        let fixed: Vec<String> =
+            fixed.iter().map(|(o, w, n)| format!(r#"{{"offset":{o},"len":{n},"what":{}}}"#, s(w))).collect();
+        format!(
+            r#"{{"file":{},"out":{},"set":[{}],"fixed":[{}]}}"#,
+            s(file),
+            s(out_path),
+            set.join(","),
+            fixed.join(",")
+        )
+    } else {
+        let mut lines: Vec<String> =
+            done.iter().map(|(p, o, n, (a, b))| format!("set {p}: {o} → {n}  [@{a:#x}+{}]", b - a)).collect();
+        lines.extend(fixed.iter().map(|(o, w, _)| format!("updated {w} at {o:#x}")));
+        lines.push(format!("wrote {out_path}"));
+        lines.join("\n")
+    };
+    if out_path == "-" {
+        eprintln!("{report}");
+    } else {
+        println!("{report}");
+    }
+    ExitCode::SUCCESS
 }

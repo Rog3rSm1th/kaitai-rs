@@ -14,6 +14,9 @@ field, with the formats it knows (`kaitai formats`) or a .ksy spec you write.
   kaitai tree photo.png            its structure, field by field
   kaitai hex photo.png             its bytes, named by field
   kaitai get photo.png ihdr.width  one value
+  kaitai set photo.png ihdr.width=640 --out new.png   change values, checked
+  kaitai compare a.png b.png       what differs, field by field
+  kaitai audit photos/             bytes no field reads: hidden data
   kaitai scan firmware.bin         the files and compressed streams inside it
   kaitai study a.bin b.bin         leads in files of an unknown format
   kaitai -k my.ksy file.bin        read a file with your own spec
@@ -29,8 +32,8 @@ output formats, exit codes).
 
 /// The commands, in the order of `kaitai agent`.
 pub const COMMANDS: &[&str] = &[
-    "identify", "tree", "get", "hex", "find", "scan", "study", "hints", "peek", "diff", "check", "formats", "guide",
-    "licenses",
+    "identify", "tree", "get", "set", "compare", "audit", "hex", "find", "scan", "study", "hints", "peek", "diff",
+    "check", "formats", "guide", "licenses",
 ];
 
 /// `kaitai <command> --help`; `identify` is `kaitai <file>...`.
@@ -83,6 +86,61 @@ kaitai get <file> <path> [-f <id> | -k <spec>] [options]
       --json          print JSON
   kaitai get photo.png ihdr.width
   kaitai get --raw photo.png 'chunks[type=idat].body' > idat.bin
+"
+        }
+        "set" => {
+            "\
+kaitai set <file> <path>=<value>... --out <new> [-f <id> | -k <spec>] [options]
+  Values changed in place, written to a new file: numbers, enums (by number)
+  and texts (as many bytes as before) read from the file, encoded as their
+  field is. Checksums and sizes the format requires (CRCs of PNG, ZIP, gzip,
+  Ogg...) are updated. The new file is read again and written only if the
+  values set read back and no other field changed (setting a size, count or
+  offset would move what it measures: refused). Paths as `get` takes them.
+  The structure is checked, not the meaning (a color type that no longer
+  matches the pixels).
+      --out <new>     the file to write (`-`: stdout); may be <file> itself
+      --no-fix        leave checksums and sizes as they are
+  -f, --format <id>   use this format instead of detecting it
+  -k, --ksy <spec>    use this .ksy spec
+      --json          print what was done as JSON
+  kaitai set photo.png ihdr.width=640 ihdr.height=480 --out new.png
+  kaitai set save.dat player.gold=99999 -k save.ksy --out save.dat
+"
+        }
+        "compare" => {
+            "\
+kaitai compare <a> <b> [-f <id> | -k <spec>] [-i] [--json]
+  Two files of one format, field by field: `~ path: old → new`, `+ path`
+  (only in b), `- path` (only in a), with the byte range in the file. List
+  elements are compared by index. b is read with a's format. Byte by byte,
+  for files of an unknown format: `kaitai diff`.
+  -i, --instances     also compare instances
+  -f, --format <id>   use this format instead of detecting it
+  -k, --ksy <spec>    use this .ksy spec
+      --json          print JSON
+  kaitai compare old.png new.png
+  In git, field by field diffs of binaries (a textconv):
+    git config diff.kaitai.textconv 'kaitai tree --flat -i'
+    echo '*.png diff=kaitai' >> .gitattributes
+"
+        }
+        "audit" => {
+            "\
+kaitai audit <file or dir>... [-f <id> | -k <spec>] [-a] [--json]
+  The bytes of each file that no field reads, where they are (after the end
+  of the format, inside a struct) and what they hold (zeros, text, a file,
+  compressed or encrypted data): data appended to a file, a file hidden in
+  another, what a format leaves unread. A verdict per file: `clean` (all
+  read, or padding), `unread bytes`, `hidden data` (after the end of the
+  format, a file inside, or 64 bytes and more that are not padding), `not
+  parsed`. Directories are walked.
+  -a, --all           also the regions of padding
+  -f, --format <id>   use this format instead of detecting it
+  -k, --ksy <spec>    use this .ksy spec
+      --json          print JSON
+  kaitai audit photo.png
+  kaitai audit --json ~/Pictures
 "
         }
         "hex" => {
@@ -219,7 +277,8 @@ kaitai: reference for AI agents
 
 kaitai tells what files are and what is in them, with the formats of the
 Kaitai Struct gallery (`kaitai formats`) or a .ksy spec. It never changes
-the files it reads. Everything below is also in `kaitai <command> --help`.
+the files it reads; `kaitai set` writes the file named by `--out`.
+Everything below is also in `kaitai <command> --help`.
 Method: `kaitai guide`. Writing a spec: `kaitai guide ksy [topic]`.
 
 What to run:
@@ -227,6 +286,11 @@ What to run:
                               kaitai get FILE PATH
   something hidden inside     kaitai scan FILE, then the commands with --at
   where a known value is      kaitai find FILE VALUE
+  change values               kaitai set FILE PATH=VALUE... --out NEW
+                              (checked: refused if anything else would change)
+  what differs between two    kaitai compare A B   (an unknown format:
+  files                                             kaitai diff A B)
+  hidden or unread data       kaitai audit FILE|DIR..., then kaitai hex -s OFFSET
   an unknown format           kaitai study FILE..., then write a spec and loop:
                                 kaitai check SPEC        until `ok`
                                 kaitai -k SPEC FILE...   until 100% described
@@ -270,6 +334,17 @@ Output formats
   kaitai find
     FILE: VALUE found N times
     0xOFF: READING at 0xOFF  → in PATH
+  kaitai set
+    set PATH: OLD → NEW  [@0xOFF+SIZE]
+    updated WHAT at 0xOFF                    a checksum or size made right
+    wrote NEW
+  kaitai compare
+    A → B (FORMAT): N changed, N added, N removed
+    ~ PATH: OLD → NEW  [@0xOFF+SIZE]         + PATH: NEW, - PATH: OLD
+  kaitai audit
+    FILE  FORMAT · P% read by fields · VERDICT
+      0xA..0xB  N bytes  PLACE: WHAT         one line per region
+    N files: N clean, N hidden data, ...     with several files
   kaitai study: sections `== what they are`, `== what they share`, `== leads
     in FILE`, each lead as `0xOFF: what it is`.
   JSON (--json)
@@ -277,6 +352,14 @@ Output formats
       by_extension, bad_checksums, errors, inside: [{offset, id}]}]
     kaitai hex: {size, described, fields: [{start, end, path}], gaps: [[start, end]]}
     kaitai scan: {found: [{offset, len, id, inflated}], stopped_at}
+    kaitai set: {file, out, set: [{path, old, new, at: [start, end]}],
+      fixed: [{offset, len, what}]}
+    kaitai compare: {a, b, format, changed, added, removed, changes: [{path,
+      change: changed|added|removed, old, new, old_at, new_at}]} (values as
+      `get` prints them, ranges [start, end] or null)
+    kaitai audit: [{file, format, size, read, verdict: clean|unread bytes|
+      hidden data|not parsed, error?, regions: [{start, end, place, what,
+      padding, suspect}]}]
     kaitai tree / get: a node {\"s\": [start, end] | null, \"k\": kind, ...}; kinds:
       int, float (\"v\": the number as a string), bool, str, bytes (\"v\": hex,
       \"len\"), enum (\"v\": name, \"n\": value), struct (\"t\": type, \"f\": [{\"name\",
@@ -285,10 +368,12 @@ Output formats
 
 Exit codes
   0  done, whatever the answer: a file of no known format (`data`), a value
-     found 0 times, a spec describing 60% of a file
+     found 0 times, a spec describing 60% of a file, files that differ
+     (compare), hidden data (audit)
   1  failed: a file that cannot be read, a spec that does not load or has
      errors (`check`), a file the spec or format cannot parse (tree, hex,
-     get), a path that does not exist (get); the reason is on stderr
+     get, compare, set), a path that does not exist (get, set), a value
+     that cannot be set (set: nothing is written); the reason is on stderr
   2  wrong usage: an unknown option or command, a missing argument
 ";
 

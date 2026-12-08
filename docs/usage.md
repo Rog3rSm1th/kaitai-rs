@@ -438,6 +438,9 @@ kaitai tree --json file.png     # JSON (same format as Value::to_json)
 kaitai hex file.png             # its bytes, colored and named by field (see below)
 kaitai hex -s 0x100 -l 64 f.png # ... from 0x100, 64 bytes
 kaitai get file.png ihdr.width  # one value (see below)
+kaitai set f.png ihdr.width=640 --out new.png  # change values, checked (see below)
+kaitai compare a.png b.png      # two files, field by field (see below)
+kaitai audit photos/            # bytes no field reads: hidden data (see below)
 kaitai peek -s 0x27 -l 8 f.bin  # bytes read every way (see below)
 kaitai find file.wav 8000       # where a value is stored, and the field there
 kaitai tree -f zip --at 0x104 f # a part of a file (a zip inside it), offsets of the file
@@ -616,6 +619,59 @@ any script, words without capitals inside, no repetition every few bytes
 (tables), and letters repeating as in a language. A single word is not told
 from other printable bytes: the key that makes the most frequent byte a
 space is marked, as it is the right one for most text.
+
+### Changing, comparing, auditing
+
+`kaitai set` changes values in place and writes a new file (`--out`, which
+may be the file itself; `-` is stdout). Numbers, enums (by number) and
+texts (as many bytes as before) are encoded as their field is (`u4be`,
+`str:UTF-8`); the checksums and sizes the format requires (CRCs of PNG,
+ZIP, gzip, Ogg, BMP and RIFF sizes...) are updated (`--no-fix` leaves
+them). The new file is parsed again and written only if every value set
+reads back and nothing else changed: setting a size, a count or an offset
+would move what it measures, and is refused with the field that would
+change. The structure is checked, not the meaning of values.
+
+```console
+$ kaitai set rgb.png ihdr.width=7 ihdr.height=9 --out small.png
+set ihdr.width: 2520 → 7  [@0x10+4]
+set ihdr.height: 1184 → 9  [@0x14+4]
+updated CRC of IHDR at 0x1d
+wrote small.png
+$ kaitai set rgb.png chunks.0.len=5 --out x.png
+kaitai: rgb.png: the new file does not parse: not recognized (png: validation failed for `type_raw`); nothing written
+```
+
+`kaitai compare a b` parses both files with one format (that of `a`, or
+`-f`/`-k`) and lists what differs, by path: `~ path: old → new`, `+ path`
+(only in `b`), `- path` (only in `a`); list elements are compared by index,
+`-i` adds instances. For field by field diffs of binaries in git, make
+`kaitai tree --flat` a textconv:
+
+```sh
+git config diff.kaitai.textconv 'kaitai tree --flat -i'
+echo '*.png diff=kaitai' >> .gitattributes   # and other formats
+```
+
+`kaitai audit` lists, for each file (directories are walked), the bytes no
+field reads, where they are and what they hold: `zeros` and a repeated byte
+are padding; text, files found inside (as `scan` finds them) and high
+entropy (compressed or encrypted) are told. Each file gets a verdict:
+`clean`, `unread bytes`, `hidden data` (anything after the end of the
+format, a file inside, or 64 bytes and more that are not padding) or `not
+parsed`.
+
+```console
+$ kaitai audit rgb.png hidden.png
+rgb.png  png · 100% read by fields · clean
+hidden.png  png · 99.7% read by fields · hidden data
+  0x461f..0x464e  47 bytes  after the end of png: text "PK..hidden-secret-data-here-and-a-lot-mo…"
+2 files: 1 clean, 1 hidden data
+```
+
+All three take `--json` (shapes in `kaitai agent`) and exit with 0 whatever
+the answer (files that differ, hidden data); `set` exits with 1, writing
+nothing, when a value cannot be set.
 
 ### Scanning for embedded files
 

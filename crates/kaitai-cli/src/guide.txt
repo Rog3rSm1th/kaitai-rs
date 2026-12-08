@@ -43,6 +43,11 @@ their output is meant to be read by people and by programs alike.
                                     UTF-16 strings, xored text, numbers
                                     pointing at them, the file size,
                                     padding, compressed or encrypted parts
+     kaitai audit FILE|DIR          bytes no field reads, where and what they
+                                    are; `hidden data` after the end of the
+                                    format, files inside, large unread parts
+     kaitai compare A B             two files of a known format, field by
+                                    field: what changed
      kaitai diff A B C              samples of one format byte by byte: what
                                     is the same in all (magic, version),
                                     what differs (fields), size fields
@@ -56,7 +61,12 @@ their output is meant to be read by people and by programs alike.
    A file ending with a checksum of what comes before (CRC-32, Adler-32)
    says so, in `kaitai FILE` and `kaitai hex FILE`.
 
-5. An unknown format: write a spec, check it, compare.
+5. Change a value: `kaitai set FILE PATH=VALUE... --out NEW`. Numbers,
+   enums (by number) and texts of the same length; checksums are updated;
+   refused, with nothing written, if anything but the values set and the
+   checksums would read differently.
+
+6. An unknown format: write a spec, check it, compare.
    `kaitai guide ksy` explains the .ksy language and its patterns in full;
    `kaitai guide ksy <topic>` one part (repeat, switch, instances, errors...;
    words like array, offset or endianness work too).
@@ -107,4 +117,4 @@ their output is meant to be read by people and by programs alike.
 
 Exit codes: 0 ok, 1 a file or spec failed, 2 usage error. Colors are only
 used on a terminal (`--color never` to be sure). `--json` is available for
-`kaitai FILE...`, tree, hex, get and scan.
+`kaitai FILE...`, tree, hex, get, set, compare, audit and scan.

@@ -416,3 +416,72 @@ fn known_formats() {
     assert_eq!(kaitai(&["tree", "--at", "99999", b]).0, 1);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn sets_compares_and_audits() {
+    let dir = std::env::temp_dir().join(format!("kaitai-cli-set-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    std::fs::write(path("a.png"), png()).unwrap();
+
+    // set: encoded in place, the CRC of IHDR updated, read back.
+    let (code, out, err) =
+        kaitai(&["set", &path("a.png"), "ihdr.width=0x102", "ihdr.height=3", "--out", &path("b.png")]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("set ihdr.width: 1 → 258  [@0x10+4]\n"), "{out}");
+    assert!(out.contains("updated CRC of IHDR at 0x1d"), "{out}");
+    assert_eq!(kaitai(&["get", &path("b.png"), "ihdr.width"]).1, "258\n");
+    assert_eq!(kaitai(&[&path("b.png")]).0, 0);
+    let (_, json, _) = kaitai(&["set", "--json", &path("a.png"), "ihdr.width=2", "--out", &path("c.png")]);
+    assert!(json.contains(r#""set":[{"path":"ihdr.width","old":"1","new":"2","at":[16,20]}],"fixed":[{"offset":29,"len":4,"what":"CRC of IHDR"}]"#), "{json}");
+
+    // Refused, nothing written: too large, not a scalar, no --out.
+    let (code, _, err) = kaitai(&["set", &path("a.png"), "ihdr.bit_depth=300", "--out", &path("x.png")]);
+    assert_eq!(code, 1);
+    assert!(err.contains("u1 holds 0 to 255, not 300; nothing written"), "{err}");
+    assert!(!dir.join("x.png").exists());
+    assert_eq!(kaitai(&["set", &path("a.png"), "magic=1", "--out", &path("x.png")]).0, 1);
+    assert_eq!(kaitai(&["set", &path("a.png"), "ihdr.width=2"]).0, 2);
+
+    // A size: what it measures would move.
+    std::fs::write(path("s.bin"), [3, b'a', b'b', b'c', 9]).unwrap();
+    std::fs::write(
+        path("s.ksy"),
+        "meta: {id: s}\nseq:\n  - {id: len, type: u1}\n  - {id: body, size: len}\n  - {id: tail, type: u1}\n",
+    )
+    .unwrap();
+    let (code, _, err) = kaitai(&["set", &path("s.bin"), "len=2", "-k", &path("s.ksy"), "--out", &path("x.bin")]);
+    assert_eq!(code, 1);
+    assert!(err.contains("this changes how the file reads: `body` would read"), "{err}");
+    assert!(!dir.join("x.bin").exists());
+
+    // compare: field by field.
+    let (code, out, _) = kaitai(&["compare", &path("a.png"), &path("b.png")]);
+    assert_eq!(code, 0);
+    let lines: Vec<&str> = out.lines().skip(1).collect();
+    assert_eq!(lines[0], "~ ihdr.width: 1 → 258  [@0x10+4]", "{out}");
+    assert!(out.lines().next().unwrap().ends_with("(png): 3 changed, 0 added, 0 removed"), "{out}");
+    assert!(kaitai(&["compare", "--json", &path("a.png"), &path("a.png")])
+        .1
+        .contains(r#""changed":0,"added":0,"removed":0,"changes":[]"#));
+
+    // audit: appended data, then a directory.
+    let mut hidden = png();
+    hidden.extend_from_slice(b"some text appended after the image");
+    std::fs::write(path("hidden.png"), &hidden).unwrap();
+    let (code, out, _) = kaitai(&["audit", &path("a.png"), &path("hidden.png")]);
+    assert_eq!(code, 0);
+    assert!(out.contains("png · 100% read by fields · clean"), "{out}");
+    assert!(
+        out.contains("0x2d..0x4f  34 bytes  after the end of png: text \"some text appended after the image\""),
+        "{out}"
+    );
+    assert!(out.ends_with("2 files: 1 clean, 1 hidden data\n"), "{out}");
+    let (_, json, _) = kaitai(&["audit", "--json", &dir.to_string_lossy()]);
+    assert!(
+        json.contains(r#""verdict":"hidden data","regions":[{"start":45,"end":79,"place":"after the end of png""#),
+        "{json}"
+    );
+    assert!(json.contains(r#""verdict":"not parsed""#), "{json}");
+    std::fs::remove_dir_all(&dir).ok();
+}
