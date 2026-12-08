@@ -2679,6 +2679,7 @@ const MAP_HOW = {
 /// `rows`: them by depth, sorted by start, with `reach`, the longest of each
 /// row (to find the first one in view); `gaps` and `gapRows`: undescribed
 /// bytes { a, b, depth, parent }, the same way; `v0`, `v1`: the bytes in view.
+const mapTextures = new Map();
 const map = {
   nodes: [],
   rows: [],
@@ -2905,21 +2906,30 @@ function paintMap() {
     g.fillRect(a, MAP_AXIS, 1, H - MAP_AXIS);
     g.fillRect(Math.max(a, b - 1), MAP_AXIS, 1, H - MAP_AXIS);
   }
-  const texture = (paint) => {
-    const c = document.createElement('canvas');
-    c.width = c.height = 4;
-    paint(c.getContext('2d'));
-    return g.createPattern(c, 'repeat');
+  // Made once per theme. Safari may refuse a pattern (InvalidStateError,
+  // when short of canvas memory): then the plain color.
+  const texture = (key, fallback, paint) => {
+    if (!mapTextures.has(key)) {
+      const c = document.createElement('canvas');
+      c.width = c.height = 4;
+      paint(c.getContext('2d'));
+      let p = null;
+      try {
+        p = g.createPattern(c, 'repeat');
+      } catch {}
+      mapTextures.set(key, p);
+    }
+    return mapTextures.get(key) || fallback;
   };
   // Undescribed: the dither of the overview. Many small fields: dots.
-  const dither = texture((d) => {
+  const dither = texture(`dither ${panel} ${error}`, error, (d) => {
     d.fillStyle = panel;
     d.fillRect(0, 0, 4, 4);
     d.fillStyle = error;
     d.fillRect(0, 0, 2, 2);
     d.fillRect(2, 2, 2, 2);
   });
-  const dots = texture((d) => {
+  const dots = texture(`dots ${block} ${muted}`, block, (d) => {
     d.fillStyle = block;
     d.fillRect(0, 0, 4, 4);
     d.fillStyle = muted;
