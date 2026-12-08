@@ -108,6 +108,19 @@ export const tests = [
       await eq(`$('map-name').textContent.endsWith('16 of ' + (1214).toLocaleString() + ' bytes')`, true);
       await run(key('Escape'));
       await eq(`$('map-name').textContent === 'the whole file · ' + (1214).toLocaleString() + ' bytes'`, true);
+      // + and −; the bar on top moves the view.
+      await run(`$('map-in').click()`);
+      await eq(`Math.round(map.v1 - map.v0)`, 607);
+      await run(`{
+        const r = mapCanvas.getBoundingClientRect();
+        const at = { clientX: r.left + r.width * 0.9, clientY: r.top + 6, button: 0, pointerId: 1 };
+        mapCanvas.dispatchEvent(new PointerEvent('pointerdown', at));
+        mapCanvas.dispatchEvent(new PointerEvent('pointerup', at));
+      }`);
+      await eq(`[Math.round(map.v0), map.v1]`, [607, 1214]);
+      await eq(`pathOf(state.selected)`, 'ihdr_crc');
+      await run(`$('map-out').click()`);
+      await eq(`[map.v0, map.v1, $('map-out').disabled]`, [0, 1214, true]);
       // Undescribed bytes: selected as by `next gap`.
       await run(setSpec(PARTIAL));
       await eq(`map.gaps.map((g) => [g.a, g.b])`, [[16, 1214]]);

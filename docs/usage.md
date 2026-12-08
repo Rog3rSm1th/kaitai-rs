@@ -715,11 +715,15 @@ view; click anywhere to go there.
 field is a block as wide as the bytes it covers, with the fields inside it
 on the rows below (like a flame graph), colored by kind (struct, list,
 number, enum, text, bytes); bytes the fields of a struct leave out are
-dithered as in the strip. Click a block to select its field, double-click or
-use the wheel to zoom, drag to pan; with the map focused, the arrows walk
-the tree, Enter zooms on the selected field and Escape shows the whole file.
-Zoomed in enough, its bottom row shows the bytes. The browser remembers
-whether it is shown.
+dithered as in the strip. Names are in bold, values after them, as in the tree;
+lines mark the edges of the selected field, even when it is too thin to
+see. Click a block to select its field, double-click to fit it, zoom with
+the wheel or *+* and *−*, drag to pan; the bar on top shows the part of the
+file in view (click or drag it to move). With the map focused, the arrows
+walk the tree, Enter fits the selected field, *+*, *−* zoom and Escape shows
+the whole file. Zoomed in enough, its bottom row shows the bytes. Drag the
+line above the map to change its height; the browser remembers whether it
+is shown.
 
 The file can be edited. Select an integer, float, enum or string field: the
 footer has its type (`u4be`, `str UTF-8`…) and a box to set a new value,

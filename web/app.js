@@ -2662,7 +2662,9 @@ const mapCanvas = $('map');
 const mapFig = $('map-fig');
 const mapTip = $('map-tip');
 const MAP_ROW = 22;
-const MAP_AXIS = 20;
+/// On top: the bar showing the part in view (`MAP_TRACK` high), then offsets.
+const MAP_TRACK = 12;
+const MAP_AXIS = 32;
 const MAP_BAND = { struct: 1, list: 4, int: 5, float: 5, bool: 5, enum: 2, str: 6, bytes: 3 };
 /// `nodes`: [{ node, name, ty, depth, a, b, parent }], tree order; `rows`:
 /// them by depth; `gaps`: [{ a, b, depth, parent }]; `v0`, `v1`: the bytes
@@ -2675,7 +2677,7 @@ function mapShown() {
 
 function showMap(on) {
   $('map-on').checked = on;
-  $('map-panel').hidden = !on;
+  $('map-panel').hidden = $('map-split').hidden = !on;
   try {
     on ? localStorage.setItem(MAP, '1') : localStorage.removeItem(MAP);
   } catch {}
@@ -2729,11 +2731,11 @@ function buildMap() {
   drawMap();
 }
 
-/// The text of the node's row in the tree.
+/// The text of the node's row in the tree: [name, value] (the root: its type).
 function mapLabel(e) {
   if (e.label === undefined) {
     const value = summary(e.node).map((x) => x.textContent).join('');
-    e.label = e.name ? `${e.name}: ${value}` : value;
+    e.label = e.name ? [e.name, `: ${value}`] : [value, ''];
   }
   return e.label;
 }
@@ -2754,7 +2756,8 @@ function drawMap() {
   $('map-empty').hidden = !empty;
   mapFig.hidden = empty;
   $('map-zoom').disabled = empty || !state.selected?.s;
-  $('map-all').disabled = empty;
+  $('map-all').disabled = $('map-out').disabled = empty || map.v1 - map.v0 >= size;
+  $('map-in').disabled = empty || map.v1 - map.v0 <= Math.min(size, 16);
   $('map-name').textContent = empty
     ? ''
     : map.v1 - map.v0 >= size
@@ -2781,19 +2784,44 @@ function drawMap() {
   const g = mapCanvas.getContext('2d');
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, W, H);
-  g.font = `12px ${color('--mono')}`;
+  const mono = color('--mono');
+  g.font = `12px ${mono}`;
   g.textBaseline = 'middle';
   const cw = g.measureText('0').width;
   const { v0, v1 } = map;
   const span = v1 - v0;
   const X = (o) => ((o - v0) / span) * W;
-  const label = (s, x0, x1, y, c) => {
-    const [a, b] = [Math.max(x0, 0), Math.min(x1, W)]; // stuck to the left edge
-    const max = Math.floor((b - a - 10) / cw);
+  // A name in bold, then its value, as in the tree; cut to fit, stuck to
+  // the left edge of the view.
+  const label = ([head, rest], x0, x1, y, c, c2 = c) => {
+    const [a, b] = [Math.max(x0, 0), Math.min(x1, W)];
+    let max = Math.floor((b - a - 10) / cw);
     if (max < 2) return;
+    const cut = (t) => {
+      const out = t.length > max ? t.slice(0, Math.max(0, max - 1)) + '…' : t;
+      max -= t.length;
+      return out;
+    };
+    const [h, r] = [cut(head), max > 1 ? cut(rest) : ''];
+    g.font = `700 12px ${mono}`;
     g.fillStyle = c;
-    g.fillText(s.length > max ? s.slice(0, max - 1) + '…' : s, a + 5, y);
+    g.fillText(h, a + 5, y);
+    g.font = `12px ${mono}`;
+    g.fillStyle = c2;
+    if (r) g.fillText(r, a + 5 + h.length * cw, y);
   };
+  // Where the view is in the file, and the selection.
+  const xs = (o) => (o / size) * W;
+  const s = state.selected?.s;
+  g.fillStyle = border;
+  g.fillRect(0, 6, W, 1);
+  if (s) {
+    g.fillStyle = muted;
+    g.fillRect(xs(s[0]), 3, Math.max(xs(s[1]) - xs(s[0]), 2), 7);
+  }
+  // The frame of the overview strip.
+  g.strokeStyle = text;
+  g.strokeRect(Math.min(xs(v0), W - 5) + 0.5, 1.5, Math.max(xs(v1) - xs(v0) - 1, 4), 9);
   // Offsets: power-of-two steps, a label every 90 pixels or more.
   const step = Math.max(1, 2 ** Math.ceil(Math.log2(span / Math.max(1, W / 90))));
   g.strokeStyle = border;
@@ -2804,7 +2832,7 @@ function drawMap() {
     g.lineTo(x, MAP_AXIS);
     g.stroke();
     g.fillStyle = muted;
-    if (x < W - 60) g.fillText(mapHex(t), x + 3, MAP_AXIS / 2);
+    if (x < W - 60) g.fillText(mapHex(t), x + 3, (MAP_TRACK + MAP_AXIS) / 2);
   }
   // Undescribed: the dither of the overview.
   const dither = document.createElement('canvas');
@@ -2831,17 +2859,25 @@ function drawMap() {
     if (w > cw * words.length + 16) {
       g.fillStyle = panel;
       g.fillRect(Math.max(x0, 0) + 3, y + 3, cw * words.length + 4, MAP_ROW - 8);
-      label(words, x0, x1, y + MAP_ROW / 2 - 1, error);
+      label([words, ''], x0, x1, y + MAP_ROW / 2 - 1, error);
     }
+  }
+  // Guides at the edges of the selection, behind the blocks: where it is,
+  // even when too thin to see.
+  if (s && X(s[1]) >= 0 && X(s[0]) <= W) {
+    const [a, b] = [Math.round(X(s[0])), Math.round(X(s[1]))];
+    g.fillStyle = muted;
+    g.fillRect(a, MAP_AXIS, 1, H - MAP_AXIS);
+    g.fillRect(Math.max(a, b - 1), MAP_AXIS, 1, H - MAP_AXIS);
   }
   const chain = new Set();
   for (let n = state.selected; n; n = state.parents.get(n)) chain.add(n);
   for (const e of map.nodes) {
     const [x0, x1] = [X(e.a), X(e.b)];
-    if (x1 < 0 || x0 > W || x1 - x0 < 0.5) continue;
-    const y = MAP_AXIS + e.depth * MAP_ROW + 1;
-    const w = Math.max(x1 - x0 - 1, 1);
     const on = e.node === state.selected;
+    if (x1 < 0 || x0 > W || (x1 - x0 < 0.5 && !on)) continue;
+    const y = MAP_AXIS + e.depth * MAP_ROW + 1;
+    const w = Math.max(x1 - x0 - 1, on ? 3 : 1);
     g.fillStyle = on ? sel : bands[(MAP_BAND[e.node.k] ?? 1) - 1];
     g.fillRect(x0, y, w, MAP_ROW - 2);
     if (!on && (map.hover === e || state.hover === e.node.s)) {
@@ -2853,12 +2889,11 @@ function drawMap() {
       g.fillStyle = text;
       g.fillRect(x0, y + MAP_ROW - 4, w, 2);
     }
-    label(mapLabel(e), x0, x1, y + MAP_ROW / 2 - 1, on ? selText : text);
+    label(mapLabel(e), x0, x1, y + MAP_ROW / 2 - 1, on ? selText : text, on ? selText : muted);
   }
   // Bytes: their values when there is room.
   const y = MAP_AXIS + (map.depth + 1) * MAP_ROW + 1;
   const ppb = W / span;
-  const s = state.selected?.s;
   if (ppb >= cw * 2 + 6) {
     const bytes = state.file.bytes;
     for (let o = Math.floor(v0); o < Math.min(size, Math.ceil(v1)); o++) {
@@ -2872,12 +2907,11 @@ function drawMap() {
       g.fillText(bytes[o].toString(16).padStart(2, '0'), x + (ppb - 2 * cw) / 2, y + MAP_ROW / 2 - 1);
     }
   } else {
+    const hint = 'zoom in to read the bytes';
+    g.fillStyle = panel;
+    g.fillRect(0, y, hint.length * cw + 10, MAP_ROW - 2);
     g.fillStyle = faint;
-    g.fillText('bytes: zoom in to read them', 5, y + MAP_ROW / 2 - 1);
-    if (s) {
-      g.fillStyle = text;
-      g.fillRect(X(s[0]), y + MAP_ROW - 5, Math.max(X(s[1]) - X(s[0]), 2), 3);
-    }
+    g.fillText(hint, 5, y + MAP_ROW / 2 - 1);
   }
 }
 
@@ -2951,6 +2985,24 @@ function showMapTip(t, ev) {
   mapTip.style.top = `${y}px`;
 }
 
+/// Centers the view on the offset under the pointer, on the bar on top.
+function mapTrackTo(ev) {
+  const r = mapCanvas.getBoundingClientRect();
+  const at = ((ev.clientX - r.left) / r.width) * map.size;
+  const span = map.v1 - map.v0;
+  cancelAnimationFrame(map.anim);
+  setMapView(at - span / 2, at + span / 2);
+}
+
+/// Zooms by `k` (< 1: in) around the selection when in view, else the middle.
+function zoomMapBy(k) {
+  const s = state.selected?.s;
+  const at = s && s[1] > map.v0 && s[0] < map.v1 ? (Math.max(s[0], map.v0) + Math.min(s[1], map.v1)) / 2 : (map.v0 + map.v1) / 2;
+  const f = (at - map.v0) / (map.v1 - map.v0);
+  const span = (map.v1 - map.v0) * k;
+  animateMap(at - f * span, at - f * span + span);
+}
+
 function mapPick(t) {
   if (t.node) return revealNode(t.node);
   // Undescribed bytes: as `next gap`, in the struct leaving them out.
@@ -2965,13 +3017,28 @@ function mapPick(t) {
 
 mapCanvas.addEventListener('pointerdown', (ev) => {
   if (ev.button !== 0) return;
-  map.drag = { x: ev.clientX, v0: map.v0, moved: false };
+  const r = mapCanvas.getBoundingClientRect();
+  // On the bar on top: the view goes there, and follows the pointer.
+  const track = ev.clientY - r.top < MAP_TRACK + 4;
+  if (track) mapTrackTo(ev);
+  map.drag = { x: ev.clientX, v0: map.v0, moved: false, track };
   try {
     mapCanvas.setPointerCapture(ev.pointerId);
   } catch {}
 });
 mapCanvas.addEventListener('pointermove', (ev) => {
   const drag = map.drag;
+  const onTrack = ev.clientY - mapCanvas.getBoundingClientRect().top < MAP_TRACK + 4;
+  mapCanvas.style.cursor = drag?.track || (!drag && onTrack) ? 'pointer' : '';
+  if (drag?.track) return mapTrackTo(ev);
+  if (onTrack && !drag) {
+    mapTip.hidden = true;
+    if (map.hover) {
+      map.hover = null;
+      setHover(null);
+    }
+    return;
+  }
   if (drag && (drag.moved || Math.abs(ev.clientX - drag.x) > 3)) {
     drag.moved = true;
     mapCanvas.classList.add('drag');
@@ -2992,7 +3059,7 @@ mapCanvas.addEventListener('pointerup', (ev) => {
   const drag = map.drag;
   map.drag = null;
   mapCanvas.classList.remove('drag');
-  if (drag && !drag.moved) {
+  if (drag && !drag.moved && !drag.track) {
     const t = mapAt(ev);
     if (t) mapPick(t);
   }
@@ -3038,12 +3105,38 @@ mapCanvas.addEventListener('keydown', (ev) => {
     const next = n ? go() : state.tree;
     if (next && next.k !== 'more') revealNode(next);
   } else if (ev.key === 'Enter' && n?.s) zoomMap(n.s);
-  else if (ev.key === 'Escape') animateMap(0, map.size);
+  else if (ev.key === 'Escape' || ev.key === '0') animateMap(0, map.size);
+  else if (ev.key === '+' || ev.key === '=') zoomMapBy(0.5);
+  else if (ev.key === '-') zoomMapBy(2);
   else return;
   ev.preventDefault();
 });
 $('map-zoom').addEventListener('click', () => state.selected?.s && zoomMap(state.selected.s));
 $('map-all').addEventListener('click', () => animateMap(0, map.size));
+$('map-in').addEventListener('click', () => zoomMapBy(0.5));
+$('map-out').addEventListener('click', () => zoomMapBy(2));
+// Its height: dragged, between a few rows and most of the page.
+$('map-split').addEventListener('pointerdown', (e) => {
+  const split = $('map-split');
+  const panel = $('map-panel');
+  const main = document.querySelector('main');
+  const [y0, h0] = [e.clientY, panel.getBoundingClientRect().height];
+  const max = main.getBoundingClientRect().height - 220;
+  split.setPointerCapture(e.pointerId);
+  split.classList.add('dragging');
+  const move = (ev) => {
+    main.style.setProperty('--map-h', `${Math.round(Math.min(max, Math.max(120, h0 - (ev.clientY - y0))))}px`);
+    main.style.setProperty('--map-max', 'none');
+    renderHex(false);
+  };
+  const up = () => {
+    split.classList.remove('dragging');
+    split.removeEventListener('pointermove', move);
+    split.removeEventListener('pointerup', up);
+  };
+  split.addEventListener('pointermove', move);
+  split.addEventListener('pointerup', up);
+});
 const mapResize = new ResizeObserver(() => drawMap());
 mapResize.observe($('map-body'));
 try {
