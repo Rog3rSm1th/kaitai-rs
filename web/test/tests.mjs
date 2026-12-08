@@ -845,7 +845,8 @@ export const tests = [
     path: '#agents',
     async test({ run, eq }) {
       await eq(`[$('agents').hidden, getComputedStyle(document.querySelector('main')).display, document.title]`, [false, 'none', 'kaitai-rs · agent demo']);
-      await eq(`$('view-link').getAttribute('href')`, '#');
+      // Out of the IDE's buttons: a link at the bottom there, one back on top here.
+      await eq(`[$('ide-link').hidden, $('ide-link').getAttribute('href'), $('view-link').offsetParent]`, [false, '#', null]);
       // It plays by itself: the instruction, then the agent's first command, typed.
       await eq(`agentsDemo.state.started && !agentsDemo.state.done`, true);
       // The instruction typed, then sent; the agent's status under the session.
@@ -859,7 +860,7 @@ export const tests = [
       await run(`agentsDemo.finish()`);
       await eq(`agentsDemo.state.done && $('ag-play').textContent`, 'replay');
       await eq(`[$('ag-doing').textContent, $('ag-meter').textContent.startsWith('10 commands · ')]`, ['done', true]);
-      await eq(`getComputedStyle($('ag-session-panel')).backgroundColor`, 'rgb(11, 11, 11)');
+      await eq(`getComputedStyle($('ag-session-panel')).backgroundColor`, 'rgba(0, 0, 0, 0.9)');
       await eq(`document.querySelectorAll('.ag-tool').length`, 10);
       await eq(`[...document.querySelectorAll('.ag-file')].map((f) => [f.dataset.file, f.classList.contains('clean'), f.querySelector('.ag-fpath').textContent, f.querySelector('.ag-fsize').textContent])`, [
         ['banner.png', true, 'public/', '209 bytes'],
@@ -879,8 +880,9 @@ export const tests = [
       await run(`document.querySelectorAll('#ag-chapters button')[3].click()`);
       await eq(`[agentsDemo.state.done, document.querySelectorAll('.ag-tool').length >= 5, document.querySelector('#ag-chapters [aria-current]').textContent]`, [false, true, '4 metadata removed']);
       // Back: the IDE as it was, the demo paused.
-      await run(`$('view-link').click()`);
-      await eq(`[$('agents').hidden, getComputedStyle(document.querySelector('main')).display, document.title, $('view-link').getAttribute('href')]`, [true, 'grid', 'kaitai-rs Web IDE', '#agents']);
+      await run(`$('ide-link').click()`);
+      await eq(`[$('agents').hidden, getComputedStyle(document.querySelector('main')).display, document.title, $('ide-link').hidden]`, [true, 'grid', 'kaitai-rs Web IDE', true]);
+      await eq(`[$('view-link').getAttribute('href'), $('view-link').closest('footer') !== null, $('view-link').offsetParent !== null]`, ['#agents', true, true]);
       await eq(`[state.file.name, agentsDemo.state.paused]`, ['sample.png', true]);
       await eq(`$('hex').querySelectorAll('.hrow').length > 5`, true);
     },

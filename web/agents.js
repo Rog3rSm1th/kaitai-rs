@@ -369,7 +369,7 @@
   async function tool(t) {
     const [cmd, out, code] = RUNS[t.run];
     tools++;
-    status(`running ${cmd.length > 46 ? cmd.slice(0, 45) + '…' : cmd}`, true);
+    status(`running ${cmd}`, true);
     const box = add(node('div', 'ag-tool'));
     const line = node('div', 'ag-cmd');
     box.append(line);
@@ -580,10 +580,8 @@
     const on = location.hash === '#agents';
     page.hidden = !on;
     document.body.classList.toggle('view-agents', on);
-    const link = $('view-link');
-    link.textContent = on ? '‹ back to the ide' : 'agent demo';
+    $('ide-link').hidden = !on;
     document.querySelector('.brand > span').textContent = on ? 'agent demo' : 'web ide';
-    link.href = on ? '#' : '#agents';
     document.title = on ? 'kaitai-rs · agent demo' : 'kaitai-rs Web IDE';
     if (on) {
       if (!started) reduced.matches ? finish() : play(0);
