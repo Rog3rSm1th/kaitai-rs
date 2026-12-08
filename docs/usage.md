@@ -714,8 +714,9 @@ view; click anywhere to go there.
 *Show map* (in the header, off by default) adds a map of the file under the
 panels: each field is a block as wide as the bytes it covers, with the
 fields inside it on the rows below (like a flame graph), names in bold
-before their values as in the tree. As in the hex view, the fields of the
-selected struct are colored and bytes no field reads are dithered; fields
+before their values as in the tree, colored by kind (struct, list, number,
+enum, text, bytes: always the same colors); bytes no field reads are
+dithered as in the strip; fields
 too small to see make one dotted run per row ("50 000 fields": click it to
 zoom in). Lines mark the edges of the selected field. Click a block to
 select its field, double-click to fit it; zoom with Ctrl + wheel, a pinch

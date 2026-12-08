@@ -421,8 +421,6 @@ button.link { border: 0; font: inherit; }
 .map-key span { white-space: nowrap; }
 .map-key i { display: inline-block; width: 9px; height: 9px; margin-right: 4px; vertical-align: -1px; }
 .map-key i:not(.k-gap) { box-shadow: inset 0 0 0 1px var(--border); }
-.map-key i + i { margin-left: -2px; }
-.k-other { background: var(--row-hover); }
 .k-thin { background: radial-gradient(var(--muted) 0.6px, var(--row-hover) 0.9px) 0 0 / 4px 4px; }
 #map-help .how { margin-left: auto; white-space: nowrap; }
 @media (max-width: 1300px) { #map-help .how { white-space: normal; } }
@@ -632,7 +630,7 @@ body.dragging main { outline: 1px dashed var(--accent); outline-offset: -6px; bo
       <div class="empty" id="map-empty" hidden></div>
     </div>
     <div id="map-help">
-      <span class="map-key"><span><i class="bd1"></i><i class="bd2"></i><i class="bd3"></i>fields of the selected struct, as in the hex view</span><span><i class="k-other"></i>other fields</span><span><i class="k-thin"></i>fields too small to see</span><span><i class="k-gap"></i>undescribed</span></span>
+      <span class="map-key"><span><i class="bd1"></i>struct</span><span><i class="bd4"></i>list</span><span><i class="bd5"></i>number</span><span><i class="bd2"></i>enum</span><span><i class="bd6"></i>text</span><span><i class="bd3"></i>bytes</span><span><i class="k-thin"></i>fields too small to see</span><span><i class="k-gap"></i>undescribed</span></span>
       <span class="how" id="map-how"></span>
     </div>
   </section>

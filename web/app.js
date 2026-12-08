@@ -2654,8 +2654,8 @@ function setDetailsGap([a, b]) {
 // ---------- map ----------
 
 /// The file as a map (an icicle chart): offsets across, the tree down, one
-/// block per field that has a span. As in the hex view, the fields of the
-/// selected struct are colored and bytes no field reads are dithered; blocks
+/// block per field that has a span, colored by kind (the same colors
+/// whatever is selected); bytes no field reads are dithered; blocks
 /// too thin to see make dotted runs, one per row. Shown on demand, under the
 /// panels; hidden when the page opens.
 const mapCanvas = $('map');
@@ -2668,8 +2668,9 @@ const MAP_TRACK = 12;
 const MAP_AXIS = 32;
 /// Blocks thinner than this (in pixels) are drawn as runs of small fields.
 const MAP_THIN = 2;
-/// The ink of a value in the tree, by kind (see `summary`).
-const MAP_INK = { str: '--string', struct: '--type', list: '--type', null: '--faint', error: '--error' };
+/// The band of a block, by kind: never changes, so that a kind is always
+/// the same color.
+const MAP_BAND = { struct: 1, list: 4, int: 5, float: 5, bool: 5, enum: 2, str: 6, bytes: 3 };
 const MAP_HOW = {
   mouse: 'rows: fields inside fields · ctrl + wheel, pinch or + −: zoom · drag: pan · double-click: fit · click, then arrows: walk the tree',
   keys: 'keys: ← → previous, next field · ↑ ↓ parent, first field inside · enter: fit · + −: zoom · 0 or esc: whole file',
@@ -2829,10 +2830,9 @@ function paintMap() {
   }
   const css = getComputedStyle(document.documentElement);
   const color = (v) => css.getPropertyValue(v).trim();
-  const [text, panel, faint, muted, sel, selText, error, border, block, value] = [
-    '--text', '--panel', '--faint', '--muted', '--accent-soft', '--accent-text', '--error', '--border', '--row-hover', '--value',
+  const [text, panel, faint, muted, sel, selText, error, border, block] = [
+    '--text', '--panel', '--faint', '--muted', '--accent-soft', '--accent-text', '--error', '--border', '--row-hover',
   ].map(color);
-  const inks = Object.fromEntries(Object.entries(MAP_INK).map(([k, v]) => [k, color(v)]));
   const bands = [1, 2, 3, 4, 5, 6].map((k) => color(`--band-${k}`));
   const g = mapCanvas.getContext('2d');
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -2938,13 +2938,7 @@ function paintMap() {
       boxed(`undescribed · ${(gap.b - gap.a).toLocaleString()} B`, x0, x1, y, error);
     });
   }
-  // The fields of the selected struct: the colors of the hex view.
-  const colored = new Map();
   const n = state.selected;
-  if (n && (n.k === 'struct' || n.k === 'list')) {
-    let k = 0;
-    for (const c of children(n)) if (c.node.s && c.node.s[1] > c.node.s[0]) colored.set(c.node, k++ % 6);
-  }
   const chain = new Set();
   for (let x = n; x; x = state.parents.get(x)) chain.add(x);
   for (let depth = 0; depth <= map.depth; depth++) {
@@ -2963,8 +2957,7 @@ function paintMap() {
       const on = e.node === n;
       if (x1 - x0 < MAP_THIN && !on) return;
       const w = Math.max(x1 - x0 - 1, on ? 3 : 1);
-      const k = colored.get(e.node);
-      g.fillStyle = on ? sel : k === undefined ? block : bands[k];
+      g.fillStyle = on ? sel : bands[(MAP_BAND[e.node.k] ?? 1) - 1];
       g.fillRect(x0, y, w, MAP_ROW - 2);
       if (!on && (map.hover === e || state.hover === e.node.s)) {
         g.strokeStyle = text;
@@ -2975,7 +2968,7 @@ function paintMap() {
         g.fillStyle = text;
         g.fillRect(x0, y + MAP_ROW - 4, w, 2);
       }
-      if (x1 - x0 > 3 * cw) label(mapLabel(e), x0, x1, y, on ? selText : text, on ? selText : (inks[e.node.k] ?? value));
+      if (x1 - x0 > 3 * cw) label(mapLabel(e), x0, x1, y, on ? selText : text, on ? selText : muted);
     });
   }
   // Bytes: their values when there is room.
