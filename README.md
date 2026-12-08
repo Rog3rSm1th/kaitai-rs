@@ -79,7 +79,7 @@ mapping, errors, options and the supported features.
 | Tool | What it does | Get it |
 |---|---|---|
 | **Web IDE** | write a spec and see a file parsed as you type | [online](https://rog3rsm1th.github.io/kaitai-rs/), or [download](https://github.com/Rog3rSm1th/kaitai-rs/releases) it to host it |
-| **`kaitai`** | says what files are, shows their fields and bytes, finds the files inside; made for agents too ([skill](skills/kaitai/SKILL.md)) | [download](https://github.com/Rog3rSm1th/kaitai-rs/releases), or from source |
+| **`kaitai`** | says what files are, shows their fields and bytes, finds the files inside; changes values, compares, queries and cleans files; made for agents too ([skill](skills/kaitai/SKILL.md)) | [download](https://github.com/Rog3rSm1th/kaitai-rs/releases), or from source |
 | **`ksc-rs`** | prints the Rust generated for a spec, or a diagram | `cargo install ksc-rs`, or [download](https://github.com/Rog3rSm1th/kaitai-rs/releases) |
 | **`kaitai-lsp`** | errors, documentation and completion in your editor ([setup](crates/kaitai-lsp/README.md)) | `cargo install kaitai-lsp`, or [download](https://github.com/Rog3rSm1th/kaitai-rs/releases) |
 | **Python** | the gallery, or any spec, from Python ([details](crates/kaitai-py/README.md)) | `pip install ./crates/kaitai-py`, from source |
@@ -102,7 +102,8 @@ browser, nothing is uploaded.
 
 ### `kaitai`
 
-Like `file`, with the key facts of each format and what is hidden inside:
+Like `file`, with the key facts of each format and what is hidden inside; then
+reads, changes, compares and searches files field by field:
 
 ```console
 $ kaitai photo.png library.so tone.wav firmware.bin
@@ -116,9 +117,16 @@ $ kaitai hex icon.png               # the bytes, named by field; those no field 
 $ kaitai tree -k my.ksy file.bin    # with your own spec
 $ kaitai scan -x out/ firmware.bin  # the files and streams inside, extracted
 $ kaitai get icon.png ihdr.width     # one value
+$ kaitai set icon.png ihdr.width=640 --out new.png   # changed, checksums and lengths follow, checked
+$ kaitai compare a.png b.png        # what differs, field by field
+$ kaitai query ~/Pictures --where 'png: ihdr.width > 4000'   # files by their values
+$ kaitai audit photos/              # bytes no field reads: hidden data
+$ kaitai redact photo.jpg --out clean.jpg   # EXIF, GPS, comments removed, image untouched
+$ kaitai doc my.ksy > my.md         # a spec documented, with RFC-style diagrams
 ```
 
-For AI agents too: `kaitai tree --flat` gives one line per value (`ihdr.width =
+For AI agents too: the commands that read or change files have `--json`;
+`kaitai tree --flat` gives one line per value (`ihdr.width =
 22  [u4be @0x10+4]`), `kaitai get` one value, `kaitai check` a spec's errors by
 line, `kaitai agent` the whole reference (commands, options, output formats,
 exit codes) and `kaitai guide` the method; [`skills/kaitai`](skills/kaitai/SKILL.md)
@@ -133,7 +141,7 @@ is a skill to drop into an agent (`~/.claude/skills/` for Claude Code).
 | Official test suite, interpreter | **316/320**; the 4 others use custom processors (user code) |
 | Writing | **264** of the 280 parsable specs of the test suite are written back byte for byte; real files of 16 formats too, or refused |
 | Real files (17 gallery formats, hundreds of files) | parsed with every instance evaluated; the interpreter gives the same trees; remaining failures come from the formats themselves |
-| Tests | 727 tests, 91% line coverage (default suite); the Web IDE is tested in Chrome, Firefox and Safari |
+| Tests | 773 Rust tests (721 in the default suite, 91% line coverage); the Web IDE is tested in Chrome, Firefox and Safari |
 
 Throughput (`cargo run --release -p kaitai-tests --example bench`, 4 cores): a PNG with 100k chunks parses at about 400 MB/s, integer reads run at about 8 GB/s.
 
