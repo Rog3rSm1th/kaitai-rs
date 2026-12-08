@@ -225,6 +225,8 @@
   let started = false;
   let autoPaused = false;
   let timers = [];
+  let tools = 0; // commands run so far
+  let clock = 0; // time of the session, in ms
 
   function later(fn, ms) {
     if (instant) return fn();
@@ -235,6 +237,7 @@
     const my = gen;
     if (instant) {
       if (my !== gen) throw CANCEL;
+      clock += ms;
       return;
     }
     let left = ms;
@@ -242,7 +245,11 @@
       const step = Math.min(left, 50);
       await new Promise((r) => setTimeout(r, step / speed));
       if (my !== gen) throw CANCEL;
-      if (!paused) left -= step;
+      if (!paused) {
+        left -= step;
+        clock += step;
+        meter();
+      }
     }
   }
   /// A number counted from `a` to `b`.
@@ -340,7 +347,10 @@
       filesEl.append(el);
       cards[name] = { el, desc, sizeEl, path, blocks, tags, size: f.size };
     }
-    add(node('div', 'ag-user', `<span class="ag-who">you</span>${words(PROMPT)}`));
+    tools = 0;
+    clock = 0;
+    $('ag-typed').textContent = '';
+    status('', false);
   }
   async function stream(el, text) {
     const parts = text.split(/(\s+)/);
@@ -358,6 +368,8 @@
 
   async function tool(t) {
     const [cmd, out, code] = RUNS[t.run];
+    tools++;
+    status(`running ${cmd.length > 46 ? cmd.slice(0, 45) + '…' : cmd}`, true);
     const box = add(node('div', 'ag-tool'));
     const line = node('div', 'ag-cmd');
     box.append(line);
@@ -370,6 +382,7 @@
         await wait(per);
       }
       line.innerHTML = `<span class="ag-prompt">$</span> ${paintCmd(cmd)}`;
+      sweep(cmd);
       box.classList.add('running');
       await wait(380);
       box.classList.remove('running');
@@ -386,13 +399,66 @@
       await wait(per);
     }
     box.append(node('div', `ag-exit${code ? ' fail' : ''}`, `exit ${code}`));
+    status('reading the output', true);
     if (stick()) log.scrollTop = log.scrollHeight;
     t.after?.();
   }
 
+  // ---------- the agent's status line ----------
+
+  /// What the agent is doing, under the session; `busy`: with a spinner.
+  function status(text, busy) {
+    $('ag-doing').textContent = text;
+    $('ag-foot').classList.toggle('busy', busy);
+    meter();
+  }
+  function meter() {
+    const t = Math.round(clock / 1000);
+    $('ag-meter').textContent = `${tools} command${tools === 1 ? '' : 's'} · ${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+  }
+  /// The instruction, typed in the agent's input, then sent.
+  async function ask() {
+    if (!instant) {
+      await wait(500);
+      for (let i = 1; i <= PROMPT.length; i++) {
+        $('ag-typed').textContent = PROMPT.slice(0, i);
+        await wait(Math.min(16, 2000 / PROMPT.length));
+      }
+      await wait(450);
+    }
+    $('ag-typed').textContent = '';
+    $('ag-foot').classList.add('sent');
+    add(node('div', 'ag-user', `<span class="ag-who">› you</span>${words(PROMPT)}`));
+  }
+  /// The files a command reads: a light sweeps over their bytes.
+  function sweep(cmd) {
+    if (instant) return;
+    let names = Object.keys(cards).filter((n) => cmd.includes(n));
+    if (!names.length && /\b(photos|public)\/(\*|\s|$|;)/.test(cmd)) names = Object.keys(cards);
+    names.forEach((n, i) => {
+      const el = cards[n].el;
+      el.classList.remove('scan');
+      void el.offsetWidth;
+      el.style.setProperty('--d', `${i * 120}ms`);
+      el.classList.add('scan');
+    });
+  }
+
+  /// At the end of the session: the same, on one's own files.
+  function getIt() {
+    const box = node('div', 'ag-end', '<p>Your files, your agent: <code>kaitai</code> is one binary, and <code>kaitai agent</code> tells an agent how to use it.</p>');
+    const a = $('ag-get').cloneNode(true);
+    a.removeAttribute('id');
+    box.append(a);
+    return box;
+  }
+
   async function step(s) {
     setChapter(s.ch);
+    status('thinking', true);
+    await wait(850);
     const say = add(node('div', s.ch === 5 ? 'ag-say ag-final' : 'ag-say'));
+    status('writing', true);
     await stream(say, s.say);
     await wait(320);
     for (const t of s.tools) {
@@ -411,15 +477,18 @@
     page.classList.add('ag-instant');
     reset();
     const first = from === 0 ? 0 : STEPS.findIndex((s) => s.ch === from);
+    // What comes before `first` is laid out at once, then it is animated.
+    const animate = () => {
+      if (reduced.matches) return;
+      instant = false;
+      void page.offsetHeight;
+      page.classList.remove('ag-instant');
+    };
     try {
+      if (first === 0) animate();
+      await ask();
       for (let i = 0; i < STEPS.length; i++) {
-        if (i === first && !reduced.matches) {
-          instant = false;
-          // Laid out at once, then animated.
-          void page.offsetHeight;
-          page.classList.remove('ag-instant');
-          if (i === 0) await wait(700);
-        }
+        if (i === first && i) animate();
         await step(STEPS[i]);
       }
       if (my === gen) {
@@ -427,6 +496,8 @@
         instant = false;
         page.classList.remove('ag-instant');
         setChapter(5);
+        status('done', false);
+        add(getIt());
       }
     } catch (e) {
       if (e !== CANCEL) throw e;
@@ -477,6 +548,7 @@
     // Instant: every promise settles in this task.
     (async () => {
       try {
+        await ask();
         for (const s of STEPS) await step(s);
       } catch (e) {
         if (e !== CANCEL) throw e;
@@ -488,6 +560,8 @@
         instant = false;
         page.classList.remove('ag-instant');
         setChapter(5);
+        status('done', false);
+        add(getIt());
         log.scrollTop = 0;
       }
     })();

@@ -803,8 +803,8 @@ export const tests = [
     async test({ run, eq }) {
       for (const theme of ['light', 'dark']) {
         const paper = theme === 'light' ? 255 : 0;
-        // The IDE's four, the agent demo's two.
-        await eq(`[...document.querySelectorAll('.panel')].map((e) => { const c = getComputedStyle(e); return [c.backgroundColor, (c.backdropFilter ?? c.webkitBackdropFilter)]; })`, Array(6).fill([`rgba(${paper}, ${paper}, ${paper}, 0.9)`, 'blur(7px)']));
+        // The IDE's four, the agent demo's files (its session is a terminal, dark).
+        await eq(`[...document.querySelectorAll('.panel:not(.ag-term)')].map((e) => { const c = getComputedStyle(e); return [c.backgroundColor, (c.backdropFilter ?? c.webkitBackdropFilter)]; })`, Array(5).fill([`rgba(${paper}, ${paper}, ${paper}, 0.9)`, 'blur(7px)']));
         // Nothing opaque fills them.
         await eq(`['#spec-body', '#tree', '#hex', '#overview', '#inspector', '#gutter', '#spec-status', '#map-help', '.panel > h2'].filter((q) => { const m = getComputedStyle(document.querySelector(q)).backgroundColor.match(/[\\d.]+/g).map(Number); return (m[3] ?? 1) > 0.1; })`, []);
         await run(`$('theme').click()`);
@@ -848,7 +848,9 @@ export const tests = [
       await eq(`$('view-link').getAttribute('href')`, '#');
       // It plays by itself: the instruction, then the agent's first command, typed.
       await eq(`agentsDemo.state.started && !agentsDemo.state.done`, true);
-      await eq(`document.querySelector('#ag-log .ag-user').textContent.includes('public/')`, true);
+      // The instruction typed, then sent; the agent's status under the session.
+      await eq(`(async () => { for (let i = 0; i < 80 && !document.querySelector('#ag-log .ag-user'); i++) await new Promise((r) => setTimeout(r, 100)); })(), document.querySelector('#ag-log .ag-user')?.textContent.includes('public/')`, true);
+      await eq(`$('ag-typed').textContent === '' && $('ag-foot').classList.contains('sent')`, true);
       await eq(`(async () => { for (let i = 0; i < 80 && !document.querySelector('.ag-cmd'); i++) await new Promise((r) => setTimeout(r, 100)); window.typed = document.querySelector('.ag-cmd')?.textContent; })(), window.typed?.startsWith('$ k')`, true);
       // Space pauses it.
       await run(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }))`);
@@ -856,6 +858,8 @@ export const tests = [
       // At the end: every command, the copies cut down, all clean.
       await run(`agentsDemo.finish()`);
       await eq(`agentsDemo.state.done && $('ag-play').textContent`, 'replay');
+      await eq(`[$('ag-doing').textContent, $('ag-meter').textContent.startsWith('10 commands · ')]`, ['done', true]);
+      await eq(`getComputedStyle($('ag-session-panel')).backgroundColor`, 'rgb(11, 11, 11)');
       await eq(`document.querySelectorAll('.ag-tool').length`, 10);
       await eq(`[...document.querySelectorAll('.ag-file')].map((f) => [f.dataset.file, f.classList.contains('clean'), f.querySelector('.ag-fpath').textContent, f.querySelector('.ag-fsize').textContent])`, [
         ['banner.png', true, 'public/', '209 bytes'],
@@ -865,6 +869,11 @@ export const tests = [
       ]);
       await eq(`document.querySelectorAll('.ag-blk.gone').length`, 4);
       await eq(`document.querySelector('.ag-final').textContent.startsWith('Done')`, true);
+      // Then the way to get it, as on top.
+      await eq(`[...document.querySelectorAll('.ag-get')].map((a) => [a.href, a.target, a.closest('.ag-end') ? 'end' : 'top'])`, [
+        ['https://github.com/Rog3rSm1th/kaitai-rs/releases/latest', '_blank', 'top'],
+        ['https://github.com/Rog3rSm1th/kaitai-rs/releases/latest', '_blank', 'end'],
+      ]);
       await eq(`document.querySelector('#ag-chapters [aria-current]').textContent`, '6 report');
       // A step from the list: what comes before it at once, then played.
       await run(`document.querySelectorAll('#ag-chapters button')[3].click()`);
