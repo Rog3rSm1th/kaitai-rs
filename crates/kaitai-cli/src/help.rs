@@ -19,6 +19,7 @@ field, with the formats it knows (`kaitai formats`) or a .ksy spec you write.
   kaitai audit photos/             bytes no field reads: hidden data
   kaitai query ~/Pictures --where 'png: ihdr.width > 4000'   files by their values
   kaitai redact photo.jpg --out clean.jpg   metadata removed: EXIF, GPS, comments
+  kaitai doc my.ksy > my.md        a spec documented: RFC-style diagrams, tables
   kaitai scan firmware.bin         the files and compressed streams inside it
   kaitai study a.bin b.bin         leads in files of an unknown format
   kaitai -k my.ksy file.bin        read a file with your own spec
@@ -35,7 +36,7 @@ output formats, exit codes).
 /// The commands, in the order of `kaitai agent`.
 pub const COMMANDS: &[&str] = &[
     "identify", "tree", "get", "set", "compare", "audit", "query", "redact", "hex", "find", "scan", "study", "hints",
-    "peek", "diff", "check", "formats", "guide", "licenses",
+    "peek", "diff", "check", "doc", "formats", "guide", "licenses",
 ];
 
 /// `kaitai <command> --help`; `identify` is `kaitai <file>...`.
@@ -190,6 +191,19 @@ kaitai redact <file> --out <new> [-f <id>] [-n] [--json]
   kaitai redact -n photo.png
 "
         }
+        "doc" => {
+            "\
+kaitai doc <spec.ksy | format id>
+  A spec documented in Markdown, on stdout: for each type, its fields drawn
+  as in RFCs (32 bits a line, bit fields included; a field of variable size
+  is a `/ name (size) /` line, after which offsets are not known), then a
+  table of its fields (offset, size, type, notes: magic, enum, repeat, if,
+  doc), its instances and its enums. A format id documents the gallery's
+  spec of it.
+  kaitai doc my.ksy > my.md
+  kaitai doc tcp_segment
+"
+        }
         "hex" => {
             "\
 kaitai hex <file> [-f <id> | -k <spec>] [options]
@@ -341,6 +355,7 @@ What to run:
   hidden or unread data       kaitai audit FILE|DIR..., then kaitai hex -s OFFSET
   files by their values       kaitai query DIR --where 'png: ihdr.width > 4000'
   remove metadata (EXIF, GPS, kaitai redact FILE --out NEW   (-n: only say what)
+  document a spec             kaitai doc SPEC.ksy (Markdown, RFC-style diagrams)
   texts, comments)
                               (one command instead of a loop over get)
   an unknown format           kaitai study FILE..., then write a spec and loop:

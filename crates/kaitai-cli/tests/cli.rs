@@ -564,3 +564,15 @@ fn redacts_metadata() {
     assert!(err.contains("redact knows where png, jpeg, gif, webp files keep metadata, not gzip files"), "{err}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn documents_specs() {
+    let (code, out, _) = kaitai(&["doc", "gzip"]);
+    assert_eq!(code, 0);
+    assert!(out.starts_with("# `gzip`\n\nlittle endian · files: gz.\n"), "{out}");
+    assert!(out.contains("| 0x4 | 4 | `mod_time` | u4le |"), "{out}");
+    assert!(out.contains("|             magic             |compression_me…|     flags     |\n"), "{out}");
+    let (code, _, err) = kaitai(&["doc", "no-such.ksy"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("cannot read no-such.ksy"), "{err}");
+}

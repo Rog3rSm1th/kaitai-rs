@@ -33,6 +33,7 @@ kaitai scan FILE                      # files and zlib/gzip streams inside, by o
 kaitai scan -x DIR FILE               # ... extracted
 kaitai check my.ksy                   # a spec's errors: my.ksy:LINE:COL
 kaitai hex -k my.ksy FILE             # what a spec reads, and what it does not
+kaitai doc my.ksy                     # a spec (or format id) as Markdown: RFC-style diagrams, field tables
 ```
 
 Working with it:

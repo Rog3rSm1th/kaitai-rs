@@ -81,6 +81,7 @@ their output is meant to be read by people and by programs alike.
      kaitai tree -k part.ksy --at 0x400 FILE   a spec for a part of the file
      kaitai -k my.ksy *.ext         one line per file: how much the spec
                                     describes each, or where it stops
+     kaitai doc my.ksy > my.md      the spec documented: diagrams, tables
    When parsing stops, kaitai says at which offset and after which field.
    Start small and grow the spec where the gaps are:
 

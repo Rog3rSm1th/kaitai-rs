@@ -453,6 +453,7 @@ kaitai compare a.png b.png      # two files, field by field (see below)
 kaitai audit photos/            # bytes no field reads: hidden data (see below)
 kaitai query photos/ -w 'png: ihdr.width > 4000'  # files by their values (see below)
 kaitai redact photo.jpg --out clean.jpg  # metadata removed (see below)
+kaitai doc my.ksy > my.md       # a spec documented in Markdown (see below)
 kaitai peek -s 0x27 -l 8 f.bin  # bytes read every way (see below)
 kaitai find file.wav 8000       # where a value is stored, and the field there
 kaitai tree -f zip --at 0x104 f # a part of a file (a zip inside it), offsets of the file
@@ -730,6 +731,29 @@ All five take `--json` (shapes in `kaitai agent`) and exit with 0 whatever
 the answer (files that differ, hidden data, no file matching); `set` and
 `redact` exit with 1, writing nothing, when the new file would not read as
 it should.
+
+### Documenting a spec
+
+`kaitai doc spec.ksy` (or a format id: `kaitai doc tcp_segment`) prints
+Markdown documentation of a spec: for each type, its fields drawn as in
+RFCs, 32 bits a line, then a table of its fields (offset, size, type, and
+notes: magic bytes, enum, repeat, condition, the first paragraph of its
+doc), its instances and its enums. A field of variable size is a `/ ... /`
+line; offsets after it are not known (`…`). Names too long for a narrow
+cell get a letter, told under the diagram.
+
+```
+ 0                   1                   2                   3
+ 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
++-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+|           src_port            |           dst_port            |
++-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+|                            seq_num                            |
++-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+…
+/                       body (to the end)                       /
++-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+```
 
 ### Scanning for embedded files
 

@@ -6,6 +6,7 @@ mod audit;
 mod checksum;
 mod compare;
 mod diff;
+mod doc;
 mod find;
 mod help;
 mod hex;
@@ -48,6 +49,7 @@ enum Command {
     Audit,
     Query,
     Redact,
+    Doc,
     Scan,
     Check,
     Formats,
@@ -141,6 +143,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         Some("redact") => Command::Redact,
         Some("scan") => Command::Scan,
         Some("check") => Command::Check,
+        Some("doc") => Command::Doc,
         Some("guide") => Command::Guide,
         Some("formats") => Command::Formats,
         Some("licenses") => Command::Licenses,
@@ -327,7 +330,16 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         (Command::Get, 1) => return Err("no path given: `kaitai get <file> <path>`".into()),
         (Command::Find, 1) => return Err("no value given: `kaitai find <file> <value>`".into()),
         (Command::Get | Command::Find, 2)
-        | (Command::Tree | Command::Hex | Command::Peek | Command::Hints | Command::Scan | Command::Check, 1)
+        | (
+            Command::Tree
+            | Command::Hex
+            | Command::Peek
+            | Command::Hints
+            | Command::Scan
+            | Command::Check
+            | Command::Doc,
+            1,
+        )
         | (Command::Identify, _) => {}
         (Command::Diff, 1) => return Err("`kaitai diff` compares several files".into()),
         (Command::Compare, 2) | (Command::Audit, _) => {}
@@ -362,7 +374,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
 /// The words that name a command.
 const COMMANDS: &[&str] = &[
     "tree", "hex", "peek", "find", "diff", "study", "hints", "get", "set", "compare", "audit", "query", "redact",
-    "scan", "check", "guide", "formats", "licenses", "agent",
+    "scan", "check", "doc", "guide", "formats", "licenses", "agent",
 ];
 
 /// The word of a command, as `kaitai <command> --help` names it.
@@ -384,6 +396,7 @@ fn name(cmd: Command) -> &'static str {
         Command::Redact => "redact",
         Command::Scan => "scan",
         Command::Check => "check",
+        Command::Doc => "doc",
         Command::Formats => "formats",
         Command::Guide => "guide",
         Command::Licenses => "licenses",
@@ -457,6 +470,7 @@ fn run() -> ExitCode {
             };
         }
         Command::Check => return check(&args.files[0]),
+        Command::Doc => return doc_spec(&args.files[0]),
         Command::Compare => return compare(&args, color),
         Command::Audit => return audit(&args, color),
         Command::Query => return query_files(&args, color),
@@ -1831,4 +1845,28 @@ fn redact_file(args: &Args) -> ExitCode {
         println!("{report}");
     }
     ExitCode::SUCCESS
+}
+
+/// `kaitai doc`: a spec, or a gallery format, documented in Markdown.
+fn doc_spec(what: &str) -> ExitCode {
+    let src = match kaitai_formats::find(what).and_then(|f| kaitai_formats::source(f.path)) {
+        Some(src) if !Path::new(what).exists() => src.to_string(),
+        _ => match std::fs::read_to_string(what) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("kaitai: cannot read {what}: {e} (a .ksy file, or a format of `kaitai formats`)");
+                return ExitCode::FAILURE;
+            }
+        },
+    };
+    match kaitai_ksy::parse(&src) {
+        Ok(spec) => {
+            let _ = std::io::stdout().lock().write_all(doc::markdown(&spec).as_bytes());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("kaitai: {what}: {e} (`kaitai check` says more)");
+            ExitCode::FAILURE
+        }
+    }
 }
