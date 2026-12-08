@@ -90,6 +90,7 @@ name = "kaitai-cli"
 version = "0.1.5"
 dependencies = [
  "kaitai-codegen",
+ "kaitai-expr",
  "kaitai-formats",
  "kaitai-ksy",
  "kaitai-lsp",

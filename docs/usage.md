@@ -451,6 +451,7 @@ kaitai get file.png ihdr.width  # one value (see below)
 kaitai set f.png ihdr.width=640 --out new.png  # change values, checked (see below)
 kaitai compare a.png b.png      # two files, field by field (see below)
 kaitai audit photos/            # bytes no field reads: hidden data (see below)
+kaitai query photos/ -w 'png: ihdr.width > 4000'  # files by their values (see below)
 kaitai peek -s 0x27 -l 8 f.bin  # bytes read every way (see below)
 kaitai find file.wav 8000       # where a value is stored, and the field there
 kaitai tree -f zip --at 0x104 f # a part of a file (a zip inside it), offsets of the file
@@ -630,7 +631,7 @@ any script, words without capitals inside, no repetition every few bytes
 from other printable bytes: the key that makes the most frequent byte a
 space is marked, as it is the right one for most text.
 
-### Changing, comparing, auditing
+### Changing, comparing, auditing, querying
 
 `kaitai set` changes values and writes a new file (`--out`, which may be
 the file itself; `-` is stdout). Numbers, enums (by number) and texts are
@@ -689,7 +690,26 @@ hidden.png  png · 99.7% read by fields · hidden data
 2 files: 1 clean, 1 hidden data
 ```
 
-All three take `--json` (shapes in `kaitai agent`) and exit with 0 whatever
+`kaitai query` lists the files (directories are walked) whose values meet
+a condition, a Kaitai Struct expression evaluated on each file's tree,
+instances included. `png:` before it (or `-f png`) keeps to the files of
+that format, without parsing the others. On a list, a field gives that
+field of every element and a comparison holds if one of them matches; an
+enum equals its name and its number; `_io.size` is the file's size.
+`--show` prints values of each file. The count goes to stderr, so that
+stdout is only the files; a field that does not exist is told there, with
+those that do.
+
+```console
+$ kaitai query photos -w 'png: ihdr.width > 1000' --show 'ihdr.width, ihdr.height'
+photos/a.png  png  ihdr.width=2520  ihdr.height=1184
+kaitai: 1 of 11 png files match (21 files read)
+$ kaitai query photos -w 'chunks.type == "tEXt"'
+photos/t.png  png
+kaitai: 1 of 11 files match (21 files read)
+```
+
+All four take `--json` (shapes in `kaitai agent`) and exit with 0 whatever
 the answer (files that differ, hidden data); `set` exits with 1, writing
 nothing, when a value cannot be set.
 

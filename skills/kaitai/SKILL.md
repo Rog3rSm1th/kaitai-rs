@@ -27,6 +27,7 @@ kaitai diff A B C                     # samples of one format byte by byte: same
 kaitai compare A B                    # two files of a known format, field by field: ~ path: old → new
 kaitai audit FILE|DIR                 # bytes no field reads: hidden data, appended files, padding
 kaitai set FILE ihdr.width=640 --out NEW   # change values; checksums updated; checked, else nothing written
+kaitai query DIR -w 'png: ihdr.width > 4000' --show ihdr.width   # files whose values meet a condition
 kaitai scan FILE                      # files and zlib/gzip streams inside, by offset
 kaitai scan -x DIR FILE               # ... extracted
 kaitai check my.ksy                   # a spec's errors: my.ksy:LINE:COL
@@ -66,8 +67,13 @@ Working with it:
   follow); enums are set by number.
 - Hidden or unexplained data: `kaitai audit` (a verdict per file; dirs are
   walked), then `kaitai hex -s OFFSET` or `kaitai scan` on what it points at.
+- Looking for files by their content (in a directory, a disk image's
+  files...): `kaitai query DIR --where 'FORMAT: CONDITION'` instead of a
+  loop over `get`. The condition is a .ksy expression; on a list a field
+  gives every element's (`chunks.type == "tEXt"`: one chunk is); a wrong
+  field name is told, with the fields that exist (stderr).
 - `--json` is available for `kaitai FILE...`, tree, hex, get, set, compare,
-  audit and scan.
+  audit, query and scan.
 - Exit codes: 0 ok, 1 failed, 2 usage error.
 
 Install: a binary from https://github.com/Rog3rSm1th/kaitai-rs/releases, or

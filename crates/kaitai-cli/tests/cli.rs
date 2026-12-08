@@ -498,3 +498,31 @@ fn sets_compares_and_audits() {
     assert!(json.contains(r#""verdict":"not parsed""#), "{json}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn queries_files() {
+    let dir = std::env::temp_dir().join(format!("kaitai-cli-query-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    std::fs::write(path("a.png"), png()).unwrap();
+    std::fs::write(path("notes.txt"), "not a png").unwrap();
+    assert_eq!(kaitai(&["set", &path("a.png"), "ihdr.width=5000", "--out", &path("sub/big.png")]).0, 0);
+    let d = dir.to_string_lossy().into_owned();
+
+    let (code, out, err) =
+        kaitai(&["query", &d, "--where", "png: ihdr.width > 4000", "--show", "ihdr.width, _io.size"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, format!("{}  png  ihdr.width=5000  _io.size=45\n", path("sub/big.png")));
+    assert!(err.contains("1 of 2 png files match (3 files read)"), "{err}");
+    let (_, json, _) = kaitai(&["query", "--json", &d, "-w", "ihdr.width < 2"]);
+    assert_eq!(json, format!("[{{\"file\":{:?},\"format\":\"png\",\"values\":{{}}}}]\n", path("a.png")));
+
+    // A wrong field is told; a condition that is not true or false is a usage error.
+    let (code, out, err) = kaitai(&["query", &d, "-w", "png: ihdr.widht > 1"]);
+    assert_eq!((code, out.as_str()), (0, ""));
+    assert!(err.contains("cannot be evaluated on 2 of them: no field `widht` in"), "{err}");
+    assert_eq!(kaitai(&["query", &d, "-w", "ihdr.width"]).0, 2);
+    assert_eq!(kaitai(&["query", &d]).0, 2);
+    assert_eq!(kaitai(&["query", &d, "-w", "nope: x"]).0, 2);
+    std::fs::remove_dir_all(&dir).ok();
+}

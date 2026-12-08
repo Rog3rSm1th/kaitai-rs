@@ -13,6 +13,7 @@ mod hints;
 mod identify;
 mod path;
 mod peek;
+mod query;
 mod render;
 mod set;
 
@@ -44,6 +45,7 @@ enum Command {
     Set,
     Compare,
     Audit,
+    Query,
     Scan,
     Check,
     Formats,
@@ -73,6 +75,9 @@ struct Args {
     bytes: bool,
     out: Option<String>,
     no_fix: bool,
+    /// `kaitai query`: the condition, and the values to show.
+    cond: Option<String>,
+    show: Option<String>,
 }
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
@@ -97,6 +102,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         bytes: false,
         out: None,
         no_fix: false,
+        cond: None,
+        show: None,
     };
     // Options of every command may come before it: `kaitai --color never
     // diff a b` is `kaitai diff --color never a b`.
@@ -126,6 +133,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         Some("set") => Command::Set,
         Some("compare") => Command::Compare,
         Some("audit") => Command::Audit,
+        Some("query") => Command::Query,
         Some("scan") => Command::Scan,
         Some("check") => Command::Check,
         Some("guide") => Command::Guide,
@@ -167,6 +175,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                         Command::Set,
                         Command::Compare,
                         Command::Audit,
+                        Command::Query,
                     ],
                 )?;
                 let id = value(&arg)?;
@@ -185,6 +194,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                         Command::Set,
                         Command::Compare,
                         Command::Audit,
+                        Command::Query,
                     ],
                 )?;
                 a.ksy = Some(value(&arg)?);
@@ -201,6 +211,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                         Command::Set,
                         Command::Compare,
                         Command::Audit,
+                        Command::Query,
                     ],
                 )?;
                 a.json = true;
@@ -253,6 +264,14 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                 only(&arg, &[Command::Hex, Command::Peek, Command::Diff])?;
                 a.length = Some(number(&value(&arg)?).ok_or("--length expects a number")?);
             }
+            "-w" | "--where" => {
+                only(&arg, &[Command::Query])?;
+                a.cond = Some(value(&arg)?);
+            }
+            "--show" => {
+                only(&arg, &[Command::Query])?;
+                a.show = Some(value(&arg)?);
+            }
             "--out" => {
                 only(&arg, &[Command::Set])?;
                 a.out = Some(value(&arg)?);
@@ -301,6 +320,12 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         | (Command::Identify, _) => {}
         (Command::Diff, 1) => return Err("`kaitai diff` compares several files".into()),
         (Command::Compare, 2) | (Command::Audit, _) => {}
+        (Command::Query, _) if a.cond.is_none() => {
+            return Err(
+                "`kaitai query` needs a condition: `kaitai query <file or dir>... --where 'ihdr.width > 4000'`".into()
+            )
+        }
+        (Command::Query, _) => {}
         (Command::Compare, _) => return Err("`kaitai compare` compares two files: `kaitai compare <a> <b>`".into()),
         (Command::Set, 1) => return Err("nothing to set: `kaitai set <file> <path>=<value>... --out <new>`".into()),
         (Command::Set, _) if a.out.is_none() => {
@@ -320,8 +345,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
 
 /// The words that name a command.
 const COMMANDS: &[&str] = &[
-    "tree", "hex", "peek", "find", "diff", "study", "hints", "get", "set", "compare", "audit", "scan", "check",
-    "guide", "formats", "licenses", "agent",
+    "tree", "hex", "peek", "find", "diff", "study", "hints", "get", "set", "compare", "audit", "query", "scan",
+    "check", "guide", "formats", "licenses", "agent",
 ];
 
 /// The word of a command, as `kaitai <command> --help` names it.
@@ -339,6 +364,7 @@ fn name(cmd: Command) -> &'static str {
         Command::Set => "set",
         Command::Compare => "compare",
         Command::Audit => "audit",
+        Command::Query => "query",
         Command::Scan => "scan",
         Command::Check => "check",
         Command::Formats => "formats",
@@ -416,6 +442,7 @@ fn run() -> ExitCode {
         Command::Check => return check(&args.files[0]),
         Command::Compare => return compare(&args, color),
         Command::Audit => return audit(&args, color),
+        Command::Query => return query_files(&args, color),
         Command::Set => return set_values(&args),
         Command::Identify => return identify_all(&args, color),
         Command::Study => return study(&args, color),
@@ -1568,4 +1595,105 @@ fn text_moved(path: &str, why: &str, none: bool) -> String {
         "the lengths measuring it were updated"
     };
     format!("`{path}` takes another number of bytes and the file reads differently ({why}): {lengths}; give it as many bytes as before")
+}
+
+/// `kaitai query`: the files whose values meet a condition.
+fn query_files(args: &Args, color: bool) -> ExitCode {
+    let usage = |e: String| {
+        eprintln!("kaitai: {e}");
+        ExitCode::from(2)
+    };
+    let (id, cond) = query::split_format(args.cond.as_deref().unwrap_or_default());
+    let format = match id {
+        Some(id) => match kaitai_formats::find(id) {
+            Some(f) => Some(f),
+            None => return usage(format!("--where: no format `{id}` (`kaitai formats` lists them)")),
+        },
+        None => args.format,
+    };
+    let expr = match kaitai_expr::parse(cond) {
+        Ok(e) => e,
+        Err(e) => return usage(format!("--where `{cond}`: {e}")),
+    };
+    let mut shows = Vec::new();
+    for s in query::split_list(args.show.as_deref().unwrap_or_default()) {
+        match kaitai_expr::parse(s) {
+            Ok(e) => shows.push((s, e)),
+            Err(e) => return usage(format!("--show `{s}`: {e}")),
+        }
+    }
+    let style = render::Style { color, all: false, offsets: false };
+    let mut out = std::io::stdout().lock();
+    let (mut json, mut matched, mut parsed, mut failed) = (Vec::new(), 0, 0, false);
+    // Why the condition could not be evaluated, and on how many files.
+    let mut errors: Vec<(String, usize)> = Vec::new();
+    let files = files_of(&args.files);
+    for file in &files {
+        let Ok(data) = read(file) else {
+            failed = true;
+            continue;
+        };
+        if let (Some(f), None) = (format, &args.ksy) {
+            // Files of other formats are left out without parsing them.
+            let ext = Path::new(file).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if !kaitai_formats::candidates(&ext, &data).iter().any(|c| c.id == f.id) {
+                continue;
+            }
+        }
+        let mut ctx = Ctx { instances: true, max_items: usize::MAX, max_bytes: 256, ..Ctx::default() };
+        let Ok(loaded) = load(args, file, &data, &mut ctx, format) else { continue };
+        parsed += 1;
+        match query::eval(&expr, &loaded.tree, data.len()) {
+            Ok(query::Q::Bool(true)) => {}
+            Ok(query::Q::Bool(false)) => continue,
+            Ok(q) => return usage(format!("--where `{cond}` gives {}, not true or false", query::show(&q))),
+            Err(e) => {
+                match errors.iter_mut().find(|(m, _)| *m == e) {
+                    Some((_, n)) => *n += 1,
+                    None => errors.push((e, 1)),
+                }
+                continue;
+            }
+        }
+        matched += 1;
+        let values: Vec<(&str, String)> = shows
+            .iter()
+            .map(|(s, e)| {
+                let v = query::eval(e, &loaded.tree, data.len())
+                    .map_or_else(|e| format!("error: {e}"), |q| query::show(&q));
+                (*s, v)
+            })
+            .collect();
+        if args.json {
+            let vals: Vec<String> = values.iter().map(|(k, v)| format!("{}:{}", json_str(k), json_str(v))).collect();
+            json.push(format!(
+                r#"{{"file":{},"format":{},"values":{{{}}}}}"#,
+                json_str(file),
+                json_str(&loaded.label),
+                vals.join(",")
+            ));
+        } else {
+            let vals: Vec<String> = values.iter().map(|(k, v)| format!("{}={v}", style.name(k))).collect();
+            let line = format!("{}  {}  {}", file, style.dim(&loaded.label), vals.join("  "));
+            if writeln!(out, "{}", line.trim_end()).is_err() {
+                return ExitCode::SUCCESS;
+            }
+        }
+    }
+    if args.json {
+        let _ = writeln!(out, "[{}]", json.join(","));
+    }
+    // How many, on stderr: stdout is the list of files.
+    let what = format.map_or(String::new(), |f| format!(" {}", f.id));
+    eprintln!("kaitai: {matched} of {parsed}{what} files match ({} files read)", files.len());
+    if !errors.is_empty() {
+        errors.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        let (e, n) = &errors[0];
+        eprintln!("kaitai: the condition cannot be evaluated on {n} of them: {e}");
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
 }

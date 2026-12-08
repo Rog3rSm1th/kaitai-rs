@@ -46,6 +46,9 @@ their output is meant to be read by people and by programs alike.
      kaitai audit FILE|DIR          bytes no field reads, where and what they
                                     are; `hidden data` after the end of the
                                     format, files inside, large unread parts
+     kaitai query DIR -w 'png: ihdr.width > 4000'
+                                    the files whose values meet a condition
+                                    (chunks.type == "tEXt": one chunk is)
      kaitai compare A B             two files of a known format, field by
                                     field: what changed
      kaitai diff A B C              samples of one format byte by byte: what
@@ -118,4 +121,4 @@ their output is meant to be read by people and by programs alike.
 
 Exit codes: 0 ok, 1 a file or spec failed, 2 usage error. Colors are only
 used on a terminal (`--color never` to be sure). `--json` is available for
-`kaitai FILE...`, tree, hex, get, set, compare, audit and scan.
+`kaitai FILE...`, tree, hex, get, set, compare, audit, query and scan.

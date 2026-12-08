@@ -17,6 +17,7 @@ field, with the formats it knows (`kaitai formats`) or a .ksy spec you write.
   kaitai set photo.png ihdr.width=640 --out new.png   change values, checked
   kaitai compare a.png b.png       what differs, field by field
   kaitai audit photos/             bytes no field reads: hidden data
+  kaitai query ~/Pictures --where 'png: ihdr.width > 4000'   files by their values
   kaitai scan firmware.bin         the files and compressed streams inside it
   kaitai study a.bin b.bin         leads in files of an unknown format
   kaitai -k my.ksy file.bin        read a file with your own spec
@@ -32,8 +33,8 @@ output formats, exit codes).
 
 /// The commands, in the order of `kaitai agent`.
 pub const COMMANDS: &[&str] = &[
-    "identify", "tree", "get", "set", "compare", "audit", "hex", "find", "scan", "study", "hints", "peek", "diff",
-    "check", "formats", "guide", "licenses",
+    "identify", "tree", "get", "set", "compare", "audit", "query", "hex", "find", "scan", "study", "hints", "peek",
+    "diff", "check", "formats", "guide", "licenses",
 ];
 
 /// `kaitai <command> --help`; `identify` is `kaitai <file>...`.
@@ -145,6 +146,29 @@ kaitai audit <file or dir>... [-f <id> | -k <spec>] [-a] [--json]
       --json          print JSON
   kaitai audit photo.png
   kaitai audit --json ~/Pictures
+"
+        }
+        "query" => {
+            "\
+kaitai query <file or dir>... --where '[FORMAT:] CONDITION' [--show EXPRS] [options]
+  The files whose values meet a condition, one per line (directories are
+  walked; how many match goes to stderr). The condition is a Kaitai Struct
+  expression on the file's tree, instances included: fields by path,
+  `and`/`or`/`not`, `== != < <= > >=`, arithmetic, `.size`, `.length`,
+  `.first`, `.last`, `.min`, `.max`, `.to_i`, `.to_s`, `_io.size` (the
+  file's size). On a list, a field gives that field of every element, and a
+  comparison holds if one of them matches: `chunks.type == \"tEXt\"`. An
+  enum equals its name and its number; bytes equal a text of the same bytes.
+  `png:` before the condition (or -f png) keeps to files of that format,
+  without parsing the others.
+  -w, --where <cond>  the condition (required)
+      --show <exprs>  values to print for each file, separated by commas
+  -f, --format <id>   only files of this format
+  -k, --ksy <spec>    parse every file with this .ksy spec
+      --json          print JSON
+  kaitai query photos --where 'png: ihdr.width > 4000' --show 'ihdr.width, ihdr.height'
+  kaitai query . -w 'chunks.type == \"tEXt\"'
+  kaitai query bin/ -w 'elf: header.machine == machine::x86_64'
 "
         }
         "hex" => {
@@ -295,6 +319,8 @@ What to run:
   what differs between two    kaitai compare A B   (an unknown format:
   files                                             kaitai diff A B)
   hidden or unread data       kaitai audit FILE|DIR..., then kaitai hex -s OFFSET
+  files by their values       kaitai query DIR --where 'png: ihdr.width > 4000'
+                              (one command instead of a loop over get)
   an unknown format           kaitai study FILE..., then write a spec and loop:
                                 kaitai check SPEC        until `ok`
                                 kaitai -k SPEC FILE...   until 100% described
@@ -350,6 +376,9 @@ Output formats
     FILE  FORMAT · P% read by fields · VERDICT
       0xA..0xB  N bytes  PLACE: WHAT         one line per region
     N files: N clean, N hidden data, ...     with several files
+  kaitai query
+    FILE  FORMAT  EXPR=VALUE...              one line per file that matches
+    (stderr) kaitai: N of M FORMAT files match (K files read)
   kaitai study: sections `== what they are`, `== what they share`, `== leads
     in FILE`, each lead as `0xOFF: what it is`.
   JSON (--json)
@@ -362,6 +391,8 @@ Output formats
     kaitai compare: {a, b, format, changed, added, removed, changes: [{path,
       change: changed|added|removed, old, new, old_at, new_at}]} (values as
       `get` prints them, ranges [start, end] or null)
+    kaitai query: [{file, format, values: {EXPR: VALUE}}] (the files that
+      match; values as `get` prints them)
     kaitai audit: [{file, format, size, read, verdict: clean|unread bytes|
       hidden data|not parsed, error?, regions: [{start, end, place, what,
       padding, suspect}]}]
