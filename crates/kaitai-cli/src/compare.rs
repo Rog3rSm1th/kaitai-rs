@@ -100,6 +100,172 @@ pub fn changes(a: &[Entry], b: &[Entry], spans: bool) -> Vec<Change> {
     out
 }
 
+/// What differs from `a` to `b`, the two trees walked together: fields by
+/// name, list elements aligned (those equal in both, then those of the same
+/// kind: a chunk inserted is one `added` line, not a change of every chunk
+/// after it). A subtree in one tree only is one line, summed up (`(chunk
+/// tEXt)`). Paths are those of `b`, or of `a` for what was removed.
+pub fn diff(a: &Value, b: &Value) -> Vec<Change> {
+    let mut out = Vec::new();
+    diff_at(a, b, ("", ""), (None, None), &mut out);
+    out
+}
+
+type Spans = (Option<(usize, usize)>, Option<(usize, usize)>);
+
+fn diff_at(a: &Value, b: &Value, paths: (&str, &str), spans: Spans, out: &mut Vec<Change>) {
+    let join = |path: &str, name: &str| if path.is_empty() { name.to_string() } else { format!("{path}.{name}") };
+    match (a, b) {
+        (Value::Struct(x), Value::Struct(y)) if x.type_name == y.type_name => {
+            for f in &x.fields {
+                let pa = join(paths.0, f.name);
+                match y.fields.iter().find(|g| g.name == f.name) {
+                    Some(g) => diff_at(&f.value, &g.value, (&pa, &join(paths.1, f.name)), (f.span, g.span), out),
+                    None => out.push(gone(pa, &f.value, f.span)),
+                }
+            }
+            for g in y.fields.iter().filter(|g| !x.fields.iter().any(|f| f.name == g.name)) {
+                out.push(came(join(paths.1, g.name), &g.value, g.span));
+            }
+        }
+        (Value::List(x), Value::List(y)) => {
+            let item = |path: &str, i: usize| format!("{path}[{i}]");
+            for step in align(x, y) {
+                match step {
+                    (Some(i), Some(j)) => {
+                        let (pa, pb) = (item(paths.0, i), item(paths.1, j));
+                        diff_at(&x[i], &y[j], (&pa, &pb), (own_span(&x[i]), own_span(&y[j])), out);
+                    }
+                    (Some(i), None) => out.push(gone(item(paths.0, i), &x[i], own_span(&x[i]))),
+                    (None, Some(j)) => out.push(came(item(paths.1, j), &y[j], own_span(&y[j]))),
+                    (None, None) => {}
+                }
+            }
+        }
+        _ => {
+            let (va, vb) = (summary(a), summary(b));
+            if va != vb {
+                let old = Entry { path: paths.0.to_string(), value: va, span: spans.0 };
+                let new = Entry { path: paths.1.to_string(), value: vb, span: spans.1 };
+                out.push(Change { path: paths.1.to_string(), old: Some(old), new: Some(new) });
+            }
+        }
+    }
+}
+
+fn gone(path: String, v: &Value, span: Option<(usize, usize)>) -> Change {
+    Change { path: path.clone(), old: Some(Entry { path, value: summary(v), span }), new: None }
+}
+
+fn came(path: String, v: &Value, span: Option<(usize, usize)>) -> Change {
+    Change { path: path.clone(), old: None, new: Some(Entry { path, value: summary(v), span }) }
+}
+
+fn own_span(v: &Value) -> Option<(usize, usize)> {
+    match v {
+        Value::Struct(s) => s.span,
+        _ => None,
+    }
+}
+
+/// A value in one line: scalars as `get` prints them, a struct as its type
+/// and what tells it from its siblings (`(chunk tEXt)`), a list by size.
+fn summary(v: &Value) -> String {
+    match v {
+        Value::Struct(s) => match key(v) {
+            Some(k) => format!("({} {k})", s.type_name),
+            None => format!("({})", s.type_name),
+        },
+        Value::List(items) => format!("[{} items]", items.len()),
+        Value::More(n) => format!("… {n} more"),
+        Value::Truncated => "(too deep)".into(),
+        Value::NeedsContext => "(needs _root/_parent)".into(),
+        _ => plain(v).unwrap_or_default(),
+    }
+}
+
+/// Fields that tell a struct from others of its type: a chunk's type, an
+/// entry's name.
+const KEYS: &[&str] =
+    &["type", "type_raw", "chunk_type", "fourcc", "tag", "marker", "code", "kind", "name", "id", "magic", "signature"];
+
+/// What tells a struct from its siblings: the first of `KEYS` it has, as
+/// text when its bytes are printable.
+fn key(v: &Value) -> Option<String> {
+    let Value::Struct(s) = v else { return None };
+    let f = KEYS.iter().find_map(|k| s.fields.iter().find(|f| f.name == *k))?;
+    match &f.value {
+        Value::Bytes { head, len } if *len == head.len() && head.iter().all(|c| c.is_ascii_graphic() || *c == b' ') => {
+            Some(String::from_utf8_lossy(head).into_owned())
+        }
+        Value::Struct(_) | Value::List(_) => None,
+        other => plain(other).map(|t| short(&t)),
+    }
+}
+
+/// The elements of two lists paired: equal ones first (a longest common
+/// subsequence), then, between them, those of the same type and key; the
+/// rest only in one list. Long lists (too slow to align) by index.
+fn align(x: &[Value], y: &[Value]) -> Vec<(Option<usize>, Option<usize>)> {
+    if x.len().saturating_mul(y.len()) > 4_000_000 {
+        return (0..x.len().max(y.len())).map(|i| ((i < x.len()).then_some(i), (i < y.len()).then_some(i))).collect();
+    }
+    let same = lcs(x, y, |a, b| a == b);
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    for (ei, ej) in same.into_iter().chain([(x.len(), y.len())]) {
+        // Between two equal pairs: those of the same kind are paired.
+        let (gx, gy) = (&x[i..ei], &y[j..ej]);
+        let kind = |v: &Value| (summary(v), matches!(v, Value::Struct(_)));
+        let mut last = (0, 0);
+        for (a, b) in lcs(gx, gy, |a, b| {
+            kind(a) == kind(b)
+                || !matches!(a, Value::Struct(_) | Value::List(_)) && !matches!(b, Value::Struct(_) | Value::List(_))
+        }) {
+            out.extend((last.0..a).map(|k| (Some(i + k), None)));
+            out.extend((last.1..b).map(|k| (None, Some(j + k))));
+            out.push((Some(i + a), Some(j + b)));
+            last = (a + 1, b + 1);
+        }
+        out.extend((last.0..gx.len()).map(|k| (Some(i + k), None)));
+        out.extend((last.1..gy.len()).map(|k| (None, Some(j + k))));
+        if ei < x.len() {
+            out.push((Some(ei), Some(ej)));
+        }
+        (i, j) = (ei + 1, ej + 1);
+    }
+    out
+}
+
+/// A longest common subsequence of `x` and `y` under `eq`, as index pairs.
+fn lcs<T>(x: &[T], y: &[T], eq: impl Fn(&T, &T) -> bool) -> Vec<(usize, usize)> {
+    let (n, m) = (x.len(), y.len());
+    // t[i][j]: the length of one of x[i..] and y[j..].
+    let mut t = vec![0u32; (n + 1) * (m + 1)];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            t[i * (m + 1) + j] = if eq(&x[i], &y[j]) {
+                t[(i + 1) * (m + 1) + j + 1] + 1
+            } else {
+                t[(i + 1) * (m + 1) + j].max(t[i * (m + 1) + j + 1])
+            };
+        }
+    }
+    let (mut i, mut j, mut out) = (0, 0, Vec::new());
+    while i < n && j < m {
+        if eq(&x[i], &y[j]) && t[i * (m + 1) + j] == t[(i + 1) * (m + 1) + j + 1] + 1 {
+            out.push((i, j));
+            i += 1;
+            j += 1;
+        } else if t[(i + 1) * (m + 1) + j] >= t[i * (m + 1) + j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    out
+}
+
 /// Long values (bytes, texts) shortened for reading.
 pub fn short(v: &str) -> String {
     const MAX: usize = 48;
@@ -228,5 +394,44 @@ mod tests {
         assert!(json(("a", "b"), "t", &c)
             .contains(r#"{"path":"w","change":"changed","old":"1","new":"2","old_at":[0,4],"new_at":[0,4]}"#));
         assert!(changes(&entries(&a), &entries(&a), true).is_empty());
+    }
+
+    fn chunk(kind: &str, x: i128) -> Value {
+        let b = kind.as_bytes().to_vec();
+        Value::Struct(Struct {
+            type_name: "chunk",
+            span: None,
+            fields: vec![
+                Field {
+                    name: "type",
+                    kind: FieldKind::Seq,
+                    value: Value::Bytes { len: b.len(), head: b },
+                    span: None,
+                    ty: "",
+                },
+                Field { name: "x", kind: FieldKind::Seq, value: Value::Int(x), span: None, ty: "" },
+            ],
+        })
+    }
+
+    #[test]
+    fn aligns_lists() {
+        let list = |v: Vec<Value>| st(vec![("chunks", Value::List(v), (0, 9))]);
+        let a = list(vec![chunk("IHDR", 1), chunk("IDAT", 2), chunk("IDAT", 3), chunk("IEND", 0)]);
+        // A chunk inserted, one changed, one removed.
+        let b = list(vec![chunk("IHDR", 1), chunk("tEXt", 7), chunk("IDAT", 5), chunk("IEND", 0)]);
+        let got: Vec<String> = diff(&a, &b)
+            .iter()
+            .map(|c| {
+                let v = |e: &Option<Entry>| e.as_ref().map_or(String::new(), |e| e.value.clone());
+                format!("{} {} {} {}", c.kind(), c.path, v(&c.old), v(&c.new))
+            })
+            .collect();
+        assert_eq!(
+            got,
+            ["removed chunks[1] (chunk IDAT) ", "added chunks[1]  (chunk tEXt)", "changed chunks[2].x 3 5"],
+            "{got:?}"
+        );
+        assert!(diff(&a, &a).is_empty());
     }
 }

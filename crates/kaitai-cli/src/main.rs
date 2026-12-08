@@ -1244,7 +1244,7 @@ fn compare(args: &Args, color: bool) -> ExitCode {
             eprintln!("kaitai: {f}: {e} (compared up to there)");
         }
     }
-    let changes = compare::changes(&compare::entries(&la.tree), &compare::entries(&lb.tree), false);
+    let changes = compare::diff(&la.tree, &lb.tree);
     let style = render::Style { color, all: false, offsets: false };
     let out = if args.json {
         format!("{}\n", compare::json((a, b), &la.label, &changes))

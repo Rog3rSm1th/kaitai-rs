@@ -661,8 +661,11 @@ kaitai: rgb.png: the new file does not parse: not recognized (png: validation fa
 
 `kaitai compare a b` parses both files with one format (that of `a`, or
 `-f`/`-k`) and lists what differs, by path: `~ path: old → new`, `+ path`
-(only in `b`), `- path` (only in `a`); list elements are compared by index,
-`-i` adds instances. For field by field diffs of binaries in git, make
+(only in `b`), `- path` (only in `a`). List elements are aligned (those
+equal in both, then those of the same type and key, such as a chunk's
+type): a chunk inserted is one line, `+ chunks[1]: (chunk tEXt)`, not a
+change of every chunk after it. Paths are those of `b` (of `a` for what was
+removed); `-i` adds instances. For field by field diffs of binaries in git, make
 `kaitai tree --flat` a textconv:
 
 ```sh

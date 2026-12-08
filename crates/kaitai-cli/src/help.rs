@@ -115,8 +115,10 @@ kaitai set <file> <path>=<value>... --out <new> [-f <id> | -k <spec>] [options]
 kaitai compare <a> <b> [-f <id> | -k <spec>] [-i] [--json]
   Two files of one format, field by field: `~ path: old → new`, `+ path`
   (only in b), `- path` (only in a), with the byte range in the file. List
-  elements are compared by index. b is read with a's format. Byte by byte,
-  for files of an unknown format: `kaitai diff`.
+  elements are aligned: a chunk inserted is one `+ chunks[2]: (chunk tEXt)`
+  line, not a change of every chunk after it; paths are b's (a's for what
+  was removed). b is read with a's format. Byte by byte, for files of an
+  unknown format: `kaitai diff`.
   -i, --instances     also compare instances
   -f, --format <id>   use this format instead of detecting it
   -k, --ksy <spec>    use this .ksy spec
