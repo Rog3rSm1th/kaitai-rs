@@ -803,7 +803,8 @@ export const tests = [
     async test({ run, eq }) {
       for (const theme of ['light', 'dark']) {
         const paper = theme === 'light' ? 255 : 0;
-        await eq(`[...document.querySelectorAll('.panel')].map((e) => { const c = getComputedStyle(e); return [c.backgroundColor, (c.backdropFilter ?? c.webkitBackdropFilter)]; })`, Array(4).fill([`rgba(${paper}, ${paper}, ${paper}, 0.9)`, 'blur(7px)']));
+        // The IDE's four, the agent demo's two.
+        await eq(`[...document.querySelectorAll('.panel')].map((e) => { const c = getComputedStyle(e); return [c.backgroundColor, (c.backdropFilter ?? c.webkitBackdropFilter)]; })`, Array(6).fill([`rgba(${paper}, ${paper}, ${paper}, 0.9)`, 'blur(7px)']));
         // Nothing opaque fills them.
         await eq(`['#spec-body', '#tree', '#hex', '#overview', '#inspector', '#gutter', '#spec-status', '#map-help', '.panel > h2'].filter((q) => { const m = getComputedStyle(document.querySelector(q)).backgroundColor.match(/[\\d.]+/g).map(Number); return (m[3] ?? 1) > 0.1; })`, []);
         await run(`$('theme').click()`);
@@ -837,6 +838,64 @@ export const tests = [
       await eq(`state.found.length`, 1);
       const r = await run(`return (${layout})()`);
       if (r.length) throw new Error(r.join('\n'));
+    },
+  })),
+  {
+    name: 'agent demo: a session played, then back to the IDE',
+    path: '#agents',
+    async test({ run, eq }) {
+      await eq(`[$('agents').hidden, getComputedStyle(document.querySelector('main')).display, document.title]`, [false, 'none', 'kaitai-rs · agent demo']);
+      await eq(`$('view-link').getAttribute('href')`, '#');
+      // It plays by itself: the instruction, then the agent's first command, typed.
+      await eq(`agentsDemo.state.started && !agentsDemo.state.done`, true);
+      await eq(`document.querySelector('#ag-log .ag-user').textContent.includes('public/')`, true);
+      await eq(`(async () => { for (let i = 0; i < 80 && !document.querySelector('.ag-cmd'); i++) await new Promise((r) => setTimeout(r, 100)); window.typed = document.querySelector('.ag-cmd')?.textContent; })(), window.typed?.startsWith('$ k')`, true);
+      // Space pauses it.
+      await run(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }))`);
+      await eq(`[agentsDemo.state.paused, $('ag-play').textContent, $('ag-state').textContent]`, [true, 'play', 'paused']);
+      // At the end: every command, the copies cut down, all clean.
+      await run(`agentsDemo.finish()`);
+      await eq(`agentsDemo.state.done && $('ag-play').textContent`, 'replay');
+      await eq(`document.querySelectorAll('.ag-tool').length`, 10);
+      await eq(`[...document.querySelectorAll('.ag-file')].map((f) => [f.dataset.file, f.classList.contains('clean'), f.querySelector('.ag-fpath').textContent, f.querySelector('.ag-fsize').textContent])`, [
+        ['banner.png', true, 'public/', '209 bytes'],
+        ['beach.jpg', true, 'public/', '1,806 bytes'],
+        ['logo.png', true, 'public/', '160 bytes'],
+        ['team.jpg', true, 'public/', '1,562 bytes'],
+      ]);
+      await eq(`document.querySelectorAll('.ag-blk.gone').length`, 4);
+      await eq(`document.querySelector('.ag-final').textContent.startsWith('Done')`, true);
+      await eq(`document.querySelector('#ag-chapters [aria-current]').textContent`, '6 report');
+      // A step from the list: what comes before it at once, then played.
+      await run(`document.querySelectorAll('#ag-chapters button')[3].click()`);
+      await eq(`[agentsDemo.state.done, document.querySelectorAll('.ag-tool').length >= 5, document.querySelector('#ag-chapters [aria-current]').textContent]`, [false, true, '4 metadata removed']);
+      // Back: the IDE as it was, the demo paused.
+      await run(`$('view-link').click()`);
+      await eq(`[$('agents').hidden, getComputedStyle(document.querySelector('main')).display, document.title, $('view-link').getAttribute('href')]`, [true, 'grid', 'kaitai-rs Web IDE', '#agents']);
+      await eq(`[state.file.name, agentsDemo.state.paused]`, ['sample.png', true]);
+      await eq(`$('hex').querySelectorAll('.hrow').length > 5`, true);
+    },
+  },
+  ...[
+    [1500, 950],
+    [390, 844],
+  ].map(([w, h]) => ({
+    name: `agent demo fits a ${w}x${h} screen`,
+    path: '#agents',
+    size: [w, h],
+    async test({ run, eq }) {
+      await run(`agentsDemo.finish()`);
+      await eq(`(() => {
+        const out = [];
+        const w = document.documentElement.clientWidth;
+        if (document.documentElement.scrollWidth > w) out.push('the page scrolls sideways');
+        for (const e of document.querySelectorAll('header *, #agents *')) {
+          const r = e.getBoundingClientRect();
+          if (r.width && !e.closest('.ag-strip') && (r.right > w + 1 || r.left < -1)) out.push((e.id || e.className || e.tagName) + ' is outside the screen');
+        }
+        if ($('ag-log').getBoundingClientRect().height < 300) out.push('the session is too low');
+        return out;
+      })()`, []);
     },
   })),
   {

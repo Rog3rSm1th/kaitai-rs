@@ -481,6 +481,102 @@ footer { display: flex; align-items: center; gap: 14px; }
 footer b { color: var(--text); font-weight: 700; }
 body.dragging main { outline: 1px dashed var(--accent); outline-offset: -6px; border-radius: 0; }
 
+/* Agent demo (#agents): a session played back, the files drawn by their bytes */
+#view-link { font-size: 13px; margin-right: 6px; }
+body.view-agents main, body.view-agents #details,
+body.view-agents header > :not(.brand, #view-link, #theme) { display: none !important; }
+#agents { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 4px 10px 10px; }
+.ag-intro { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 18px; padding: 0 6px; }
+.ag-intro h1 { margin: 0; font-size: 20px; line-height: 1.3; }
+.ag-intro p { margin: 0; flex: 1 1 420px; color: var(--muted); max-width: 920px; text-wrap: pretty; }
+.ag-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 0 6px; }
+.ag-bar > button { min-width: 74px; }
+#ag-chapters { display: flex; flex-wrap: wrap; gap: 2px 4px; margin: 0 0 0 8px; padding: 0; list-style: none; counter-reset: ch; }
+#ag-chapters button { padding: 2px 6px; text-decoration: none; color: var(--faint); font-size: 12px; position: relative; }
+#ag-chapters button span { display: inline-block; min-width: 16px; border: 1px solid currentColor; text-align: center; font-size: 11px; line-height: 15px; margin-right: 3px; }
+#ag-chapters button.past { color: var(--muted); }
+#ag-chapters button[aria-current] { color: var(--text); font-weight: 700; }
+#ag-chapters button[aria-current] span { background: var(--text); color: var(--panel); border-color: var(--text); }
+.ag-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 10px; }
+#ag-state.live::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 5px; background: var(--ok); animation: ag-blink 1s steps(2, start) infinite; vertical-align: 0; }
+#ag-log { padding: 14px 16px 40px; font: 12.5px/1.55 var(--mono); scroll-behavior: auto; }
+#ag-log > * { margin: 0 0 12px; animation: ag-in .35s ease-out both; }
+.ag-who { display: block; font-size: 11px; color: var(--faint); margin-bottom: 2px; }
+.ag-user { border: 1px solid var(--border-strong); padding: 8px 12px; background: var(--panel); white-space: pre-line; }
+.ag-say { white-space: pre-line; padding-left: 18px; position: relative; text-wrap: pretty; }
+.ag-say::before { content: "●"; position: absolute; left: 0; top: 0; font-size: 11px; }
+.ag-final { border-top: 1px solid var(--border); padding-top: 10px; }
+.ag-final::before { top: 10px; }
+.ag-say code, .ag-user code { font-weight: 700; }
+.ag-tool { margin-left: 18px !important; border-left: 1px solid var(--border); padding: 2px 0 2px 12px; background: var(--glass-2); }
+.ag-cmd { white-space: pre-wrap; overflow-wrap: anywhere; font-weight: 400; }
+.ag-prompt { color: var(--faint); user-select: none; }
+.ag-flag { color: var(--type); }
+.ag-tool.running .ag-cmd::after { content: " ⠋"; animation: ag-spin .6s steps(1) infinite; color: var(--faint); }
+.ag-out { margin: 4px 0 0; font: inherit; font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); }
+.ag-line { animation: ag-line .25s ease-out both; }
+.ag-out b { color: var(--text); }
+.ag-exit { font-size: 11px; color: var(--faint); margin-top: 2px; }
+.ag-exit.fail { color: var(--error); }
+.ag-key { color: var(--name); } .ag-str { color: var(--string); } .ag-num { color: var(--number); }
+.ag-bad { color: var(--error); font-weight: 700; } .ag-ok { color: var(--ok); font-weight: 700; } .ag-warn { color: var(--warn); font-weight: 700; }
+.ag-dim { color: var(--faint); }
+.ag-caret { display: inline-block; width: .6em; height: 1.15em; margin-left: 1px; vertical-align: -.2em; background: var(--text); animation: ag-blink 1s steps(2, start) infinite; }
+#ag-files { padding: 12px 16px 20px; display: flex; flex-direction: column; gap: 18px; }
+.ag-file { transition: opacity .4s; }
+.ag-fhead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin-bottom: 6px; }
+.ag-fname { font-size: 13.5px; }
+.ag-fpath { font-weight: 400; color: var(--faint); transition: color .4s; }
+.ag-file.copied .ag-fpath { color: var(--ok); font-weight: 700; }
+.ag-fdesc { color: var(--faint); font-size: 12px; flex: 1; }
+.ag-file.known .ag-fdesc { color: var(--muted); }
+.ag-fsize { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ag-stamp { font-size: 11px; font-weight: 700; color: var(--ok); border: 1px solid var(--ok); padding: 0 5px; opacity: 0; transform: scale(1.6) rotate(-6deg); transition: opacity .3s, transform .35s cubic-bezier(.2, 1.6, .4, 1); }
+.ag-file.clean .ag-stamp { opacity: 1; transform: none; }
+.ag-strip { display: flex; height: 30px; gap: 1px; border: 1px solid var(--border-strong); padding: 1px; background: var(--panel); }
+.ag-blk { position: relative; display: block; min-width: 3px; flex-basis: 0; overflow: hidden; font: 10.5px/26px var(--mono); font-style: normal; color: var(--text); white-space: nowrap;
+  transition: flex-grow .7s cubic-bezier(.6, 0, .2, 1), min-width .7s, background-color .5s calc(var(--i) * 90ms), box-shadow .3s, opacity .5s; }
+.ag-blk span { padding: 0 5px; display: block; overflow: hidden; text-overflow: clip; opacity: 0; transition: opacity .4s calc(var(--i) * 90ms + .2s); }
+.k-head span, .k-table span, .k-img span, .k-meta span, .k-hidden span { opacity: 1; }
+.k-unread { background: repeating-linear-gradient(135deg, var(--panel-2) 0 4px, var(--hover) 4px 5px); }
+.k-head { background-color: var(--band-1); }
+.k-table { background-color: var(--band-2); }
+.k-img { background-color: var(--band-5); }
+.k-meta { background-color: var(--band-6); }
+.k-hidden { background: repeating-conic-gradient(var(--error) 0 25%, var(--panel) 0 50%) 0 0 / 4px 4px; }
+.k-hidden span { background: var(--panel); color: var(--error); font-weight: 700; display: inline-block; margin: 5px 4px; line-height: 16px; padding: 0 4px; }
+.ag-blk.flag { box-shadow: inset 0 0 0 2px var(--error); animation: ag-pulse 1.2s ease-in-out 2; }
+.ag-blk.cut { background: var(--error); color: var(--panel); }
+.ag-blk.gone { flex-grow: 0 !important; min-width: 0; opacity: 0; margin-left: -1px; }
+.ag-tags { display: flex; flex-wrap: wrap; gap: 4px 6px; margin-top: 6px; min-height: 0; }
+.ag-tag { font-size: 11.5px; line-height: 18px; padding: 0 6px; border: 1px solid; animation: ag-pop .35s cubic-bezier(.2, 1.4, .4, 1) both; }
+.ag-tag.t-bad { color: var(--error); background: var(--error-soft); }
+.ag-tag.t-warn { color: var(--warn); }
+.ag-tag.t-ok { color: var(--ok); }
+#ag-legend { display: flex; flex-wrap: wrap; gap: 0 12px; padding: 4px 16px; border-top: 1px solid var(--border); background: var(--glass-2); font: 11px/18px var(--mono); color: var(--muted); }
+#ag-legend i { display: inline-block; width: 9px; height: 9px; margin-right: 4px; vertical-align: -1px; box-shadow: inset 0 0 0 1px var(--border); }
+.ag-why { display: flex; flex-wrap: wrap; gap: 4px 22px; margin: 0; padding: 0 6px; list-style: none; font-size: 12px; color: var(--muted); }
+.ag-why li::before { content: "› "; color: var(--text); }
+.ag-why code { color: var(--text); font-weight: 700; }
+.ag-instant * { transition: none !important; animation: none !important; }
+/* Made while skipping ahead: no entrance once shown. */
+.ag-now { animation: none !important; }
+.ag-tag.removed { text-decoration: line-through; color: var(--faint); background: none; border-color: var(--border); }
+@keyframes ag-in { from { opacity: 0; transform: translateY(6px); } }
+@keyframes ag-line { from { opacity: 0; } }
+@keyframes ag-pop { from { opacity: 0; transform: scale(.6); } }
+@keyframes ag-blink { to { visibility: hidden; } }
+@keyframes ag-pulse { 50% { box-shadow: inset 0 0 0 2px var(--error), 0 0 0 3px var(--error-soft); } }
+@keyframes ag-spin { 0% { content: " ⠋"; } 25% { content: " ⠙"; } 50% { content: " ⠸"; } 75% { content: " ⠴"; } }
+@media (prefers-reduced-motion: reduce) {
+  #agents *, #agents *::before, #agents *::after { transition: none !important; animation: none !important; }
+}
+@media (max-width: 1000px) {
+  .ag-grid { grid-template-columns: minmax(0, 1fr); }
+  #ag-session-panel { height: 560px; }
+  #ag-chapters { margin-left: 0; }
+}
+
 @media (max-width: 1000px) {
   /* The page scrolls over it: faint everywhere. */
   body::before { -webkit-mask-image: none; mask-image: none; opacity: .14; }
@@ -513,6 +609,7 @@ body.dragging main { outline: 1px dashed var(--accent); outline-offset: -6px; bo
 <body>
 <header>
   <div class="brand">kaitai-rs <button id="about-open" aria-label="What is this site?" aria-haspopup="dialog" title="What is this site?">?</button> <span>web ide</span></div>
+  <a id="view-link" href="#agents" title="Watch an agent use the kaitai CLI">agent demo</a>
   <button class="primary" id="open">Open file…</button>
   <input type="file" id="file" hidden>
   <select id="format" aria-label="Format"><option value="">detect format</option></select>
@@ -635,6 +732,36 @@ body.dragging main { outline: 1px dashed var(--accent); outline-offset: -6px; bo
     </div>
   </section>
 </main>
+<section id="agents" hidden aria-labelledby="ag-title">
+  <div class="ag-intro">
+    <h1 id="ag-title">kaitai, used by an agent</h1>
+    <p>One folder of photos, one instruction. The agent reads the files with the <code>kaitai</code> CLI, finds what they give away, makes safe copies and checks them. Each command and its output is real: kaitai 0.1.6 on these four files.</p>
+  </div>
+  <div class="ag-bar">
+    <button id="ag-play" class="primary">pause</button>
+    <button id="ag-speed" class="ghost" title="Speed">1×</button>
+    <button id="ag-end" class="ghost" title="Show the whole session at once">skip to end</button>
+    <ol id="ag-chapters" aria-label="Steps"></ol>
+  </div>
+  <div class="ag-grid">
+    <section class="panel" id="ag-session-panel">
+      <h2>session <span class="grow">~/site</span><span class="chip" id="ag-state">running</span></h2>
+      <div class="body" id="ag-log" tabindex="0" aria-label="The agent's session"></div>
+    </section>
+    <section class="panel" id="ag-files-panel">
+      <h2>the files <span class="grow">each bar is a file, its blocks as wide as their bytes</span></h2>
+      <div class="body" id="ag-files"></div>
+      <div id="ag-legend"><span><i class="k-unread"></i>not read yet</span><span><i class="k-head"></i>structure</span><span><i class="k-table"></i>tables</span><span><i class="k-img"></i>image data</span><span><i class="k-meta"></i>metadata</span><span><i class="k-hidden"></i>read by no field</span></div>
+    </section>
+  </div>
+  <ul class="ag-why">
+    <li><code>--json</code> on the commands that read or change files</li>
+    <li>documented exit codes</li>
+    <li>every change checked by parsing the new file again</li>
+    <li><code>kaitai agent</code>: the whole reference, for the agent to read</li>
+    <li><a href="https://github.com/Rog3rSm1th/kaitai-rs/releases" target="_blank" rel="noopener noreferrer">download kaitai</a></li>
+  </ul>
+</section>
 <div id="suggest" role="listbox" aria-label="Suggestions" hidden></div>
 <div id="hover" role="tooltip" hidden></div>
 <dialog id="about" aria-labelledby="about-title">
@@ -652,5 +779,6 @@ body.dragging main { outline: 1px dashed var(--accent); outline-offset: -6px; bo
   </a>
 </footer>
 <script src="app.js"></script>
+<script src="agents.js"></script>
 </body>
 </html>

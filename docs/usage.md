@@ -931,6 +931,12 @@ are compared by position: an element added at the start makes the next ones
 differ. Trees are limited (2000 elements of a list): it says when only a part
 is compared.
 
+**Agent demo** (*agent demo* in the header, or `#agents` at the end of the
+address): an agent given a folder of photos and one instruction, played back:
+it finds a ZIP hidden in one, EXIF with a GPS position in another, removes
+them with `kaitai redact` and checks the copies with `kaitai audit`. The
+commands and outputs are real; the files are drawn block by block as it goes.
+
 **Offline, as an app**: once opened with a network, the Web IDE works
 without one (a service worker keeps its files; online, they always come from
 the server). Browsers offer to install it as an app (*Install* in Chrome's

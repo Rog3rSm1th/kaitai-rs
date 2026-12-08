@@ -11,6 +11,7 @@ const FILES = [
   './',
   'app.js',
   'worker.js',
+  'agents.js',
   'kaitai_wasm.wasm.gz',
   'manifest.webmanifest',
   'fonts/jetbrains-mono-latin-400-normal.woff2',

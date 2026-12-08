@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+The Web IDE gains an agent demo (`#agents`): an agent cleaning a folder of
+photos with the `kaitai` CLI, played back with the files drawn as it goes.
+The map no longer fails in Safari on files of many fields.
+
 ## 0.1.6
 
 The `kaitai` CLI changes files and works on many at once: `set` edits
