@@ -129,6 +129,7 @@ $('theme').addEventListener('click', () => {
   const dark = document.documentElement.dataset.theme === 'dark';
   setTheme(dark ? null : 'dark');
   drawOverview();
+  drawMap();
 });
 // Widths measured before the font was there are wrong.
 document.fonts?.ready.then(() => {
@@ -1183,6 +1184,7 @@ function select(node, scrollTree, scrollSpec = true) {
   renderHex(false);
   details();
   showDefinition(node, scrollSpec);
+  mapSelected(node);
 }
 
 function details() {
@@ -1478,6 +1480,7 @@ function scrollHexTo(off) {
 function setHover(span) {
   state.hover = span;
   renderHex(false);
+  drawMap();
 }
 
 /// Colored bands: the fields of the selected struct.
@@ -2478,6 +2481,7 @@ function computeCoverage() {
     coverage = cov;
   }
   drawOverview();
+  buildMap();
 }
 
 function computeEntropy(bytes, w) {
@@ -2646,6 +2650,405 @@ function setDetailsGap([a, b]) {
   d.textContent = '';
   d.append(el('b', '', 'undescribed'), `  ·  0x${a.toString(16)}–0x${b.toString(16)}  ·  ${(b - a).toLocaleString()} bytes no field reads`);
 }
+
+// ---------- map ----------
+
+/// The file as a map (an icicle chart): offsets across, the tree down, one
+/// block per field that has a span, colored by kind; bytes that the fields of
+/// a struct leave out are dithered as in the overview. Shown on demand
+/// (`MAP`, kept by the browser), under the panels.
+const MAP = 'ink-map';
+const mapCanvas = $('map');
+const mapFig = $('map-fig');
+const mapTip = $('map-tip');
+const MAP_ROW = 22;
+const MAP_AXIS = 20;
+const MAP_BAND = { struct: 1, list: 4, int: 5, float: 5, bool: 5, enum: 2, str: 6, bytes: 3 };
+/// `nodes`: [{ node, name, ty, depth, a, b, parent }], tree order; `rows`:
+/// them by depth; `gaps`: [{ a, b, depth, parent }]; `v0`, `v1`: the bytes
+/// shown.
+const map = { nodes: [], rows: [], gaps: [], depth: 0, size: 0, v0: 0, v1: 0, hover: null, drag: null, anim: 0 };
+
+function mapShown() {
+  return !$('map-panel').hidden;
+}
+
+function showMap(on) {
+  $('map-on').checked = on;
+  $('map-panel').hidden = !on;
+  try {
+    on ? localStorage.setItem(MAP, '1') : localStorage.removeItem(MAP);
+  } catch {}
+  if (on) buildMap();
+}
+$('map-on').addEventListener('change', (e) => showMap(e.target.checked));
+$('map-close').addEventListener('click', () => showMap(false));
+
+function buildMap() {
+  if (!mapShown()) return;
+  const size = state.file?.bytes.length ?? 0;
+  if (size !== map.size) [map.v0, map.v1] = [0, size];
+  map.size = size;
+  map.nodes = [];
+  map.gaps = [];
+  map.depth = 0;
+  map.hover = null;
+  const walk = (node, name, ty, depth, parent) => {
+    let e = parent;
+    if (node.s && node.s[1] > node.s[0] && node.s[0] < size) {
+      e = { node, name, ty, depth, a: node.s[0], b: Math.min(node.s[1], size), parent };
+      map.nodes.push(e);
+      map.depth = Math.max(map.depth, depth);
+    }
+    const kids = children(node).filter((k) => k.node.k !== 'more');
+    // What the fields of a struct (or the items of a list) leave out.
+    if (e && e.node === node) {
+      const spans = kids
+        .map((k) => k.node.s)
+        .filter((s) => s && s[1] > s[0] && s[0] >= e.a && s[1] <= e.b)
+        .sort((x, y) => x[0] - y[0]);
+      if (spans.length) {
+        let at = e.a;
+        for (const [a, b] of spans) {
+          if (a > at) map.gaps.push({ a: at, b: a, depth: depth + 1, parent: e });
+          at = Math.max(at, b);
+        }
+        if (at < e.b) map.gaps.push({ a: at, b: e.b, depth: depth + 1, parent: e });
+      }
+    }
+    for (const k of kids) walk(k.node, k.name, k.ty, depth + 1, e);
+  };
+  if (state.tree) walk(state.tree, '', '', 0, null);
+  const root = map.nodes[0];
+  if (root && root.node === state.tree) {
+    if (root.a > 0) map.gaps.push({ a: 0, b: root.a, depth: 0, parent: null });
+    if (root.b < size) map.gaps.push({ a: root.b, b: size, depth: 0, parent: null });
+  }
+  map.rows = Array.from({ length: map.depth + 1 }, () => []);
+  for (const e of map.nodes) map.rows[e.depth].push(e);
+  drawMap();
+}
+
+/// The text of the node's row in the tree.
+function mapLabel(e) {
+  if (e.label === undefined) {
+    const value = summary(e.node).map((x) => x.textContent).join('');
+    e.label = e.name ? `${e.name}: ${value}` : value;
+  }
+  return e.label;
+}
+
+/// As `pathOf`, from the map's own parents (rows may not exist yet).
+function mapPath(e) {
+  const parts = [];
+  for (let x = e; x && x.name; x = x.parent) parts.unshift(x.name.startsWith('[') ? x.name : '.' + x.name);
+  return parts.join('').replace(/^\./, '') || state.tree?.t || '(root)';
+}
+
+const mapHex = (v) => `0x${v.toString(16)}`;
+
+function drawMap() {
+  if (!mapShown()) return;
+  const size = map.size;
+  const empty = !size || !map.nodes.length;
+  $('map-empty').hidden = !empty;
+  mapFig.hidden = empty;
+  $('map-zoom').disabled = empty || !state.selected?.s;
+  $('map-all').disabled = empty;
+  $('map-name').textContent = empty
+    ? ''
+    : map.v1 - map.v0 >= size
+      ? `the whole file · ${size.toLocaleString()} bytes`
+      : `${mapHex(Math.floor(map.v0))}–${mapHex(Math.ceil(map.v1))} · ${Math.round(map.v1 - map.v0).toLocaleString()} of ${size.toLocaleString()} bytes`;
+  if (empty) {
+    $('map-empty').textContent = !state.file
+      ? 'Open a file to see the map of its fields.'
+      : 'No field has a position in the file yet: write a spec, or pick a format.';
+    return;
+  }
+  const dpr = window.devicePixelRatio || 1;
+  const W = mapFig.clientWidth;
+  const H = MAP_AXIS + (map.depth + 2) * MAP_ROW + 2;
+  mapFig.style.height = `${H}px`;
+  if (mapCanvas.width !== Math.round(W * dpr) || mapCanvas.height !== Math.round(H * dpr)) {
+    mapCanvas.width = Math.round(W * dpr);
+    mapCanvas.height = Math.round(H * dpr);
+  }
+  const css = getComputedStyle(document.documentElement);
+  const color = (v) => css.getPropertyValue(v).trim();
+  const [text, panel, faint, muted, sel, selText, error, border] = ['--text', '--panel', '--faint', '--muted', '--accent-soft', '--accent-text', '--error', '--border'].map(color);
+  const bands = [1, 2, 3, 4, 5, 6].map((k) => color(`--band-${k}`));
+  const g = mapCanvas.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, W, H);
+  g.font = `12px ${color('--mono')}`;
+  g.textBaseline = 'middle';
+  const cw = g.measureText('0').width;
+  const { v0, v1 } = map;
+  const span = v1 - v0;
+  const X = (o) => ((o - v0) / span) * W;
+  const label = (s, x0, x1, y, c) => {
+    const [a, b] = [Math.max(x0, 0), Math.min(x1, W)]; // stuck to the left edge
+    const max = Math.floor((b - a - 10) / cw);
+    if (max < 2) return;
+    g.fillStyle = c;
+    g.fillText(s.length > max ? s.slice(0, max - 1) + '…' : s, a + 5, y);
+  };
+  // Offsets: power-of-two steps, a label every 90 pixels or more.
+  const step = Math.max(1, 2 ** Math.ceil(Math.log2(span / Math.max(1, W / 90))));
+  g.strokeStyle = border;
+  for (let t = Math.ceil(v0 / step) * step; t <= v1; t += step) {
+    const x = Math.round(X(t)) + 0.5;
+    g.beginPath();
+    g.moveTo(x, MAP_AXIS - 5);
+    g.lineTo(x, MAP_AXIS);
+    g.stroke();
+    g.fillStyle = muted;
+    if (x < W - 60) g.fillText(mapHex(t), x + 3, MAP_AXIS / 2);
+  }
+  // Undescribed: the dither of the overview.
+  const dither = document.createElement('canvas');
+  dither.width = dither.height = 4;
+  const d = dither.getContext('2d');
+  d.fillStyle = panel;
+  d.fillRect(0, 0, 4, 4);
+  d.fillStyle = error;
+  d.fillRect(0, 0, 2, 2);
+  d.fillRect(2, 2, 2, 2);
+  const pattern = g.createPattern(dither, 'repeat');
+  for (const gap of map.gaps) {
+    const [x0, x1] = [X(gap.a), X(gap.b)];
+    if (x1 < 0 || x0 > W) continue;
+    const y = MAP_AXIS + gap.depth * MAP_ROW + 1;
+    g.fillStyle = pattern;
+    g.fillRect(x0, y, Math.max(x1 - x0 - 1, 1), MAP_ROW - 2);
+    if (map.hover === gap) {
+      g.strokeStyle = text;
+      g.strokeRect(x0 + 0.5, y + 0.5, Math.max(x1 - x0 - 2, 1), MAP_ROW - 3);
+    }
+    const words = `undescribed · ${(gap.b - gap.a).toLocaleString()} B`;
+    const w = Math.min(x1, W) - Math.max(x0, 0);
+    if (w > cw * words.length + 16) {
+      g.fillStyle = panel;
+      g.fillRect(Math.max(x0, 0) + 3, y + 3, cw * words.length + 4, MAP_ROW - 8);
+      label(words, x0, x1, y + MAP_ROW / 2 - 1, error);
+    }
+  }
+  const chain = new Set();
+  for (let n = state.selected; n; n = state.parents.get(n)) chain.add(n);
+  for (const e of map.nodes) {
+    const [x0, x1] = [X(e.a), X(e.b)];
+    if (x1 < 0 || x0 > W || x1 - x0 < 0.5) continue;
+    const y = MAP_AXIS + e.depth * MAP_ROW + 1;
+    const w = Math.max(x1 - x0 - 1, 1);
+    const on = e.node === state.selected;
+    g.fillStyle = on ? sel : bands[(MAP_BAND[e.node.k] ?? 1) - 1];
+    g.fillRect(x0, y, w, MAP_ROW - 2);
+    if (!on && (map.hover === e || state.hover === e.node.s)) {
+      g.strokeStyle = text;
+      g.strokeRect(x0 + 0.5, y + 0.5, Math.max(w - 1, 1), MAP_ROW - 3);
+    }
+    // The structs holding the selection: underlined.
+    if (!on && chain.has(e.node)) {
+      g.fillStyle = text;
+      g.fillRect(x0, y + MAP_ROW - 4, w, 2);
+    }
+    label(mapLabel(e), x0, x1, y + MAP_ROW / 2 - 1, on ? selText : text);
+  }
+  // Bytes: their values when there is room.
+  const y = MAP_AXIS + (map.depth + 1) * MAP_ROW + 1;
+  const ppb = W / span;
+  const s = state.selected?.s;
+  if (ppb >= cw * 2 + 6) {
+    const bytes = state.file.bytes;
+    for (let o = Math.floor(v0); o < Math.min(size, Math.ceil(v1)); o++) {
+      const x = X(o);
+      const inSel = s && o >= s[0] && o < s[1];
+      if (inSel) {
+        g.fillStyle = sel;
+        g.fillRect(x, y, ppb - 1, MAP_ROW - 2);
+      }
+      g.fillStyle = inSel ? selText : coverage && !coverage[o] ? error : text;
+      g.fillText(bytes[o].toString(16).padStart(2, '0'), x + (ppb - 2 * cw) / 2, y + MAP_ROW / 2 - 1);
+    }
+  } else {
+    g.fillStyle = faint;
+    g.fillText('bytes: zoom in to read them', 5, y + MAP_ROW / 2 - 1);
+    if (s) {
+      g.fillStyle = text;
+      g.fillRect(X(s[0]), y + MAP_ROW - 5, Math.max(X(s[1]) - X(s[0]), 2), 3);
+    }
+  }
+}
+
+function setMapView(a, b) {
+  const size = map.size;
+  const span = Math.min(size, Math.max(Math.min(size, 16), b - a));
+  a = Math.min(Math.max(0, a), size - span);
+  [map.v0, map.v1] = [a, a + span];
+  drawMap();
+}
+
+function animateMap(a, b) {
+  cancelAnimationFrame(map.anim);
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return setMapView(a, b);
+  const [f0, f1, t0] = [map.v0, map.v1, performance.now()];
+  const frame = (t) => {
+    const k = Math.min(1, (t - t0) / 250);
+    const e = 1 - (1 - k) ** 3;
+    setMapView(f0 + (a - f0) * e, f1 + (b - f1) * e);
+    if (k < 1) map.anim = requestAnimationFrame(frame);
+  };
+  map.anim = requestAnimationFrame(frame);
+}
+
+function zoomMap([a, b]) {
+  const pad = Math.max(1, (b - a) * 0.04);
+  animateMap(a - pad, b + pad);
+}
+
+/// After a selection: brings it into view if it is not, zooming out if needed.
+function mapSelected(node) {
+  if (!mapShown()) return;
+  drawMap();
+  const s = node?.s;
+  if (!s || s[1] <= s[0] || (s[0] < map.v1 && s[1] > map.v0)) return;
+  const span = map.v1 - map.v0;
+  if (s[1] - s[0] > span) zoomMap(s);
+  else animateMap((s[0] + s[1] - span) / 2, (s[0] + s[1] + span) / 2);
+}
+
+/// The block under the pointer: the smallest field there at that depth, else
+/// the undescribed bytes.
+function mapAt(ev) {
+  const r = mapCanvas.getBoundingClientRect();
+  const depth = Math.floor((ev.clientY - r.top - MAP_AXIS) / MAP_ROW);
+  const off = map.v0 + ((ev.clientX - r.left) / r.width) * (map.v1 - map.v0);
+  if (depth < 0 || depth > map.depth) return null;
+  let best = null;
+  for (const e of map.rows[depth]) if (off >= e.a && off < e.b && (!best || e.b - e.a < best.b - best.a)) best = e;
+  return best || map.gaps.find((g) => g.depth === depth && off >= g.a && off < g.b) || null;
+}
+
+function showMapTip(t, ev) {
+  if (!t) {
+    mapTip.hidden = true;
+    return;
+  }
+  mapTip.textContent = '';
+  const range = `${mapHex(t.a)}–${mapHex(t.b)} · ${(t.b - t.a).toLocaleString()} byte${t.b - t.a === 1 ? '' : 's'}`;
+  if (t.node) {
+    const value = summary(t.node).map((x) => x.textContent).join('');
+    mapTip.append(el('b', '', mapPath(t)), `\n${value}${t.ty ? ` · ${t.ty.replace(/^str:/, 'str ')}` : ''}\n${range}`);
+  } else mapTip.append(el('b', '', 'undescribed'), `\n${range} no field reads`);
+  mapTip.hidden = false;
+  const r = mapFig.getBoundingClientRect();
+  let x = ev.clientX - r.left + 14;
+  let y = ev.clientY - r.top + 16;
+  if (x + mapTip.offsetWidth > r.width) x = Math.max(0, ev.clientX - r.left - mapTip.offsetWidth - 10);
+  if (y + mapTip.offsetHeight > r.height) y = Math.max(0, ev.clientY - r.top - mapTip.offsetHeight - 10);
+  mapTip.style.left = `${x}px`;
+  mapTip.style.top = `${y}px`;
+}
+
+function mapPick(t) {
+  if (t.node) return revealNode(t.node);
+  // Undescribed bytes: as `next gap`, in the struct leaving them out.
+  if (t.parent) revealNode(t.parent.node);
+  state.cursor = t.a;
+  state.gap = [t.a, t.b];
+  scrollHexTo(t.a);
+  inspect();
+  renderHex(false);
+  setDetailsGap(state.gap);
+}
+
+mapCanvas.addEventListener('pointerdown', (ev) => {
+  if (ev.button !== 0) return;
+  map.drag = { x: ev.clientX, v0: map.v0, moved: false };
+  try {
+    mapCanvas.setPointerCapture(ev.pointerId);
+  } catch {}
+});
+mapCanvas.addEventListener('pointermove', (ev) => {
+  const drag = map.drag;
+  if (drag && (drag.moved || Math.abs(ev.clientX - drag.x) > 3)) {
+    drag.moved = true;
+    mapCanvas.classList.add('drag');
+    mapTip.hidden = true;
+    const span = map.v1 - map.v0;
+    const a = drag.v0 - ((ev.clientX - drag.x) / mapCanvas.clientWidth) * span;
+    setMapView(a, a + span);
+    return;
+  }
+  const t = mapAt(ev);
+  if (t !== map.hover) {
+    map.hover = t;
+    setHover(t ? [t.a, t.b] : null);
+  }
+  showMapTip(t, ev);
+});
+mapCanvas.addEventListener('pointerup', (ev) => {
+  const drag = map.drag;
+  map.drag = null;
+  mapCanvas.classList.remove('drag');
+  if (drag && !drag.moved) {
+    const t = mapAt(ev);
+    if (t) mapPick(t);
+  }
+});
+mapCanvas.addEventListener('pointerleave', () => {
+  mapTip.hidden = true;
+  if (map.hover) {
+    map.hover = null;
+    setHover(null);
+  }
+});
+mapCanvas.addEventListener('dblclick', (ev) => {
+  const t = mapAt(ev);
+  if (t) zoomMap([t.a, t.b]);
+});
+mapCanvas.addEventListener(
+  'wheel',
+  (ev) => {
+    if (!map.size) return;
+    ev.preventDefault();
+    cancelAnimationFrame(map.anim);
+    const span = map.v1 - map.v0;
+    const W = mapCanvas.clientWidth;
+    if (Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) return setMapView(map.v0 + (ev.deltaX / W) * span, map.v1 + (ev.deltaX / W) * span);
+    const k = (ev.clientX - mapCanvas.getBoundingClientRect().left) / W;
+    const at = map.v0 + k * span;
+    const next = span * Math.exp(ev.deltaY * (ev.deltaMode ? 0.05 : 0.0015));
+    setMapView(at - k * next, at - k * next + next);
+  },
+  { passive: false },
+);
+mapCanvas.addEventListener('keydown', (ev) => {
+  const n = state.selected;
+  const parent = n && state.parents.get(n);
+  const siblings = parent ? children(parent).map((k) => k.node) : [];
+  const go = {
+    ArrowUp: () => parent,
+    ArrowDown: () => n && children(n).find((k) => k.node.k !== 'more')?.node,
+    ArrowLeft: () => siblings[siblings.indexOf(n) - 1],
+    ArrowRight: () => siblings[siblings.indexOf(n) + 1],
+  }[ev.key];
+  if (go) {
+    const next = n ? go() : state.tree;
+    if (next && next.k !== 'more') revealNode(next);
+  } else if (ev.key === 'Enter' && n?.s) zoomMap(n.s);
+  else if (ev.key === 'Escape') animateMap(0, map.size);
+  else return;
+  ev.preventDefault();
+});
+$('map-zoom').addEventListener('click', () => state.selected?.s && zoomMap(state.selected.s));
+$('map-all').addEventListener('click', () => animateMap(0, map.size));
+const mapResize = new ResizeObserver(() => drawMap());
+mapResize.observe($('map-body'));
+try {
+  if (localStorage.getItem(MAP)) showMap(true);
+} catch {}
 
 // ---------- data inspector ----------
 

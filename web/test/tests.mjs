@@ -78,6 +78,46 @@ export const tests = [
     },
   },
   {
+    name: 'the map: shown on demand, linked to the tree',
+    async test({ run, eq }) {
+      await eq(`$('map-panel').hidden`, true);
+      await run(`$('map-on').click()`);
+      await eq(`!$('map-panel').hidden && localStorage.getItem(MAP)`, '1');
+      await eq(`map.nodes[0].node === state.tree && map.v1 === state.file.bytes.length`, true);
+      // The bytes after the PNG (a GIF) are undescribed.
+      await eq(`map.gaps.filter((g) => g.depth === 0).map((g) => g.b)`, [1214]);
+      // A click on a block selects its field.
+      const click = (path) => `{
+        const e = map.nodes.find((e) => mapPath(e) === '${path}');
+        const r = mapCanvas.getBoundingClientRect();
+        const at = { clientX: r.left + (((e.a + e.b) / 2 - map.v0) / (map.v1 - map.v0)) * r.width, clientY: r.top + MAP_AXIS + e.depth * MAP_ROW + 10, button: 0, pointerId: 1 };
+        mapCanvas.dispatchEvent(new PointerEvent('pointerdown', at));
+        mapCanvas.dispatchEvent(new PointerEvent('pointerup', at));
+      }`;
+      await run(click('ihdr.width'));
+      await eq(`pathOf(state.selected)`, 'ihdr.width');
+      await eq(`document.querySelectorAll('.b.sel, .b.cur').length`, 4);
+      // Arrows walk the tree; Enter zooms on the field, Escape out.
+      const key = (k) => `mapCanvas.dispatchEvent(new KeyboardEvent('keydown', { key: '${k}', bubbles: true }))`;
+      await run(key('ArrowUp'));
+      await eq(`pathOf(state.selected)`, 'ihdr');
+      await run(key('ArrowRight'));
+      await eq(`pathOf(state.selected)`, 'ihdr_crc');
+      await run(key('Enter'));
+      await eq(`map.v1 - map.v0`, 16);
+      await eq(`$('map-name').textContent.endsWith('16 of ' + (1214).toLocaleString() + ' bytes')`, true);
+      await run(key('Escape'));
+      await eq(`$('map-name').textContent === 'the whole file · ' + (1214).toLocaleString() + ' bytes'`, true);
+      // Undescribed bytes: selected as by `next gap`.
+      await run(setSpec(PARTIAL));
+      await eq(`map.gaps.map((g) => [g.a, g.b])`, [[16, 1214]]);
+      await run(`mapPick(map.gaps[0])`);
+      await eq(`$('details').textContent.startsWith('undescribed')`, true);
+      await run(`$('map-close').click()`);
+      await eq(`$('map-panel').hidden && localStorage.getItem(MAP) === null`, true);
+    },
+  },
+  {
     name: 'tree and spec are linked',
     async test({ run, eq }) {
       const marked = `[...document.querySelectorAll('#hl .ln-def')].map((e) => e.textContent.trim()).join(' | ')`;
@@ -719,9 +759,9 @@ export const tests = [
     async test({ run, eq }) {
       for (const theme of ['light', 'dark']) {
         const paper = theme === 'light' ? 255 : 0;
-        await eq(`[...document.querySelectorAll('.panel')].map((e) => { const c = getComputedStyle(e); return [c.backgroundColor, (c.backdropFilter ?? c.webkitBackdropFilter)]; })`, Array(3).fill([`rgba(${paper}, ${paper}, ${paper}, 0.9)`, 'blur(7px)']));
+        await eq(`[...document.querySelectorAll('.panel')].map((e) => { const c = getComputedStyle(e); return [c.backgroundColor, (c.backdropFilter ?? c.webkitBackdropFilter)]; })`, Array(4).fill([`rgba(${paper}, ${paper}, ${paper}, 0.9)`, 'blur(7px)']));
         // Nothing opaque fills them.
-        await eq(`['#spec-body', '#tree', '#hex', '#overview', '#inspector', '#gutter', '#spec-status', '.panel > h2'].filter((q) => { const m = getComputedStyle(document.querySelector(q)).backgroundColor.match(/[\\d.]+/g).map(Number); return (m[3] ?? 1) > 0.1; })`, []);
+        await eq(`['#spec-body', '#tree', '#hex', '#overview', '#inspector', '#gutter', '#spec-status', '#map-help', '.panel > h2'].filter((q) => { const m = getComputedStyle(document.querySelector(q)).backgroundColor.match(/[\\d.]+/g).map(Number); return (m[3] ?? 1) > 0.1; })`, []);
         await run(`$('theme').click()`);
       }
     },

@@ -711,6 +711,16 @@ undescribed range); below, the entropy (0 to 8 bits per byte), high in
 compressed or encrypted data. The frame marks the part shown in the hex
 view; click anywhere to go there.
 
+*Show map* (in the header) adds a map of the file under the panels: each
+field is a block as wide as the bytes it covers, with the fields inside it
+on the rows below (like a flame graph), colored by kind (struct, list,
+number, enum, text, bytes); bytes the fields of a struct leave out are
+dithered as in the strip. Click a block to select its field, double-click or
+use the wheel to zoom, drag to pan; with the map focused, the arrows walk
+the tree, Enter zooms on the selected field and Escape shows the whole file.
+Zoomed in enough, its bottom row shows the bytes. The browser remembers
+whether it is shown.
+
 The file can be edited. Select an integer, float, enum or string field: the
 footer has its type (`u4be`, `str UTF-8`…) and a box to set a new value,
 encoded in place (strings must keep their length in bytes; enums take their

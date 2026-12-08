@@ -142,6 +142,7 @@ main {
   min-height: 0;
   display: grid;
   grid-template-columns: var(--c1, 1fr) 6px var(--c2, 1.15fr) 6px var(--c3, 600px);
+  grid-template-rows: minmax(0, 1fr) auto;
   padding: 10px;
   gap: 0;
 }
@@ -400,6 +401,22 @@ button:disabled { opacity: 0.4; cursor: default; }
 .k-gap { background: repeating-conic-gradient(var(--error) 0 25%, var(--panel) 0 50%) 0 0 / 4px 4px; box-shadow: inset 0 0 0 1px var(--error); }
 .k-ent { background: var(--entropy); }
 button.link { border: 0; font: inherit; }
+
+/* Map: one block per field, offsets across, the fields inside below it */
+#map-panel { grid-column: 1 / -1; margin-top: 10px; max-height: 42vh; }
+#map-body { overflow-x: hidden; }
+#map-fig { position: relative; touch-action: pan-y; }
+#map { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }
+#map.drag { cursor: grabbing; }
+#map:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+#map-tip { position: absolute; z-index: 2; pointer-events: none; padding: 5px 9px; border: 1px solid var(--border-strong); background: var(--panel); font: 12px/18px var(--mono); white-space: pre; }
+#map-tip b { font-weight: 700; }
+#map-help { display: flex; flex-wrap: wrap; gap: 0 14px; padding: 4px 14px; border-top: 1px solid var(--border); background: var(--glass-2); font: 11px/18px var(--mono); color: var(--muted); }
+.map-key { display: flex; flex-wrap: wrap; gap: 0 10px; }
+.map-key span { white-space: nowrap; }
+.map-key i { display: inline-block; width: 9px; height: 9px; margin-right: 4px; vertical-align: -1px; }
+.map-key i:not(.k-gap) { box-shadow: inset 0 0 0 1px var(--border); }
+#map-help .how { margin-left: auto; }
 #hex:focus { outline: none; }
 .mk { box-shadow: inset 0 2px var(--text); }
 #hex.ins .cur { outline: none; box-shadow: inset 2px 0 var(--accent); }
@@ -468,6 +485,7 @@ body.dragging main { outline: 1px dashed var(--accent); outline-offset: -6px; bo
   .panel > h2 .grow { flex-basis: 60px; }
   #hex { flex: none; height: 420px; }
   #inspector { max-height: none; }
+  #map-panel { margin-top: 0; max-height: none; }
   .asc { display: none; }
 }
 @media (max-width: 600px) {
@@ -493,6 +511,7 @@ body.dragging main { outline: 1px dashed var(--accent); outline-offset: -6px; bo
   <div class="sep"></div>
   <label class="toggle"><input type="checkbox" id="instances" checked> Instances</label>
   <label class="toggle" title="Add a tab with the Rust parser generated for the spec"><input type="checkbox" id="rust-on" autocomplete="off"> Show Rust code</label>
+  <label class="toggle" title="Show the file as a map of its fields, under the panels"><input type="checkbox" id="map-on" autocomplete="off"> Show map</label>
   <div id="status">Loading parsers…</div>
   <button class="ghost" id="theme" title="Toggle theme" aria-label="Toggle theme">
     <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
@@ -589,6 +608,20 @@ body.dragging main { outline: 1px dashed var(--accent); outline-offset: -6px; bo
       <button type="button" class="ghost" id="nf-cancel" aria-label="Clear the selection">✕</button>
     </form>
     <div id="inspector" aria-label="Data inspector"></div>
+  </section>
+  <section class="panel" id="map-panel" hidden>
+    <h2>Map <span class="grow" id="map-name"></span>
+      <button class="ghost" id="map-zoom" title="Zoom on the selected field (Enter)" disabled>Zoom to field</button>
+      <button class="ghost" id="map-all" title="Show the whole file (Esc)" disabled>Whole file</button>
+      <button class="ghost" id="map-close" title="Hide the map">Hide</button></h2>
+    <div class="body" id="map-body">
+      <div id="map-fig"><canvas id="map" tabindex="0" aria-label="Map of the file: each field is a block as wide as its bytes, with the fields inside it below"></canvas><div id="map-tip" hidden></div></div>
+      <div class="empty" id="map-empty" hidden></div>
+    </div>
+    <div id="map-help">
+      <span class="map-key"><span><i class="bd1"></i>struct</span><span><i class="bd4"></i>list</span><span><i class="bd5"></i>number</span><span><i class="bd2"></i>enum</span><span><i class="bd6"></i>text</span><span><i class="bd3"></i>bytes</span><span><i class="k-gap"></i>undescribed</span></span>
+      <span class="how">across: offsets in the file · down: the fields inside · click: select · double-click or wheel: zoom · drag: pan · arrows: walk the tree</span>
+    </div>
   </section>
 </main>
 <div id="suggest" role="listbox" aria-label="Suggestions" hidden></div>
