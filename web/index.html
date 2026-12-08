@@ -548,7 +548,7 @@ body.view-agents #view-link, body.view-agents header > :not(.brand, #ide-link, #
 #ag-log { padding: 14px 16px 40px; font: 12.5px/1.55 var(--mono); scroll-behavior: auto; }
 #ag-log > * { margin: 0 0 12px; animation: ag-in .35s ease-out both; }
 .ag-who { display: block; font-size: 11px; color: var(--faint); margin-bottom: 2px; }
-.ag-user { border: 1px solid var(--border-strong); padding: 8px 12px; background: var(--panel); white-space: pre-line; }
+.ag-user { border-left: 2px solid var(--text); padding: 2px 0 2px 14px; white-space: pre-line; color: var(--text); }
 .ag-say { white-space: pre-line; padding-left: 18px; position: relative; text-wrap: pretty; }
 .ag-say::before { content: "●"; position: absolute; left: 0; top: 0; font-size: 11px; }
 .ag-final { border-top: 1px solid var(--border); padding-top: 10px; }
@@ -601,14 +601,16 @@ body.view-agents #view-link, body.view-agents header > :not(.brand, #ide-link, #
 .ag-tag.t-ok { color: var(--ok); }
 #ag-legend { display: flex; flex-wrap: wrap; gap: 0 12px; padding: 4px 16px; border-top: 1px solid var(--border); background: var(--glass-2); font: 11px/18px var(--mono); color: var(--muted); }
 #ag-legend i { display: inline-block; width: 9px; height: 9px; margin-right: 4px; vertical-align: -1px; box-shadow: inset 0 0 0 1px var(--border); }
-.ag-why { background: var(--glass); -webkit-backdrop-filter: blur(7px); backdrop-filter: blur(7px); align-self: flex-start; padding: 2px 8px !important;
-  display: flex; flex-wrap: wrap; gap: 4px 22px; margin: 0; padding: 0 6px; list-style: none; font-size: 12px; color: var(--muted); }
-.ag-why li::before { content: "› "; color: var(--text); }
-.ag-why code { color: var(--text); font-weight: 700; }
+/* Progress of the session, under the controls. */
+.ag-track { height: 2px; margin: 0 -8px -10px; background: var(--border); }
+#ag-progress { display: block; height: 100%; background: var(--text); transform: scaleX(0); transform-origin: left; transition: transform .8s cubic-bezier(.4, 0, .2, 1); }
+.ag-end ul { flex-basis: 100%; order: 3; margin: 0; padding: 0; list-style: none; font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 2px 18px; }
+.ag-end li::before { content: "› "; color: var(--text); }
 .ag-instant * { transition: none !important; animation: none !important; }
 /* Made while skipping ahead: no entrance once shown. */
 .ag-now { animation: none !important; }
-.ag-tag.removed { text-decoration: line-through; color: var(--faint); background: none; border-color: var(--border); }
+.ag-tag.removed { color: var(--ok); background: none; border-color: var(--ok); }
+.ag-tag.removed::before { content: "✓ removed: "; }
 @keyframes ag-in { from { opacity: 0; transform: translateY(6px); } }
 @keyframes ag-line { from { opacity: 0; } }
 @keyframes ag-pop { from { opacity: 0; transform: scale(.6); } }
@@ -620,7 +622,13 @@ body.view-agents #view-link, body.view-agents header > :not(.brand, #ide-link, #
 }
 @media (max-width: 1000px) {
   .ag-grid { grid-template-columns: minmax(0, 1fr); }
-  #ag-session-panel { height: 560px; }
+  #ag-session-panel { height: 520px; }
+  /* The files first: their animation in view while the session plays. */
+  #ag-files-panel { order: -1; }
+  #ag-files { padding: 8px 12px 10px; gap: 10px; }
+  #ag-legend { display: none; }
+  /* Name and size on a line, what the file is under them. */
+  .ag-fdesc { order: 5; flex-basis: 100%; }
   #ag-chapters { margin-left: 0; }
 }
 
@@ -792,6 +800,7 @@ body.view-agents #view-link, body.view-agents header > :not(.brand, #ide-link, #
     <button id="ag-end" class="ghost" title="Show the whole session at once">skip to end</button>
     <ol id="ag-chapters" aria-label="Steps"></ol>
   </div>
+  <div class="ag-track" aria-hidden="true"><i id="ag-progress"></i></div>
   </div>
   <div class="ag-grid">
     <section class="panel ag-term" id="ag-session-panel">
@@ -803,17 +812,11 @@ body.view-agents #view-link, body.view-agents header > :not(.brand, #ide-link, #
       </div>
     </section>
     <section class="panel" id="ag-files-panel">
-      <h2>the files <span class="grow">each bar is a file, its blocks as wide as their bytes</span></h2>
+      <h2>the files</h2>
       <div class="body" id="ag-files"></div>
       <div id="ag-legend"><span><i class="k-unread"></i>not read yet</span><span><i class="k-head"></i>structure</span><span><i class="k-table"></i>tables</span><span><i class="k-img"></i>image data</span><span><i class="k-meta"></i>metadata</span><span><i class="k-hidden"></i>read by no field</span></div>
     </section>
   </div>
-  <ul class="ag-why">
-    <li><code>--json</code> on the commands that read or change files</li>
-    <li>documented exit codes</li>
-    <li>every change checked by parsing the new file again</li>
-    <li><code>kaitai agent</code>: the whole reference, for the agent to read</li>
-  </ul>
 </section>
 <div id="suggest" role="listbox" aria-label="Suggestions" hidden></div>
 <div id="hover" role="tooltip" hidden></div>

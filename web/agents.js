@@ -104,7 +104,7 @@
         for (const t of c.tags.querySelectorAll(`[data-block="${i}"]`)) t.classList.add('removed');
       }, 420);
       const to = c.size - (b.end - b.start);
-      count(c.sizeEl, c.size, to);
+      count(c.sizeEl, c.size, to, ' bytes');
       c.size = to;
     },
     copy: (f) => {
@@ -253,8 +253,8 @@
     }
   }
   /// A number counted from `a` to `b`.
-  function count(el, a, b) {
-    const show = (n) => (el.textContent = `${Math.round(n).toLocaleString('en')} bytes`);
+  function count(el, a, b, unit) {
+    const show = (n) => (el.textContent = `${Math.round(n).toLocaleString('en')}${unit}`);
     if (instant) return show(b);
     const t0 = performance.now();
     const tick = (t) => {
@@ -349,6 +349,7 @@
     }
     tools = 0;
     clock = 0;
+    progress(0);
     $('ag-typed').textContent = '';
     status('', false);
   }
@@ -446,15 +447,27 @@
 
   /// At the end of the session: the same, on one's own files.
   function getIt() {
-    const box = node('div', 'ag-end', '<p>Your files, your agent: <code>kaitai</code> is one binary, and <code>kaitai agent</code> tells an agent how to use it.</p>');
+    const box = node(
+      'div',
+      'ag-end',
+      '<p>Your files, your agent: <code>kaitai</code> is one binary, made to be used this way.</p>' +
+        '<ul><li><code>--json</code> on the commands that read or change files</li><li>documented exit codes</li>' +
+        '<li>every change checked by parsing the new file again</li><li><code>kaitai agent</code>: the whole reference, for the agent to read</li></ul>',
+    );
     const a = $('ag-get').cloneNode(true);
     a.removeAttribute('id');
     box.append(a);
     return box;
   }
 
+  /// The bar under the controls: how far the session is.
+  function progress(k) {
+    $('ag-progress').style.transform = `scaleX(${k})`;
+  }
+
   async function step(s) {
     setChapter(s.ch);
+    progress(STEPS.indexOf(s) / STEPS.length);
     status('thinking', true);
     await wait(850);
     const say = add(node('div', s.ch === 5 ? 'ag-say ag-final' : 'ag-say'));
@@ -497,6 +510,7 @@
         page.classList.remove('ag-instant');
         setChapter(5);
         status('done', false);
+        progress(1);
         add(getIt());
       }
     } catch (e) {
@@ -561,6 +575,7 @@
         page.classList.remove('ag-instant');
         setChapter(5);
         status('done', false);
+        progress(1);
         add(getIt());
         log.scrollTop = 0;
       }

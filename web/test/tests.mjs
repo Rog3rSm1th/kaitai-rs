@@ -869,6 +869,8 @@ export const tests = [
         ['team.jpg', true, 'public/', '1,562 bytes'],
       ]);
       await eq(`document.querySelectorAll('.ag-blk.gone').length`, 4);
+      // The progress, full.
+      await eq(`$('ag-progress').style.transform`, 'scaleX(1)');
       await eq(`document.querySelector('.ag-final').textContent.startsWith('Done')`, true);
       // Then the way to get it, as on top.
       await eq(`[...document.querySelectorAll('.ag-get')].map((a) => [a.href, a.target, a.closest('.ag-end') ? 'end' : 'top'])`, [
