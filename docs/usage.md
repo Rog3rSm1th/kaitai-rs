@@ -711,18 +711,20 @@ undescribed range); below, the entropy (0 to 8 bits per byte), high in
 compressed or encrypted data. The frame marks the part shown in the hex
 view; click anywhere to go there.
 
-*Show map* (in the header, off by default) adds a map of the file under the panels: each
-field is a block as wide as the bytes it covers, with the fields inside it
-on the rows below (like a flame graph), colored by kind (struct, list,
-number, enum, text, bytes); bytes the fields of a struct leave out are
-dithered as in the strip. Names are in bold, values after them, as in the tree;
-lines mark the edges of the selected field, even when it is too thin to
-see. Click a block to select its field, double-click to fit it, zoom with
-the wheel or *+* and *−*, drag to pan; the bar on top shows the part of the
-file in view (click or drag it to move). With the map focused, the arrows
-walk the tree, Enter fits the selected field, *+*, *−* zoom and Escape shows
-the whole file. Zoomed in enough, its bottom row shows the bytes. Drag the
-line above the map to change its height. It is hidden when the page opens.
+*Show map* (in the header, off by default) adds a map of the file under the
+panels: each field is a block as wide as the bytes it covers, with the
+fields inside it on the rows below (like a flame graph), names in bold
+before their values as in the tree. As in the hex view, the fields of the
+selected struct are colored and bytes no field reads are dithered; fields
+too small to see make one dotted run per row ("50 000 fields": click it to
+zoom in). Lines mark the edges of the selected field. Click a block to
+select its field, double-click to fit it; zoom with Ctrl + wheel, a pinch
+or *+* and *−* (the wheel alone scrolls, as elsewhere), drag to pan.
+Zoomed in, the bar on top shows the part of the file in view (click or drag
+it to move) and the bottom row shows the bytes. With the map focused, the
+arrows walk the tree, Enter fits the selected field, *+*, *−* zoom and
+Escape or *0* show the whole file. Drag the line above the map to change
+its height. It is hidden when the page opens.
 
 The file can be edited. Select an integer, float, enum or string field: the
 footer has its type (`u4be`, `str UTF-8`…) and a box to set a new value,

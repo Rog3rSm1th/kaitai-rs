@@ -2654,21 +2654,49 @@ function setDetailsGap([a, b]) {
 // ---------- map ----------
 
 /// The file as a map (an icicle chart): offsets across, the tree down, one
-/// block per field that has a span, colored by kind; bytes that the fields of
-/// a struct leave out are dithered as in the overview. Shown on demand,
-/// under the panels; hidden when the page opens.
+/// block per field that has a span. As in the hex view, the fields of the
+/// selected struct are colored and bytes no field reads are dithered; blocks
+/// too thin to see make dotted runs, one per row. Shown on demand, under the
+/// panels; hidden when the page opens.
 const mapCanvas = $('map');
 const mapFig = $('map-fig');
 const mapTip = $('map-tip');
 const MAP_ROW = 22;
-/// On top: the bar showing the part in view (`MAP_TRACK` high), then offsets.
+/// On top: the bar showing the part in view when zoomed (`MAP_TRACK` high),
+/// then offsets.
 const MAP_TRACK = 12;
 const MAP_AXIS = 32;
-const MAP_BAND = { struct: 1, list: 4, int: 5, float: 5, bool: 5, enum: 2, str: 6, bytes: 3 };
-/// `nodes`: [{ node, name, ty, depth, a, b, parent }], tree order; `rows`:
-/// them by depth; `gaps`: [{ a, b, depth, parent }]; `v0`, `v1`: the bytes
-/// shown.
-const map = { nodes: [], rows: [], gaps: [], depth: 0, size: 0, v0: 0, v1: 0, hover: null, drag: null, anim: 0 };
+/// Blocks thinner than this (in pixels) are drawn as runs of small fields.
+const MAP_THIN = 2;
+/// The ink of a value in the tree, by kind (see `summary`).
+const MAP_INK = { str: '--string', struct: '--type', list: '--type', null: '--faint', error: '--error' };
+const MAP_HOW = {
+  mouse: 'rows: fields inside fields · ctrl + wheel, pinch or + −: zoom · drag: pan · double-click: fit · click, then arrows: walk the tree',
+  keys: 'keys: ← → previous, next field · ↑ ↓ parent, first field inside · enter: fit · + −: zoom · 0 or esc: whole file',
+};
+/// `nodes`: the blocks { node, name, ty, depth, a, b, parent }, tree order;
+/// `rows`: them by depth, sorted by start, with `reach`, the longest of each
+/// row (to find the first one in view); `gaps` and `gapRows`: undescribed
+/// bytes { a, b, depth, parent }, the same way; `v0`, `v1`: the bytes in view.
+const map = {
+  nodes: [],
+  rows: [],
+  reach: [],
+  gaps: [],
+  gapRows: [],
+  gapReach: [],
+  depth: 0,
+  size: 0,
+  v0: 0,
+  v1: 0,
+  hover: null,
+  drag: null,
+  pinch: null,
+  pointers: new Map(),
+  anim: 0,
+  frame: 0,
+  wheelHint: false,
+};
 
 function mapShown() {
   return !$('map-panel').hidden;
@@ -2687,16 +2715,15 @@ function buildMap() {
   const size = state.file?.bytes.length ?? 0;
   if (size !== map.size) [map.v0, map.v1] = [0, size];
   map.size = size;
-  map.nodes = [];
-  map.gaps = [];
-  map.depth = 0;
-  map.hover = null;
+  const nodes = [];
+  const gaps = [];
+  let deepest = 0;
   const walk = (node, name, ty, depth, parent) => {
     let e = parent;
     if (node.s && node.s[1] > node.s[0] && node.s[0] < size) {
       e = { node, name, ty, depth, a: node.s[0], b: Math.min(node.s[1], size), parent };
-      map.nodes.push(e);
-      map.depth = Math.max(map.depth, depth);
+      nodes.push(e);
+      deepest = Math.max(deepest, depth);
     }
     const kids = children(node).filter((k) => k.node.k !== 'more');
     // What the fields of a struct (or the items of a list) leave out.
@@ -2708,23 +2735,42 @@ function buildMap() {
       if (spans.length) {
         let at = e.a;
         for (const [a, b] of spans) {
-          if (a > at) map.gaps.push({ a: at, b: a, depth: depth + 1, parent: e });
+          if (a > at) gaps.push({ a: at, b: a, depth: depth + 1, parent: e });
           at = Math.max(at, b);
         }
-        if (at < e.b) map.gaps.push({ a: at, b: e.b, depth: depth + 1, parent: e });
+        if (at < e.b) gaps.push({ a: at, b: e.b, depth: depth + 1, parent: e });
       }
     }
     for (const k of kids) walk(k.node, k.name, k.ty, depth + 1, e);
   };
   if (state.tree) walk(state.tree, '', '', 0, null);
-  const root = map.nodes[0];
+  const root = nodes[0];
   if (root && root.node === state.tree) {
-    if (root.a > 0) map.gaps.push({ a: 0, b: root.a, depth: 0, parent: null });
-    if (root.b < size) map.gaps.push({ a: root.b, b: size, depth: 0, parent: null });
+    if (root.a > 0) gaps.push({ a: 0, b: root.a, depth: 0, parent: null });
+    if (root.b < size) gaps.push({ a: root.b, b: size, depth: 0, parent: null });
   }
-  map.rows = Array.from({ length: map.depth + 1 }, () => []);
-  for (const e of map.nodes) map.rows[e.depth].push(e);
-  drawMap();
+  const byDepth = (list) => {
+    const rows = Array.from({ length: deepest + 1 }, () => []);
+    for (const x of list) rows[x.depth].push(x);
+    for (const r of rows) r.sort((x, y) => x.a - y.a);
+    return [rows, rows.map((r) => r.reduce((m, x) => Math.max(m, x.b - x.a), 0))];
+  };
+  Object.assign(map, { nodes, gaps, depth: deepest, hover: null });
+  [map.rows, map.reach] = byDepth(nodes);
+  [map.gapRows, map.gapReach] = byDepth(gaps);
+  paintMap();
+}
+
+/// Calls `f` on the items of `row` (sorted by start, none longer than
+/// `reach`) that overlap [a, b).
+function mapEach(row, reach, a, b, f) {
+  let [lo, hi] = [0, row.length];
+  while (lo < hi) {
+    const m = (lo + hi) >> 1;
+    if (row[m].a < a - reach) lo = m + 1;
+    else hi = m;
+  }
+  for (let i = lo; i < row.length && row[i].a < b; i++) if (row[i].b > a) f(row[i]);
 }
 
 /// The text of the node's row in the tree: [name, value] (the root: its type).
@@ -2745,20 +2791,28 @@ function mapPath(e) {
 
 const mapHex = (v) => `0x${v.toString(16)}`;
 
+/// Repaints at the next frame: hovering many rows of the tree repaints once.
 function drawMap() {
+  if (mapShown() && !map.frame) map.frame = requestAnimationFrame(paintMap);
+}
+
+function paintMap() {
+  cancelAnimationFrame(map.frame);
+  map.frame = 0;
   if (!mapShown()) return;
   const size = map.size;
+  const span = map.v1 - map.v0;
   const empty = !size || !map.nodes.length;
   $('map-empty').hidden = !empty;
   mapFig.hidden = empty;
   $('map-zoom').disabled = empty || !state.selected?.s;
-  $('map-all').disabled = $('map-out').disabled = empty || map.v1 - map.v0 >= size;
-  $('map-in').disabled = empty || map.v1 - map.v0 <= Math.min(size, 16);
+  $('map-all').disabled = $('map-out').disabled = empty || span >= size;
+  $('map-in').disabled = empty || span <= Math.min(size, 16);
   $('map-name').textContent = empty
     ? ''
-    : map.v1 - map.v0 >= size
+    : span >= size
       ? `the whole file · ${size.toLocaleString()} bytes`
-      : `${mapHex(Math.floor(map.v0))}–${mapHex(Math.ceil(map.v1))} · ${Math.round(map.v1 - map.v0).toLocaleString()} of ${size.toLocaleString()} bytes`;
+      : `${mapHex(Math.floor(map.v0))}–${mapHex(Math.ceil(map.v1))} · ${Math.round(span).toLocaleString()} of ${size.toLocaleString()} bytes`;
   if (empty) {
     $('map-empty').textContent = !state.file
       ? 'Open a file to see the map of its fields.'
@@ -2775,7 +2829,10 @@ function drawMap() {
   }
   const css = getComputedStyle(document.documentElement);
   const color = (v) => css.getPropertyValue(v).trim();
-  const [text, panel, faint, muted, sel, selText, error, border] = ['--text', '--panel', '--faint', '--muted', '--accent-soft', '--accent-text', '--error', '--border'].map(color);
+  const [text, panel, faint, muted, sel, selText, error, border, block, value] = [
+    '--text', '--panel', '--faint', '--muted', '--accent-soft', '--accent-text', '--error', '--border', '--row-hover', '--value',
+  ].map(color);
+  const inks = Object.fromEntries(Object.entries(MAP_INK).map(([k, v]) => [k, color(v)]));
   const bands = [1, 2, 3, 4, 5, 6].map((k) => color(`--band-${k}`));
   const g = mapCanvas.getContext('2d');
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -2785,8 +2842,8 @@ function drawMap() {
   g.textBaseline = 'middle';
   const cw = g.measureText('0').width;
   const { v0, v1 } = map;
-  const span = v1 - v0;
   const X = (o) => ((o - v0) / span) * W;
+  const mid = (y) => y + MAP_ROW / 2 - 1;
   // A name in bold, then its value, as in the tree; cut to fit, stuck to
   // the left edge of the view.
   const label = ([head, rest], x0, x1, y, c, c2 = c) => {
@@ -2801,23 +2858,33 @@ function drawMap() {
     const [h, r] = [cut(head), max > 1 ? cut(rest) : ''];
     g.font = `700 12px ${mono}`;
     g.fillStyle = c;
-    g.fillText(h, a + 5, y);
+    g.fillText(h, a + 5, mid(y));
     g.font = `12px ${mono}`;
     g.fillStyle = c2;
-    if (r) g.fillText(r, a + 5 + h.length * cw, y);
+    if (r) g.fillText(r, a + 5 + h.length * cw, mid(y));
   };
-  // Where the view is in the file, and the selection.
-  const xs = (o) => (o / size) * W;
+  // Words on a dithered or dotted run: on a box of their own.
+  const boxed = (words, x0, x1, y, c) => {
+    const w = Math.min(x1, W) - Math.max(x0, 0);
+    if (w < cw * words.length + 16) return;
+    g.fillStyle = panel;
+    g.fillRect(Math.max(x0, 0) + 3, y + 3, cw * words.length + 4, MAP_ROW - 8);
+    label([words, ''], x0, x1, y, c);
+  };
   const s = state.selected?.s;
-  g.fillStyle = border;
-  g.fillRect(0, 6, W, 1);
-  if (s) {
-    g.fillStyle = muted;
-    g.fillRect(xs(s[0]), 3, Math.max(xs(s[1]) - xs(s[0]), 2), 7);
+  // Zoomed in: where the view is in the file (the frame of the overview
+  // strip), and the selection.
+  if (span < size) {
+    const xs = (o) => (o / size) * W;
+    g.fillStyle = border;
+    g.fillRect(0, 6, W, 1);
+    if (s) {
+      g.fillStyle = muted;
+      g.fillRect(xs(s[0]), 3, Math.max(xs(s[1]) - xs(s[0]), 2), 7);
+    }
+    g.strokeStyle = text;
+    g.strokeRect(Math.min(xs(v0), W - 5) + 0.5, 1.5, Math.max(xs(v1) - xs(v0) - 1, 4), 9);
   }
-  // The frame of the overview strip.
-  g.strokeStyle = text;
-  g.strokeRect(Math.min(xs(v0), W - 5) + 0.5, 1.5, Math.max(xs(v1) - xs(v0) - 1, 4), 9);
   // Offsets: power-of-two steps, a label every 90 pixels or more.
   const step = Math.max(1, 2 ** Math.ceil(Math.log2(span / Math.max(1, W / 90))));
   g.strokeStyle = border;
@@ -2830,34 +2897,6 @@ function drawMap() {
     g.fillStyle = muted;
     if (x < W - 60) g.fillText(mapHex(t), x + 3, (MAP_TRACK + MAP_AXIS) / 2);
   }
-  // Undescribed: the dither of the overview.
-  const dither = document.createElement('canvas');
-  dither.width = dither.height = 4;
-  const d = dither.getContext('2d');
-  d.fillStyle = panel;
-  d.fillRect(0, 0, 4, 4);
-  d.fillStyle = error;
-  d.fillRect(0, 0, 2, 2);
-  d.fillRect(2, 2, 2, 2);
-  const pattern = g.createPattern(dither, 'repeat');
-  for (const gap of map.gaps) {
-    const [x0, x1] = [X(gap.a), X(gap.b)];
-    if (x1 < 0 || x0 > W) continue;
-    const y = MAP_AXIS + gap.depth * MAP_ROW + 1;
-    g.fillStyle = pattern;
-    g.fillRect(x0, y, Math.max(x1 - x0 - 1, 1), MAP_ROW - 2);
-    if (map.hover === gap) {
-      g.strokeStyle = text;
-      g.strokeRect(x0 + 0.5, y + 0.5, Math.max(x1 - x0 - 2, 1), MAP_ROW - 3);
-    }
-    const words = `undescribed · ${(gap.b - gap.a).toLocaleString()} B`;
-    const w = Math.min(x1, W) - Math.max(x0, 0);
-    if (w > cw * words.length + 16) {
-      g.fillStyle = panel;
-      g.fillRect(Math.max(x0, 0) + 3, y + 3, cw * words.length + 4, MAP_ROW - 8);
-      label([words, ''], x0, x1, y + MAP_ROW / 2 - 1, error);
-    }
-  }
   // Guides at the edges of the selection, behind the blocks: where it is,
   // even when too thin to see.
   if (s && X(s[1]) >= 0 && X(s[0]) <= W) {
@@ -2866,26 +2905,78 @@ function drawMap() {
     g.fillRect(a, MAP_AXIS, 1, H - MAP_AXIS);
     g.fillRect(Math.max(a, b - 1), MAP_AXIS, 1, H - MAP_AXIS);
   }
+  const texture = (paint) => {
+    const c = document.createElement('canvas');
+    c.width = c.height = 4;
+    paint(c.getContext('2d'));
+    return g.createPattern(c, 'repeat');
+  };
+  // Undescribed: the dither of the overview. Many small fields: dots.
+  const dither = texture((d) => {
+    d.fillStyle = panel;
+    d.fillRect(0, 0, 4, 4);
+    d.fillStyle = error;
+    d.fillRect(0, 0, 2, 2);
+    d.fillRect(2, 2, 2, 2);
+  });
+  const dots = texture((d) => {
+    d.fillStyle = block;
+    d.fillRect(0, 0, 4, 4);
+    d.fillStyle = muted;
+    d.fillRect(1, 1, 1, 1);
+  });
+  for (let depth = 0; depth <= map.depth; depth++) {
+    const y = MAP_AXIS + depth * MAP_ROW + 1;
+    mapEach(map.gapRows[depth], map.gapReach[depth], v0, v1, (gap) => {
+      const [x0, x1] = [X(gap.a), X(gap.b)];
+      g.fillStyle = dither;
+      g.fillRect(x0, y, Math.max(x1 - x0 - 1, 1), MAP_ROW - 2);
+      if (map.hover === gap) {
+        g.strokeStyle = text;
+        g.strokeRect(x0 + 0.5, y + 0.5, Math.max(x1 - x0 - 2, 1), MAP_ROW - 3);
+      }
+      boxed(`undescribed · ${(gap.b - gap.a).toLocaleString()} B`, x0, x1, y, error);
+    });
+  }
+  // The fields of the selected struct: the colors of the hex view.
+  const colored = new Map();
+  const n = state.selected;
+  if (n && (n.k === 'struct' || n.k === 'list')) {
+    let k = 0;
+    for (const c of children(n)) if (c.node.s && c.node.s[1] > c.node.s[0]) colored.set(c.node, k++ % 6);
+  }
   const chain = new Set();
-  for (let n = state.selected; n; n = state.parents.get(n)) chain.add(n);
-  for (const e of map.nodes) {
-    const [x0, x1] = [X(e.a), X(e.b)];
-    const on = e.node === state.selected;
-    if (x1 < 0 || x0 > W || (x1 - x0 < 0.5 && !on)) continue;
-    const y = MAP_AXIS + e.depth * MAP_ROW + 1;
-    const w = Math.max(x1 - x0 - 1, on ? 3 : 1);
-    g.fillStyle = on ? sel : bands[(MAP_BAND[e.node.k] ?? 1) - 1];
-    g.fillRect(x0, y, w, MAP_ROW - 2);
-    if (!on && (map.hover === e || state.hover === e.node.s)) {
-      g.strokeStyle = text;
-      g.strokeRect(x0 + 0.5, y + 0.5, Math.max(w - 1, 1), MAP_ROW - 3);
+  for (let x = n; x; x = state.parents.get(x)) chain.add(x);
+  for (let depth = 0; depth <= map.depth; depth++) {
+    const y = MAP_AXIS + depth * MAP_ROW + 1;
+    for (const run of mapThin(depth)) {
+      g.fillStyle = dots;
+      g.fillRect(run.x0, y, run.x1 - run.x0, MAP_ROW - 2);
+      if (map.hover?.thin && map.hover.depth === depth && map.hover.a === run.a) {
+        g.strokeStyle = text;
+        g.strokeRect(run.x0 + 0.5, y + 0.5, Math.max(run.x1 - run.x0 - 1, 1), MAP_ROW - 3);
+      }
+      boxed(`${run.n.toLocaleString()} fields`, run.x0, run.x1, y, muted);
     }
-    // The structs holding the selection: underlined.
-    if (!on && chain.has(e.node)) {
-      g.fillStyle = text;
-      g.fillRect(x0, y + MAP_ROW - 4, w, 2);
-    }
-    label(mapLabel(e), x0, x1, y + MAP_ROW / 2 - 1, on ? selText : text, on ? selText : muted);
+    mapEach(map.rows[depth], map.reach[depth], v0, v1, (e) => {
+      const [x0, x1] = [X(e.a), X(e.b)];
+      const on = e.node === n;
+      if (x1 - x0 < MAP_THIN && !on) return;
+      const w = Math.max(x1 - x0 - 1, on ? 3 : 1);
+      const k = colored.get(e.node);
+      g.fillStyle = on ? sel : k === undefined ? block : bands[k];
+      g.fillRect(x0, y, w, MAP_ROW - 2);
+      if (!on && (map.hover === e || state.hover === e.node.s)) {
+        g.strokeStyle = text;
+        g.strokeRect(x0 + 0.5, y + 0.5, Math.max(w - 1, 1), MAP_ROW - 3);
+      }
+      // The structs holding the selection: underlined.
+      if (!on && chain.has(e.node)) {
+        g.fillStyle = text;
+        g.fillRect(x0, y + MAP_ROW - 4, w, 2);
+      }
+      if (x1 - x0 > 3 * cw) label(mapLabel(e), x0, x1, y, on ? selText : text, on ? selText : (inks[e.node.k] ?? value));
+    });
   }
   // Bytes: their values when there is room.
   const y = MAP_AXIS + (map.depth + 1) * MAP_ROW + 1;
@@ -2900,15 +2991,38 @@ function drawMap() {
         g.fillRect(x, y, ppb - 1, MAP_ROW - 2);
       }
       g.fillStyle = inSel ? selText : coverage && !coverage[o] ? error : text;
-      g.fillText(bytes[o].toString(16).padStart(2, '0'), x + (ppb - 2 * cw) / 2, y + MAP_ROW / 2 - 1);
+      g.fillText(bytes[o].toString(16).padStart(2, '0'), x + (ppb - 2 * cw) / 2, mid(y));
     }
   } else {
     const hint = 'zoom in to read the bytes';
     g.fillStyle = panel;
     g.fillRect(0, y, hint.length * cw + 10, MAP_ROW - 2);
     g.fillStyle = faint;
-    g.fillText(hint, 5, y + MAP_ROW / 2 - 1);
+    g.fillText(hint, 5, mid(y));
   }
+}
+
+/// The runs of blocks too thin to see in row `depth`, in view: { x0, x1 (in
+/// pixels), a, b (offsets), n (how many) }; runs closer than 3 pixels merge.
+function mapThin(depth) {
+  const W = mapFig.clientWidth;
+  const span = map.v1 - map.v0;
+  const runs = [];
+  let run = null;
+  mapEach(map.rows[depth], map.reach[depth], map.v0, map.v1, (e) => {
+    const x0 = ((e.a - map.v0) / span) * W;
+    const x1 = ((e.b - map.v0) / span) * W;
+    if (x1 - x0 >= MAP_THIN || e.node === state.selected) return;
+    if (run && x0 <= run.x1 + 3) {
+      run.x1 = Math.max(run.x1, x1, run.x0 + 1);
+      run.b = Math.max(run.b, e.b);
+      run.n++;
+    } else {
+      run = { x0, x1: Math.max(x1, x0 + 1), a: e.a, b: e.b, n: 1, depth, thin: true };
+      runs.push(run);
+    }
+  });
+  return runs;
 }
 
 function setMapView(a, b) {
@@ -2916,7 +3030,7 @@ function setMapView(a, b) {
   const span = Math.min(size, Math.max(Math.min(size, 16), b - a));
   a = Math.min(Math.max(0, a), size - span);
   [map.v0, map.v1] = [a, a + span];
-  drawMap();
+  paintMap();
 }
 
 function animateMap(a, b) {
@@ -2937,6 +3051,15 @@ function zoomMap([a, b]) {
   animateMap(a - pad, b + pad);
 }
 
+/// Zooms by `k` (< 1: in) around the selection when in view, else the middle.
+function zoomMapBy(k) {
+  const s = state.selected?.s;
+  const at = s && s[1] > map.v0 && s[0] < map.v1 ? (Math.max(s[0], map.v0) + Math.min(s[1], map.v1)) / 2 : (map.v0 + map.v1) / 2;
+  const f = (at - map.v0) / (map.v1 - map.v0);
+  const span = (map.v1 - map.v0) * k;
+  animateMap(at - f * span, at - f * span + span);
+}
+
 /// After a selection: brings it into view if it is not, zooming out if needed.
 function mapSelected(node) {
   if (!mapShown()) return;
@@ -2948,16 +3071,25 @@ function mapSelected(node) {
   else animateMap((s[0] + s[1] - span) / 2, (s[0] + s[1] + span) / 2);
 }
 
-/// The block under the pointer: the smallest field there at that depth, else
-/// the undescribed bytes.
+const mapOnTrack = (ev) => map.v1 - map.v0 < map.size && ev.clientY - mapCanvas.getBoundingClientRect().top < MAP_TRACK + 4;
+
+/// The block under the pointer: a run of small fields, else the smallest
+/// field there at that depth, else the undescribed bytes.
 function mapAt(ev) {
   const r = mapCanvas.getBoundingClientRect();
   const depth = Math.floor((ev.clientY - r.top - MAP_AXIS) / MAP_ROW);
-  const off = map.v0 + ((ev.clientX - r.left) / r.width) * (map.v1 - map.v0);
   if (depth < 0 || depth > map.depth) return null;
+  const px = ev.clientX - r.left;
+  const run = mapThin(depth).find((t) => px >= t.x0 - 1 && px <= t.x1 + 1);
+  if (run) return run;
+  const off = map.v0 + (px / r.width) * (map.v1 - map.v0);
   let best = null;
-  for (const e of map.rows[depth]) if (off >= e.a && off < e.b && (!best || e.b - e.a < best.b - best.a)) best = e;
-  return best || map.gaps.find((g) => g.depth === depth && off >= g.a && off < g.b) || null;
+  mapEach(map.rows[depth], map.reach[depth], off, off + 1e-9, (e) => {
+    if (off >= e.a && off < e.b && (!best || e.b - e.a < best.b - best.a)) best = e;
+  });
+  if (best) return best;
+  mapEach(map.gapRows[depth], map.gapReach[depth], off, off + 1e-9, (gap) => (best = gap));
+  return best;
 }
 
 function showMapTip(t, ev) {
@@ -2967,7 +3099,8 @@ function showMapTip(t, ev) {
   }
   mapTip.textContent = '';
   const range = `${mapHex(t.a)}–${mapHex(t.b)} · ${(t.b - t.a).toLocaleString()} byte${t.b - t.a === 1 ? '' : 's'}`;
-  if (t.node) {
+  if (t.thin) mapTip.append(el('b', '', `${t.n.toLocaleString()} small field${t.n === 1 ? '' : 's'}`), `\n${range}\nclick to zoom in`);
+  else if (t.node) {
     const value = summary(t.node).map((x) => x.textContent).join('');
     mapTip.append(el('b', '', mapPath(t)), `\n${value}${t.ty ? ` · ${t.ty.replace(/^str:/, 'str ')}` : ''}\n${range}`);
   } else mapTip.append(el('b', '', 'undescribed'), `\n${range} no field reads`);
@@ -2990,16 +3123,8 @@ function mapTrackTo(ev) {
   setMapView(at - span / 2, at + span / 2);
 }
 
-/// Zooms by `k` (< 1: in) around the selection when in view, else the middle.
-function zoomMapBy(k) {
-  const s = state.selected?.s;
-  const at = s && s[1] > map.v0 && s[0] < map.v1 ? (Math.max(s[0], map.v0) + Math.min(s[1], map.v1)) / 2 : (map.v0 + map.v1) / 2;
-  const f = (at - map.v0) / (map.v1 - map.v0);
-  const span = (map.v1 - map.v0) * k;
-  animateMap(at - f * span, at - f * span + span);
-}
-
 function mapPick(t) {
+  if (t.thin) return zoomMap([t.a, t.b]);
   if (t.node) return revealNode(t.node);
   // Undescribed bytes: as `next gap`, in the struct leaving them out.
   if (t.parent) revealNode(t.parent.node);
@@ -3011,79 +3136,113 @@ function mapPick(t) {
   setDetailsGap(state.gap);
 }
 
+function setMapHover(t) {
+  if (t === map.hover || (t?.thin && map.hover?.thin && t.a === map.hover.a && t.depth === map.hover.depth)) return;
+  map.hover = t;
+  setHover(t ? [t.a, t.b] : null);
+}
+
+// One pointer drags (or moves the bar on top); two pinch to zoom.
 mapCanvas.addEventListener('pointerdown', (ev) => {
   if (ev.button !== 0) return;
-  const r = mapCanvas.getBoundingClientRect();
-  // On the bar on top: the view goes there, and follows the pointer.
-  const track = ev.clientY - r.top < MAP_TRACK + 4;
-  if (track) mapTrackTo(ev);
-  map.drag = { x: ev.clientX, v0: map.v0, moved: false, track };
+  map.pointers.set(ev.pointerId, ev.clientX);
   try {
     mapCanvas.setPointerCapture(ev.pointerId);
   } catch {}
+  if (map.pointers.size === 2) {
+    const [p, q] = [...map.pointers.values()];
+    const r = mapCanvas.getBoundingClientRect();
+    const span = map.v1 - map.v0;
+    map.pinch = { d: Math.max(1, Math.abs(q - p)), span, at: map.v0 + (((p + q) / 2 - r.left) / r.width) * span };
+    map.drag = null;
+    mapTip.hidden = true;
+    return;
+  }
+  const track = mapOnTrack(ev);
+  if (track) mapTrackTo(ev);
+  map.drag = { x: ev.clientX, v0: map.v0, moved: false, track };
 });
 mapCanvas.addEventListener('pointermove', (ev) => {
-  const drag = map.drag;
-  const onTrack = ev.clientY - mapCanvas.getBoundingClientRect().top < MAP_TRACK + 4;
-  mapCanvas.style.cursor = drag?.track || (!drag && onTrack) ? 'pointer' : '';
-  if (drag?.track) return mapTrackTo(ev);
-  if (onTrack && !drag) {
-    mapTip.hidden = true;
-    if (map.hover) {
-      map.hover = null;
-      setHover(null);
-    }
+  if (map.pointers.has(ev.pointerId)) map.pointers.set(ev.pointerId, ev.clientX);
+  const r = mapCanvas.getBoundingClientRect();
+  if (map.pinch && map.pointers.size === 2) {
+    const [p, q] = [...map.pointers.values()];
+    const span = (map.pinch.span * map.pinch.d) / Math.max(1, Math.abs(q - p));
+    const f = ((p + q) / 2 - r.left) / r.width;
+    setMapView(map.pinch.at - f * span, map.pinch.at - f * span + span);
     return;
+  }
+  const drag = map.drag;
+  const onTrack = !drag && mapOnTrack(ev);
+  mapCanvas.style.cursor = drag?.track || onTrack ? 'pointer' : '';
+  if (drag?.track) return mapTrackTo(ev);
+  if (onTrack) {
+    mapTip.hidden = true;
+    return setMapHover(null);
   }
   if (drag && (drag.moved || Math.abs(ev.clientX - drag.x) > 3)) {
     drag.moved = true;
     mapCanvas.classList.add('drag');
     mapTip.hidden = true;
     const span = map.v1 - map.v0;
-    const a = drag.v0 - ((ev.clientX - drag.x) / mapCanvas.clientWidth) * span;
+    const a = drag.v0 - ((ev.clientX - drag.x) / r.width) * span;
     setMapView(a, a + span);
     return;
   }
   const t = mapAt(ev);
-  if (t !== map.hover) {
-    map.hover = t;
-    setHover(t ? [t.a, t.b] : null);
-  }
+  setMapHover(t);
   showMapTip(t, ev);
 });
-mapCanvas.addEventListener('pointerup', (ev) => {
+const mapRelease = (ev) => {
+  map.pointers.delete(ev.pointerId);
+  if (map.pinch) {
+    if (map.pointers.size < 2) map.pinch = null;
+    map.drag = null;
+    return;
+  }
   const drag = map.drag;
   map.drag = null;
   mapCanvas.classList.remove('drag');
-  if (drag && !drag.moved && !drag.track) {
+  if (ev.type === 'pointerup' && drag && !drag.moved && !drag.track) {
     const t = mapAt(ev);
     if (t) mapPick(t);
   }
-});
+};
+mapCanvas.addEventListener('pointerup', mapRelease);
+mapCanvas.addEventListener('pointercancel', mapRelease);
 mapCanvas.addEventListener('pointerleave', () => {
   mapTip.hidden = true;
-  if (map.hover) {
-    map.hover = null;
-    setHover(null);
-  }
+  setMapHover(null);
 });
 mapCanvas.addEventListener('dblclick', (ev) => {
   const t = mapAt(ev);
   if (t) zoomMap([t.a, t.b]);
 });
+// The wheel scrolls, as everywhere; with Ctrl (or a pinch of the touchpad)
+// it zooms, sideways (or with Shift) it pans.
 mapCanvas.addEventListener(
   'wheel',
   (ev) => {
     if (!map.size) return;
-    ev.preventDefault();
-    cancelAnimationFrame(map.anim);
     const span = map.v1 - map.v0;
-    const W = mapCanvas.clientWidth;
-    if (Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) return setMapView(map.v0 + (ev.deltaX / W) * span, map.v1 + (ev.deltaX / W) * span);
-    const k = (ev.clientX - mapCanvas.getBoundingClientRect().left) / W;
-    const at = map.v0 + k * span;
-    const next = span * Math.exp(ev.deltaY * (ev.deltaMode ? 0.05 : 0.0015));
-    setMapView(at - k * next, at - k * next + next);
+    const r = mapCanvas.getBoundingClientRect();
+    if (ev.ctrlKey || ev.metaKey) {
+      ev.preventDefault();
+      cancelAnimationFrame(map.anim);
+      const k = (ev.clientX - r.left) / r.width;
+      const at = map.v0 + k * span;
+      const next = span * Math.exp(ev.deltaY * (ev.deltaMode ? 0.05 : 0.003));
+      setMapView(at - k * next, at - k * next + next);
+    } else if (ev.shiftKey || Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) {
+      if (span >= map.size) return;
+      ev.preventDefault();
+      cancelAnimationFrame(map.anim);
+      const d = ((ev.deltaX || ev.deltaY) / r.width) * span;
+      setMapView(map.v0 + d, map.v1 + d);
+    } else if (!map.wheelHint) {
+      map.wheelHint = true;
+      toast('Ctrl + wheel (or pinch) zooms the map');
+    }
   },
   { passive: false },
 );
@@ -3107,6 +3266,10 @@ mapCanvas.addEventListener('keydown', (ev) => {
   else return;
   ev.preventDefault();
 });
+// The keys, while they work.
+mapCanvas.addEventListener('focus', () => ($('map-how').textContent = MAP_HOW.keys));
+mapCanvas.addEventListener('blur', () => ($('map-how').textContent = MAP_HOW.mouse));
+$('map-how').textContent = MAP_HOW.mouse;
 $('map-zoom').addEventListener('click', () => state.selected?.s && zoomMap(state.selected.s));
 $('map-all').addEventListener('click', () => animateMap(0, map.size));
 $('map-in').addEventListener('click', () => zoomMapBy(0.5));

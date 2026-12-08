@@ -108,6 +108,19 @@ export const tests = [
       await eq(`$('map-name').textContent.endsWith('16 of ' + (1214).toLocaleString() + ' bytes')`, true);
       await run(key('Escape'));
       await eq(`$('map-name').textContent === 'the whole file · ' + (1214).toLocaleString() + ' bytes'`, true);
+      // The wheel scrolls; with Ctrl it zooms.
+      const wheel = (ctrl) => `{
+        const r = mapCanvas.getBoundingClientRect();
+        const ev = new WheelEvent('wheel', { deltaY: -300, ctrlKey: ${ctrl}, clientX: r.left + r.width / 2, clientY: r.top + 60, bubbles: true, cancelable: true });
+        mapCanvas.dispatchEvent(ev);
+        window.prevented = ev.defaultPrevented;
+      }`;
+      await run(wheel(false));
+      await eq(`[window.prevented, map.v1 - map.v0]`, [false, 1214]);
+      await run(wheel(true));
+      await eq(`window.prevented && map.v1 - map.v0 < 1214`, true);
+      await run(`$('map-all').click()`);
+      await eq(`map.v1 - map.v0`, 1214);
       // + and −; the bar on top moves the view.
       await run(`$('map-in').click()`);
       await eq(`Math.round(map.v1 - map.v0)`, 607);
@@ -128,6 +141,24 @@ export const tests = [
       await eq(`$('details').textContent.startsWith('undescribed')`, true);
       await run(`$('map-close').click()`);
       await eq(`$('map-panel').hidden && !$('map-on').checked`, true);
+    },
+  },
+  {
+    name: 'the map: quick on many fields, small ones grouped',
+    async test({ run, eq }) {
+      await run(`loadFile('many.bin', new Uint8Array(100000))`);
+      await run(setSpec('meta: {id: many}\nseq:\n  - {id: blocks, type: blk, repeat: eos}\ntypes:\n  blk:\n    seq:\n      - {id: r, type: rec, repeat: expr, repeat-expr: 25}\n  rec:\n    seq:\n      - {id: a, type: u1}\n      - {id: b, type: u1}\n'));
+      await eq(`state.tree?.f?.[0]?.node.v.length`, 2000);
+      await run(`showMap(true); window.t = performance.now(); buildMap(); window.tb = performance.now() - window.t; window.t = performance.now(); paintMap(); window.tp = performance.now() - window.t`);
+      await eq(`map.nodes.length`, 154002);
+      // Too thin to see one by one: one dotted run per row.
+      await eq(`[2, 3, 4, 5].map((d) => mapThin(d).map((r) => r.n))`, [[2000], [2000], [50000], [100000]]);
+      await eq(`window.tb < 1500 && window.tp < 60 ? 'quick' : [window.tb, window.tp]`, 'quick');
+      // Zoomed in, the fields are blocks again.
+      await run(`setMapView(0, 400)`);
+      await eq(`[mapThin(5).length, mapThin(2).length]`, [0, 0]);
+      await run(`window.t = performance.now(); paintMap(); window.tp = performance.now() - window.t`);
+      await eq(`window.tp < 60 ? 'quick' : window.tp`, 'quick');
     },
   },
   {
