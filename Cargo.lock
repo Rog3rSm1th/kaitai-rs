@@ -87,7 +87,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "kaitai-cli"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "kaitai-codegen",
  "kaitai-expr",
@@ -100,7 +100,7 @@ dependencies = [
 
 [[package]]
 name = "kaitai-codegen"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "encoding_rs",
  "indexmap",
@@ -115,7 +115,7 @@ dependencies = [
 
 [[package]]
 name = "kaitai-conformance"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "kaitai-codegen",
  "kaitai-rt",
@@ -124,11 +124,11 @@ dependencies = [
 
 [[package]]
 name = "kaitai-expr"
-version = "0.1.5"
+version = "0.1.6"
 
 [[package]]
 name = "kaitai-formats"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "kaitai-codegen",
  "kaitai-rt",
@@ -138,7 +138,7 @@ dependencies = [
 
 [[package]]
 name = "kaitai-ksy"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "indexmap",
  "serde",
@@ -147,7 +147,7 @@ dependencies = [
 
 [[package]]
 name = "kaitai-lsp"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "kaitai-codegen",
  "kaitai-ksy",
@@ -156,7 +156,7 @@ dependencies = [
 
 [[package]]
 name = "kaitai-no-std"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "kaitai-codegen",
  "kaitai-rt",
@@ -164,7 +164,7 @@ dependencies = [
 
 [[package]]
 name = "kaitai-py"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "kaitai-codegen",
  "kaitai-formats",
@@ -174,7 +174,7 @@ dependencies = [
 
 [[package]]
 name = "kaitai-rs-macros"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "kaitai-codegen",
  "proc-macro2",
@@ -184,7 +184,7 @@ dependencies = [
 
 [[package]]
 name = "kaitai-rt"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "encoding_rs",
  "miniz_oxide",
@@ -193,7 +193,7 @@ dependencies = [
 
 [[package]]
 name = "kaitai-tests"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "kaitai-codegen",
  "kaitai-rs-macros",
@@ -204,7 +204,7 @@ dependencies = [
 
 [[package]]
 name = "kaitai-wasm"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "kaitai-codegen",
  "kaitai-formats",
@@ -214,7 +214,7 @@ dependencies = [
 
 [[package]]
 name = "ksc-rs"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "kaitai-codegen",
 ]

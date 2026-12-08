@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.1.6
+
+The `kaitai` CLI changes files and works on many at once: `set` edits
+values (texts of any length included) and checks the result, `redact`
+removes the metadata of images, `compare` diffs two files field by field,
+`audit` finds the bytes no field reads, `query` finds files by their
+values, `doc` documents a spec with RFC-style diagrams. All of them take
+`--json` and are in `kaitai agent`, for agents. The Web IDE gains a map of
+the file's fields. The runtime gains `kaitai_rt::edit`.
+
+- `kaitai set FILE PATH=VALUE... --out NEW`: numbers, enums and texts
+  encoded as their field is. A text of another length moves what follows
+  it, and the lengths measuring it follow; a text of fixed size keeps its
+  padding. Checksums and sizes the format requires (CRCs of PNG, ZIP,
+  gzip, Ogg...) are updated. The new file is parsed again and written only
+  if nothing but what was meant changed: setting a size or a count is
+  refused, with nothing written.
+- `kaitai redact FILE --out NEW`: PNG text, `eXIf` and `tIME` chunks, JPEG
+  EXIF (GPS, camera), XMP, IPTC and comments, GIF comments, WebP EXIF and
+  XMP removed; checked as `set` is (`-n`: only say what).
+- `kaitai compare A B`: what differs, field by field, list elements
+  aligned (a chunk inserted is one line). `kaitai tree --flat` names the
+  file without its directory, and works as a git textconv for field by
+  field diffs of binaries.
+- `kaitai audit FILE|DIR...`: the bytes no field reads, where they are and
+  what they hold (padding, text, files inside, high entropy), with a
+  verdict per file (`clean`, `unread bytes`, `hidden data`).
+- `kaitai query DIR --where 'png: ihdr.width > 4000'`: the files whose
+  values meet a Kaitai Struct expression; on a list a field gives every
+  element's (`chunks.type == "tEXt"`). `--show` prints values.
+- `kaitai doc SPEC.ksy` (or a format id): Markdown documentation, fields
+  drawn as in RFCs (bit fields included), then tables of fields, instances
+  and enums.
+- `kaitai_rt::edit` (`no_std`): `encode` a value as its field is,
+  `lengths` the integer fields that measure later bytes, `resize` bytes
+  with those lengths following.
+- Web IDE: *Show map* adds a map of the file under the panels, off by
+  default: each field a block as wide as its bytes, the fields inside it on
+  the rows below, colored by kind of value; click to select, zoom (Ctrl +
+  wheel, pinch, keys), drag to pan, unread bytes dithered.
+
 ## 0.1.5
 
 The Web IDE as a tool for reverse engineering and for writing specs: find
