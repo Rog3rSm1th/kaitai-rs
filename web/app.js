@@ -2655,9 +2655,8 @@ function setDetailsGap([a, b]) {
 
 /// The file as a map (an icicle chart): offsets across, the tree down, one
 /// block per field that has a span, colored by kind; bytes that the fields of
-/// a struct leave out are dithered as in the overview. Shown on demand
-/// (`MAP`, kept by the browser), under the panels.
-const MAP = 'ink-map';
+/// a struct leave out are dithered as in the overview. Shown on demand,
+/// under the panels; hidden when the page opens.
 const mapCanvas = $('map');
 const mapFig = $('map-fig');
 const mapTip = $('map-tip');
@@ -2678,9 +2677,6 @@ function mapShown() {
 function showMap(on) {
   $('map-on').checked = on;
   $('map-panel').hidden = $('map-split').hidden = !on;
-  try {
-    on ? localStorage.setItem(MAP, '1') : localStorage.removeItem(MAP);
-  } catch {}
   if (on) buildMap();
 }
 $('map-on').addEventListener('change', (e) => showMap(e.target.checked));
@@ -3139,9 +3135,6 @@ $('map-split').addEventListener('pointerdown', (e) => {
 });
 const mapResize = new ResizeObserver(() => drawMap());
 mapResize.observe($('map-body'));
-try {
-  if (localStorage.getItem(MAP)) showMap(true);
-} catch {}
 
 // ---------- data inspector ----------
 

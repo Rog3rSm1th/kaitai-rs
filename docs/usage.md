@@ -711,7 +711,7 @@ undescribed range); below, the entropy (0 to 8 bits per byte), high in
 compressed or encrypted data. The frame marks the part shown in the hex
 view; click anywhere to go there.
 
-*Show map* (in the header) adds a map of the file under the panels: each
+*Show map* (in the header, off by default) adds a map of the file under the panels: each
 field is a block as wide as the bytes it covers, with the fields inside it
 on the rows below (like a flame graph), colored by kind (struct, list,
 number, enum, text, bytes); bytes the fields of a struct leave out are
@@ -722,8 +722,7 @@ the wheel or *+* and *−*, drag to pan; the bar on top shows the part of the
 file in view (click or drag it to move). With the map focused, the arrows
 walk the tree, Enter fits the selected field, *+*, *−* zoom and Escape shows
 the whole file. Zoomed in enough, its bottom row shows the bytes. Drag the
-line above the map to change its height; the browser remembers whether it
-is shown.
+line above the map to change its height. It is hidden when the page opens.
 
 The file can be edited. Select an integer, float, enum or string field: the
 footer has its type (`u4be`, `str UTF-8`…) and a box to set a new value,

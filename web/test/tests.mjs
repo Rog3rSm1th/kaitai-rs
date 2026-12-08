@@ -80,9 +80,9 @@ export const tests = [
   {
     name: 'the map: shown on demand, linked to the tree',
     async test({ run, eq }) {
-      await eq(`$('map-panel').hidden`, true);
+      await eq(`$('map-panel').hidden && !$('map-on').checked`, true);
       await run(`$('map-on').click()`);
-      await eq(`!$('map-panel').hidden && localStorage.getItem(MAP)`, '1');
+      await eq(`!$('map-panel').hidden && $('map-on').checked`, true);
       await eq(`map.nodes[0].node === state.tree && map.v1 === state.file.bytes.length`, true);
       // The bytes after the PNG (a GIF) are undescribed.
       await eq(`map.gaps.filter((g) => g.depth === 0).map((g) => g.b)`, [1214]);
@@ -127,7 +127,7 @@ export const tests = [
       await run(`mapPick(map.gaps[0])`);
       await eq(`$('details').textContent.startsWith('undescribed')`, true);
       await run(`$('map-close').click()`);
-      await eq(`$('map-panel').hidden && localStorage.getItem(MAP) === null`, true);
+      await eq(`$('map-panel').hidden && !$('map-on').checked`, true);
     },
   },
   {
