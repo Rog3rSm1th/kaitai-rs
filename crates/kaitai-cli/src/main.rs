@@ -14,6 +14,7 @@ mod identify;
 mod path;
 mod peek;
 mod query;
+mod redact;
 mod render;
 mod set;
 
@@ -46,6 +47,7 @@ enum Command {
     Compare,
     Audit,
     Query,
+    Redact,
     Scan,
     Check,
     Formats,
@@ -75,6 +77,7 @@ struct Args {
     bytes: bool,
     out: Option<String>,
     no_fix: bool,
+    dry_run: bool,
     /// `kaitai query`: the condition, and the values to show.
     cond: Option<String>,
     show: Option<String>,
@@ -102,6 +105,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         bytes: false,
         out: None,
         no_fix: false,
+        dry_run: false,
         cond: None,
         show: None,
     };
@@ -134,6 +138,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         Some("compare") => Command::Compare,
         Some("audit") => Command::Audit,
         Some("query") => Command::Query,
+        Some("redact") => Command::Redact,
         Some("scan") => Command::Scan,
         Some("check") => Command::Check,
         Some("guide") => Command::Guide,
@@ -176,6 +181,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                         Command::Compare,
                         Command::Audit,
                         Command::Query,
+                        Command::Redact,
                     ],
                 )?;
                 let id = value(&arg)?;
@@ -212,6 +218,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                         Command::Compare,
                         Command::Audit,
                         Command::Query,
+                        Command::Redact,
                     ],
                 )?;
                 a.json = true;
@@ -273,12 +280,16 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                 a.show = Some(value(&arg)?);
             }
             "--out" => {
-                only(&arg, &[Command::Set])?;
+                only(&arg, &[Command::Set, Command::Redact])?;
                 a.out = Some(value(&arg)?);
             }
             "--no-fix" => {
                 only(&arg, &[Command::Set])?;
                 a.no_fix = true;
+            }
+            "-n" | "--dry-run" => {
+                only(&arg, &[Command::Redact])?;
+                a.dry_run = true;
             }
             "-x" | "--extract" => {
                 only(&arg, &[Command::Scan])?;
@@ -326,6 +337,11 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             )
         }
         (Command::Query, _) => {}
+        (Command::Redact, 1) if a.out.is_none() && !a.dry_run => {
+            return Err("`kaitai redact` writes a new file: give it with `--out <new>` (or `--dry-run`)".into())
+        }
+        (Command::Redact, 1) => {}
+        (Command::Redact, _) => return Err("`kaitai redact` takes one file: `kaitai redact <file> --out <new>`".into()),
         (Command::Compare, _) => return Err("`kaitai compare` compares two files: `kaitai compare <a> <b>`".into()),
         (Command::Set, 1) => return Err("nothing to set: `kaitai set <file> <path>=<value>... --out <new>`".into()),
         (Command::Set, _) if a.out.is_none() => {
@@ -345,8 +361,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
 
 /// The words that name a command.
 const COMMANDS: &[&str] = &[
-    "tree", "hex", "peek", "find", "diff", "study", "hints", "get", "set", "compare", "audit", "query", "scan",
-    "check", "guide", "formats", "licenses", "agent",
+    "tree", "hex", "peek", "find", "diff", "study", "hints", "get", "set", "compare", "audit", "query", "redact",
+    "scan", "check", "guide", "formats", "licenses", "agent",
 ];
 
 /// The word of a command, as `kaitai <command> --help` names it.
@@ -365,6 +381,7 @@ fn name(cmd: Command) -> &'static str {
         Command::Compare => "compare",
         Command::Audit => "audit",
         Command::Query => "query",
+        Command::Redact => "redact",
         Command::Scan => "scan",
         Command::Check => "check",
         Command::Formats => "formats",
@@ -443,6 +460,7 @@ fn run() -> ExitCode {
         Command::Compare => return compare(&args, color),
         Command::Audit => return audit(&args, color),
         Command::Query => return query_files(&args, color),
+        Command::Redact => return redact_file(&args),
         Command::Set => return set_values(&args),
         Command::Identify => return identify_all(&args, color),
         Command::Study => return study(&args, color),
@@ -1485,21 +1503,10 @@ fn set_values(args: &Args) -> ExitCode {
         }
     }
     // Checksums and sizes the format requires, made right again.
-    let mut fixed = Vec::new();
-    if let (Some(f), false) = (before.format, args.no_fix) {
-        for _ in 0..8 {
-            let sums = kaitai_formats::checksums(f.id, &new);
-            if sums.is_empty() {
-                break;
-            }
-            for c in sums {
-                new[c.offset..c.offset + c.bytes.len()].copy_from_slice(&c.bytes);
-                if !fixed.iter().any(|(o, _, _): &(usize, String, usize)| *o == c.offset) {
-                    fixed.push((c.offset, c.what, c.bytes.len()));
-                }
-            }
-        }
-    }
+    let fixed = match (before.format, args.no_fix) {
+        (Some(f), false) => fix_sums(f, &mut new),
+        _ => Vec::new(),
+    };
     // Read again: the values set, and nothing else but checksums, changed.
     let after = match load(args, file, &new, &mut ctx(), before.format) {
         Ok(l) => l,
@@ -1696,4 +1703,132 @@ fn query_files(args: &Args, color: bool) -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+/// Makes the checksums and sizes `kaitai_formats::checksums` knows right in
+/// `data`: (offset, what, length) of each one written.
+fn fix_sums(f: &Format, data: &mut [u8]) -> Vec<(usize, String, usize)> {
+    let mut fixed: Vec<(usize, String, usize)> = Vec::new();
+    // A size can change a checksum after it, and so on: a few rounds.
+    for _ in 0..8 {
+        let sums = kaitai_formats::checksums(f.id, data);
+        if sums.is_empty() {
+            break;
+        }
+        for c in sums {
+            data[c.offset..c.offset + c.bytes.len()].copy_from_slice(&c.bytes);
+            if !fixed.iter().any(|(o, _, _)| *o == c.offset) {
+                fixed.push((c.offset, c.what, c.bytes.len()));
+            }
+        }
+    }
+    fixed
+}
+
+/// `kaitai redact`: the metadata of a file removed, checked.
+fn redact_file(args: &Args) -> ExitCode {
+    let file = &args.files[0];
+    let out_path = args.out.as_deref().unwrap_or("-");
+    let fail = |e: String| {
+        eprintln!("kaitai: {file}: {e}; nothing written");
+        ExitCode::FAILURE
+    };
+    let data = match read(file) {
+        Ok(d) => d,
+        Err(c) => return c,
+    };
+    let ctx = || Ctx { instances: false, max_bytes: usize::MAX, max_items: usize::MAX, ..Ctx::default() };
+    let before = match load(args, file, &data, &mut ctx(), None) {
+        Ok(l) => l,
+        Err(e) => return fail(e),
+    };
+    if let Some(e) = &before.stopped {
+        return fail(format!("the file does not parse to the end ({e})"));
+    }
+    let Some(format) = before.format else { return fail("a gallery format is needed".into()) };
+    let rules: Vec<&redact::Rule> = redact::RULES.iter().filter(|r| r.format == format.id).collect();
+    if rules.is_empty() {
+        let known = redact::formats().join(", ");
+        return fail(format!("redact knows where {known} files keep metadata, not {} files", format.id));
+    }
+    // The blocks to remove: (path, bytes, what they hold, the block).
+    let mut gone: Vec<(String, (usize, usize), &str, String)> = Vec::new();
+    for r in rules {
+        let cond = kaitai_expr::parse(r.cond).expect("a redact rule parses");
+        let Ok(found) = path::resolve(&before.tree, r.list) else { continue };
+        let Value::List(items) = found.value else { continue };
+        for (i, it) in items.iter().enumerate() {
+            if let (Value::Struct(st), Ok(query::Q::Bool(true))) = (it, query::eval(&cond, it, data.len())) {
+                if let Some(span) = st.span {
+                    gone.push((format!("{}[{i}]", r.list), span, r.what, compare::summary(it)));
+                }
+            }
+        }
+    }
+    gone.sort_by_key(|g| g.1);
+    let mut new = data.clone();
+    for (_, (a, b), _, _) in gone.iter().rev() {
+        new.drain(*a..*b);
+    }
+    let fixed = fix_sums(format, &mut new);
+    // Read again: the same, less the blocks removed.
+    let after = match load(args, file, &new, &mut ctx(), Some(format)) {
+        Ok(l) => l,
+        Err(e) => return fail(format!("the new file does not parse: {e}")),
+    };
+    if let Some(e) = &after.stopped {
+        return fail(format!("the new file does not parse to the end ({e})"));
+    }
+    let allowed = |c: &compare::Change| match c.kind() {
+        "removed" => gone.iter().any(|g| g.0 == c.path),
+        "changed" => {
+            c.new.as_ref().and_then(|n| n.span).is_some_and(|(a, b)| fixed.iter().any(|&(o, _, n)| a < o + n && o < b))
+        }
+        _ => false,
+    };
+    if let Some(c) = compare::diff(&before.tree, &after.tree).iter().find(|c| !allowed(c)) {
+        return fail(format!("removing the metadata would change `{}` ({}): please report it", c.path, c.kind()));
+    }
+    if !args.dry_run {
+        let written =
+            if out_path == "-" { std::io::stdout().lock().write_all(&new) } else { std::fs::write(out_path, &new) };
+        if let Err(e) = written {
+            eprintln!("kaitai: cannot write {out_path}: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+    let report = if args.json {
+        let s = |t: &str| json_str(t);
+        let removed: Vec<String> = gone
+            .iter()
+            .map(|(p, (a, b), w, blk)| {
+                format!(r#"{{"path":{},"what":{},"block":{},"at":[{a},{b}]}}"#, s(p), s(w), s(blk))
+            })
+            .collect();
+        let fixed: Vec<String> =
+            fixed.iter().map(|(o, w, n)| format!(r#"{{"offset":{o},"len":{n},"what":{}}}"#, s(w))).collect();
+        let out = if args.dry_run { "null".to_string() } else { s(out_path) };
+        format!(
+            r#"{{"file":{},"out":{out},"removed":[{}],"bytes_removed":{},"fixed":[{}]}}"#,
+            s(file),
+            removed.join(","),
+            data.len() - new.len(),
+            fixed.join(",")
+        )
+    } else {
+        let mut lines: Vec<String> =
+            gone.iter().map(|(p, (a, b), w, blk)| format!("removed {p}: {w} {blk}  [@{a:#x}+{}]", b - a)).collect();
+        if gone.is_empty() {
+            lines.push("no metadata found".into());
+        }
+        lines.extend(fixed.iter().map(|(o, w, _)| format!("updated {w} at {o:#x}")));
+        lines.push(if args.dry_run { "nothing written (--dry-run)".into() } else { format!("wrote {out_path}") });
+        lines.join("\n")
+    };
+    if out_path == "-" && !args.dry_run {
+        eprintln!("{report}");
+    } else {
+        println!("{report}");
+    }
+    ExitCode::SUCCESS
 }

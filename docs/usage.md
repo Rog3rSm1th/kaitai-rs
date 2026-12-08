@@ -452,6 +452,7 @@ kaitai set f.png ihdr.width=640 --out new.png  # change values, checked (see bel
 kaitai compare a.png b.png      # two files, field by field (see below)
 kaitai audit photos/            # bytes no field reads: hidden data (see below)
 kaitai query photos/ -w 'png: ihdr.width > 4000'  # files by their values (see below)
+kaitai redact photo.jpg --out clean.jpg  # metadata removed (see below)
 kaitai peek -s 0x27 -l 8 f.bin  # bytes read every way (see below)
 kaitai find file.wav 8000       # where a value is stored, and the field there
 kaitai tree -f zip --at 0x104 f # a part of a file (a zip inside it), offsets of the file
@@ -631,7 +632,7 @@ any script, words without capitals inside, no repetition every few bytes
 from other printable bytes: the key that makes the most frequent byte a
 space is marked, as it is the right one for most text.
 
-### Changing, comparing, auditing, querying
+### Changing, comparing, auditing, querying, redacting
 
 `kaitai set` changes values and writes a new file (`--out`, which may be
 the file itself; `-` is stdout). Numbers, enums (by number) and texts are
@@ -709,9 +710,26 @@ photos/t.png  png
 kaitai: 1 of 11 files match (21 files read)
 ```
 
-All four take `--json` (shapes in `kaitai agent`) and exit with 0 whatever
-the answer (files that differ, hidden data); `set` exits with 1, writing
-nothing, when a value cannot be set.
+`kaitai redact` removes the metadata of an image, whole blocks at a time:
+PNG text chunks, `eXIf` and `tIME`; JPEG APP1 (EXIF, with GPS and camera,
+and XMP), APP13 (IPTC) and comments; GIF comments; WebP EXIF and XMP. Sizes
+and checksums follow (a WebP's RIFF size). The new file is parsed again and
+compared with the old one (as `kaitai compare` does): it is written only
+if the blocks removed are the only difference. `-n` says what would be
+removed. Which blocks hold metadata is a table of conditions on blocks
+(`src/redact.rs`), evaluated as `kaitai query` does.
+
+```console
+$ kaitai redact photo.jpg --out clean.jpg
+removed segments[2]: EXIF or XMP (camera, GPS, dates) (segment app1)  [@0x14+36]
+removed segments[3]: comment (segment com)  [@0x38+20]
+wrote clean.jpg
+```
+
+All five take `--json` (shapes in `kaitai agent`) and exit with 0 whatever
+the answer (files that differ, hidden data, no file matching); `set` and
+`redact` exit with 1, writing nothing, when the new file would not read as
+it should.
 
 ### Scanning for embedded files
 

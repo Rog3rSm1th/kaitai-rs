@@ -170,7 +170,7 @@ fn own_span(v: &Value) -> Option<(usize, usize)> {
 
 /// A value in one line: scalars as `get` prints them, a struct as its type
 /// and what tells it from its siblings (`(chunk tEXt)`), a list by size.
-fn summary(v: &Value) -> String {
+pub fn summary(v: &Value) -> String {
     match v {
         Value::Struct(s) => match key(v) {
             Some(k) => format!("({} {k})", s.type_name),
@@ -210,7 +210,7 @@ fn align(x: &[Value], y: &[Value]) -> Vec<(Option<usize>, Option<usize>)> {
     if x.len().saturating_mul(y.len()) > 4_000_000 {
         return (0..x.len().max(y.len())).map(|i| ((i < x.len()).then_some(i), (i < y.len()).then_some(i))).collect();
     }
-    let same = lcs(x, y, |a, b| a == b);
+    let same = lcs(x, y, same);
     let mut out = Vec::new();
     let (mut i, mut j) = (0, 0);
     for (ei, ej) in same.into_iter().chain([(x.len(), y.len())]) {
@@ -235,6 +235,19 @@ fn align(x: &[Value], y: &[Value]) -> Vec<(Option<usize>, Option<usize>)> {
         (i, j) = (ei + 1, ej + 1);
     }
     out
+}
+
+/// Whether two values are the same, wherever they are in their files.
+fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Struct(x), Value::Struct(y)) => {
+            x.type_name == y.type_name
+                && x.fields.len() == y.fields.len()
+                && x.fields.iter().zip(&y.fields).all(|(f, g)| f.name == g.name && same(&f.value, &g.value))
+        }
+        (Value::List(x), Value::List(y)) => x.len() == y.len() && x.iter().zip(y).all(|(a, b)| same(a, b)),
+        _ => a == b,
+    }
 }
 
 /// A longest common subsequence of `x` and `y` under `eq`, as index pairs.

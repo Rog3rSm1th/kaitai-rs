@@ -18,6 +18,7 @@ field, with the formats it knows (`kaitai formats`) or a .ksy spec you write.
   kaitai compare a.png b.png       what differs, field by field
   kaitai audit photos/             bytes no field reads: hidden data
   kaitai query ~/Pictures --where 'png: ihdr.width > 4000'   files by their values
+  kaitai redact photo.jpg --out clean.jpg   metadata removed: EXIF, GPS, comments
   kaitai scan firmware.bin         the files and compressed streams inside it
   kaitai study a.bin b.bin         leads in files of an unknown format
   kaitai -k my.ksy file.bin        read a file with your own spec
@@ -33,8 +34,8 @@ output formats, exit codes).
 
 /// The commands, in the order of `kaitai agent`.
 pub const COMMANDS: &[&str] = &[
-    "identify", "tree", "get", "set", "compare", "audit", "query", "hex", "find", "scan", "study", "hints", "peek",
-    "diff", "check", "formats", "guide", "licenses",
+    "identify", "tree", "get", "set", "compare", "audit", "query", "redact", "hex", "find", "scan", "study", "hints",
+    "peek", "diff", "check", "formats", "guide", "licenses",
 ];
 
 /// `kaitai <command> --help`; `identify` is `kaitai <file>...`.
@@ -171,6 +172,24 @@ kaitai query <file or dir>... --where '[FORMAT:] CONDITION' [--show EXPRS] [opti
   kaitai query bin/ -w 'elf: header.machine == machine::x86_64'
 "
         }
+        "redact" => {
+            "\
+kaitai redact <file> --out <new> [-f <id>] [-n] [--json]
+  The metadata of an image removed, whole blocks at a time, into a new
+  file: PNG text chunks (tEXt, zTXt, iTXt), eXIf and tIME; JPEG APP1 (EXIF
+  with GPS and camera, XMP), APP13 (IPTC) and comments; GIF comments; WebP
+  EXIF and XMP. Sizes and checksums follow. The new file is read again and
+  written only if it reads as the old one less those blocks: the image is
+  the same. ICC color profiles are kept. A file with no metadata is copied
+  as it is (`no metadata found`).
+      --out <new>     the file to write (`-`: stdout); may be <file> itself
+  -n, --dry-run       say what would be removed, write nothing
+  -f, --format <id>   use this format instead of detecting it
+      --json          print what was done as JSON
+  kaitai redact photo.jpg --out clean.jpg
+  kaitai redact -n photo.png
+"
+        }
         "hex" => {
             "\
 kaitai hex <file> [-f <id> | -k <spec>] [options]
@@ -305,7 +324,8 @@ kaitai: reference for AI agents
 
 kaitai tells what files are and what is in them, with the formats of the
 Kaitai Struct gallery (`kaitai formats`) or a .ksy spec. It never changes
-the files it reads; `kaitai set` writes the file named by `--out`.
+the files it reads; `kaitai set` and `kaitai redact` write the file named by
+`--out`.
 Everything below is also in `kaitai <command> --help`.
 Method: `kaitai guide`. Writing a spec: `kaitai guide ksy [topic]`.
 
@@ -320,6 +340,8 @@ What to run:
   files                                             kaitai diff A B)
   hidden or unread data       kaitai audit FILE|DIR..., then kaitai hex -s OFFSET
   files by their values       kaitai query DIR --where 'png: ihdr.width > 4000'
+  remove metadata (EXIF, GPS, kaitai redact FILE --out NEW   (-n: only say what)
+  texts, comments)
                               (one command instead of a loop over get)
   an unknown format           kaitai study FILE..., then write a spec and loop:
                                 kaitai check SPEC        until `ok`
@@ -379,6 +401,10 @@ Output formats
   kaitai query
     FILE  FORMAT  EXPR=VALUE...              one line per file that matches
     (stderr) kaitai: N of M FORMAT files match (K files read)
+  kaitai redact
+    removed PATH: WHAT (BLOCK)  [@0xOFF+SIZE]
+    updated WHAT at 0xOFF
+    wrote NEW                                or: nothing written (--dry-run)
   kaitai study: sections `== what they are`, `== what they share`, `== leads
     in FILE`, each lead as `0xOFF: what it is`.
   JSON (--json)
@@ -393,6 +419,8 @@ Output formats
       `get` prints them, ranges [start, end] or null)
     kaitai query: [{file, format, values: {EXPR: VALUE}}] (the files that
       match; values as `get` prints them)
+    kaitai redact: {file, out (null with -n), removed: [{path, what, block,
+      at: [start, end]}], bytes_removed, fixed: [{offset, len, what}]}
     kaitai audit: [{file, format, size, read, verdict: clean|unread bytes|
       hidden data|not parsed, error?, regions: [{start, end, place, what,
       padding, suspect}]}]
@@ -409,7 +437,8 @@ Exit codes
   1  failed: a file that cannot be read, a spec that does not load or has
      errors (`check`), a file the spec or format cannot parse (tree, hex,
      get, compare, set), a path that does not exist (get, set), a value
-     that cannot be set (set: nothing is written); the reason is on stderr
+     that cannot be set (set) or a format redact does not know (nothing is
+     written); the reason is on stderr
   2  wrong usage: an unknown option or command, a missing argument
 ";
 

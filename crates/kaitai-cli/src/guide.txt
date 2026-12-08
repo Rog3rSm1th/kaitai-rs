@@ -68,7 +68,8 @@ their output is meant to be read by people and by programs alike.
    enums (by number) and texts (the lengths measuring a text that grows or
    shrinks follow); checksums are updated;
    refused, with nothing written, if anything but the values set and the
-   checksums would read differently.
+   checksums would read differently. Metadata (EXIF, GPS, texts, comments
+   of PNG, JPEG, GIF, WebP): `kaitai redact FILE --out NEW`.
 
 6. An unknown format: write a spec, check it, compare.
    `kaitai guide ksy` explains the .ksy language and its patterns in full;
@@ -121,4 +122,5 @@ their output is meant to be read by people and by programs alike.
 
 Exit codes: 0 ok, 1 a file or spec failed, 2 usage error. Colors are only
 used on a terminal (`--color never` to be sure). `--json` is available for
-`kaitai FILE...`, tree, hex, get, set, compare, audit, query and scan.
+`kaitai FILE...`, tree, hex, get, set, compare, audit, query, redact and
+scan.

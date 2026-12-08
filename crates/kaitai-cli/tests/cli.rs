@@ -10,17 +10,19 @@ fn kaitai(args: &[&str]) -> (i32, String, String) {
 }
 
 /// A minimal PNG (1x1, no image data).
-fn png() -> Vec<u8> {
-    let crc = |b: &[u8]| {
-        let mut c = !0u32;
-        for &x in b {
-            c ^= u32::from(x);
-            for _ in 0..8 {
-                c = if c & 1 != 0 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 };
-            }
+/// CRC-32 (that of PNG), big endian.
+fn crc(b: &[u8]) -> [u8; 4] {
+    let mut c = !0u32;
+    for &x in b {
+        c ^= u32::from(x);
+        for _ in 0..8 {
+            c = if c & 1 != 0 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 };
         }
-        (!c).to_be_bytes()
-    };
+    }
+    (!c).to_be_bytes()
+}
+
+fn png() -> Vec<u8> {
     let mut d = vec![0x89, b'P', b'N', b'G', 13, 10, 26, 10, 0, 0, 0, 13];
     let ihdr = [&b"IHDR"[..], &[0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]].concat();
     d.extend_from_slice(&ihdr);
@@ -524,5 +526,41 @@ fn queries_files() {
     assert_eq!(kaitai(&["query", &d, "-w", "ihdr.width"]).0, 2);
     assert_eq!(kaitai(&["query", &d]).0, 2);
     assert_eq!(kaitai(&["query", &d, "-w", "nope: x"]).0, 2);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn redacts_metadata() {
+    let dir = std::env::temp_dir().join(format!("kaitai-cli-redact-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    // A tEXt chunk after IHDR (which ends at 33).
+    let mut data = png();
+    let body = b"tEXtAuthor\0Alice";
+    let mut chunk = (body.len() as u32 - 4).to_be_bytes().to_vec();
+    chunk.extend_from_slice(body);
+    chunk.extend_from_slice(&crc(body));
+    data.splice(33..33, chunk);
+    std::fs::write(path("a.png"), &data).unwrap();
+
+    let (code, out, err) = kaitai(&["redact", &path("a.png"), "--out", &path("b.png")]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.starts_with("removed chunks[0]: text (author, comment, software...) (chunk tEXt)  [@0x21+24]\n"),
+        "{out}"
+    );
+    assert_eq!(std::fs::read(path("b.png")).unwrap(), png());
+    // Nothing left: the same file.
+    let (_, out, _) = kaitai(&["redact", &path("b.png"), "--dry-run"]);
+    assert_eq!(out, "no metadata found\nnothing written (--dry-run)\n");
+    let (_, json, _) = kaitai(&["redact", "--json", "-n", &path("a.png")]);
+    assert!(json.contains(r#""out":null,"removed":[{"path":"chunks[0]","what":"text"#), "{json}");
+    assert!(json.contains(r#""at":[33,57]}],"bytes_removed":24"#), "{json}");
+    // No --out; a format it does not know.
+    assert_eq!(kaitai(&["redact", &path("a.png")]).0, 2);
+    std::fs::write(path("x.gz"), [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+    let (code, _, err) = kaitai(&["redact", &path("x.gz"), "--out", &path("y.gz")]);
+    assert_eq!(code, 1);
+    assert!(err.contains("redact knows where png, jpeg, gif, webp files keep metadata, not gzip files"), "{err}");
     std::fs::remove_dir_all(&dir).ok();
 }
