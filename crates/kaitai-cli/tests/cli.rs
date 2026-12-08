@@ -433,7 +433,7 @@ fn sets_compares_and_audits() {
     assert_eq!(kaitai(&["get", &path("b.png"), "ihdr.width"]).1, "258\n");
     assert_eq!(kaitai(&[&path("b.png")]).0, 0);
     let (_, json, _) = kaitai(&["set", "--json", &path("a.png"), "ihdr.width=2", "--out", &path("c.png")]);
-    assert!(json.contains(r#""set":[{"path":"ihdr.width","old":"1","new":"2","at":[16,20]}],"fixed":[{"offset":29,"len":4,"what":"CRC of IHDR"}]"#), "{json}");
+    assert!(json.contains(r#""set":[{"path":"ihdr.width","old":"1","new":"2","at":[16,20]}],"lengths":[],"fixed":[{"offset":29,"len":4,"what":"CRC of IHDR"}]"#), "{json}");
 
     // Refused, nothing written: too large, not a scalar, no --out.
     let (code, _, err) = kaitai(&["set", &path("a.png"), "ihdr.bit_depth=300", "--out", &path("x.png")]);
@@ -454,6 +454,19 @@ fn sets_compares_and_audits() {
     assert_eq!(code, 1);
     assert!(err.contains("this changes how the file reads: `body` would read"), "{err}");
     assert!(!dir.join("x.bin").exists());
+
+    // Texts of another length: the length measuring them follows; a text of
+    // fixed size keeps its padding; no room: refused.
+    std::fs::write(path("t.ksy"), "meta: {id: t}\nseq:\n  - {id: len, type: u1}\n  - {id: name, type: str, size: len, encoding: UTF-8}\n  - {id: tag, type: str, size: 4, pad-right: 0, encoding: ASCII}\n").unwrap();
+    std::fs::write(path("t.bin"), b"\x03abcab\0\0").unwrap();
+    let (code, out, err) =
+        kaitai(&["set", &path("t.bin"), "name=héllo", "tag=xyz", "-k", &path("t.ksy"), "--out", &path("t2.bin")]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("updated len: 3 → 6 (the length of the text)"), "{out}");
+    assert_eq!(std::fs::read(path("t2.bin")).unwrap(), "\x06héllo".bytes().chain(*b"xyz\0").collect::<Vec<u8>>());
+    let (code, _, err) = kaitai(&["set", &path("t.bin"), "tag=abcde", "-k", &path("t.ksy"), "--out", &path("x.bin")]);
+    assert_eq!(code, 1);
+    assert!(err.contains("`tag` takes another number of bytes"), "{err}");
 
     // compare: field by field.
     let (code, out, _) = kaitai(&["compare", &path("a.png"), &path("b.png")]);

@@ -1370,11 +1370,15 @@ fn set_values(args: &Args) -> ExitCode {
         return fail(format!("the file does not parse to the end ({e})"));
     }
     let mut new = data.clone();
-    // (path, old value, expected value, span)
-    let mut done = Vec::new();
+    // The tree of `new`, parsed again after a text changes length.
+    let mut tree = before.tree.clone();
+    // (path, old value, expected value, span in the new file)
+    let mut done: Vec<(String, String, String, (usize, usize))> = Vec::new();
+    // Lengths that followed a text: (path, old, new).
+    let mut followed: Vec<(String, i128, i128)> = Vec::new();
     for arg in &args.files[1..] {
         let (path, text) = set::assignment(arg).unwrap_or_default();
-        let found = match path::resolve(&before.tree, path) {
+        let found = match path::resolve(&tree, path) {
             Ok(f) => f,
             Err(e) => return fail(e),
         };
@@ -1384,20 +1388,74 @@ fn set_values(args: &Args) -> ExitCode {
                 render::plain(found.value).map_or("a struct or a list".into(), |v| format!("`{v}`"))
             ));
         };
-        let old = match found.value {
-            Value::Str(s) => Some(s.as_str()),
-            _ => None,
-        };
-        let bytes = match set::encode(found.ty, text, e - s, old) {
-            Ok(b) => b,
-            Err(err) => return fail(format!("`{path}`: {err}")),
-        };
-        new[s..s + bytes.len()].copy_from_slice(&bytes);
         let old_text = match found.value {
             Value::Enum { value, .. } => value.to_string(),
             v => render::plain(v).unwrap_or_default(),
         };
-        done.push((path.to_string(), old_text, set::expected(found.ty, text), (s, e)));
+        let bytes = match kaitai_rt::edit::encode(found.ty, text, e - s) {
+            Ok(b) => b,
+            Err(err) => return fail(format!("`{path}`: {err}")),
+        };
+        let ty = found.ty;
+        match (ty.strip_prefix("str:"), found.value) {
+            (Some(enc), Value::Str(old)) => {
+                // The text's own bytes: a terminator or padding after them stays.
+                let old_bytes = match kaitai_rt::edit::encode_text(enc, old) {
+                    Ok(b) if new.get(s..s + b.len()) == Some(&b[..]) => b,
+                    _ => return fail(format!("`{path}`: its bytes are not its text in {enc}: cannot be set")),
+                };
+                let want = set::expected(ty, text);
+                // Read again: the text in its place, and read back.
+                let check = |data: &[u8]| -> Result<Value, String> {
+                    let l = load(args, file, data, &mut ctx(), before.format)?;
+                    if let Some(e) = l.stopped {
+                        return Err(e);
+                    }
+                    match path::resolve(&l.tree, path) {
+                        Ok(f) if reads_back(f.value, &want) && f.span.is_some_and(|(a, _)| a == s) => Ok(()),
+                        Ok(f) => Err(format!(
+                            "it would read `{}`",
+                            compare::short(&render::plain(f.value).unwrap_or_default())
+                        )),
+                        Err(e) => Err(e),
+                    }?;
+                    Ok(l.tree)
+                };
+                let rest = &new[s + old_bytes.len()..e];
+                // A text of fixed size, padded (with 0 or spaces): the padding
+                // takes what the text does not.
+                let padded = (bytes.len() <= e - s && !rest.is_empty() && rest.iter().all(|&b| b == rest[0]))
+                    .then(|| {
+                        let mut d = new.clone();
+                        d[s..s + bytes.len()].copy_from_slice(&bytes);
+                        d[s + bytes.len()..e].fill(rest[0]);
+                        check(&d)
+                            .ok()
+                            .filter(|t| path::resolve(t, path).is_ok_and(|f| f.span == Some((s, e))))
+                            .map(|t| (d, t))
+                    })
+                    .flatten();
+                if old_bytes.len() == bytes.len() {
+                    new[s..s + bytes.len()].copy_from_slice(&bytes);
+                } else if let Some((d, t)) = padded {
+                    new = d;
+                    tree = t;
+                } else {
+                    let (data, lengths) = kaitai_rt::edit::resize(&new, &tree, s, old_bytes.len(), &bytes);
+                    tree = match check(&data) {
+                        Ok(t) => t,
+                        Err(e) => return fail(text_moved(path, &e, lengths.is_empty())),
+                    };
+                    new = data;
+                    followed.extend(lengths.into_iter().map(|l| (l.path, l.old, l.new)));
+                }
+                done.push((path.to_string(), old_text, set::expected(ty, text), (s, s + bytes.len())));
+            }
+            _ => {
+                new[s..e].copy_from_slice(&bytes);
+                done.push((path.to_string(), old_text, set::expected(ty, text), (s, e)));
+            }
+        }
     }
     // Checksums and sizes the format requires, made right again.
     let mut fixed = Vec::new();
@@ -1433,15 +1491,24 @@ fn set_values(args: &Args) -> ExitCode {
             Err(e) => return fail(format!("`{path}` is no more in the new file: {e}")),
         }
     }
-    let touched = |span: Option<(usize, usize)>| {
-        span.is_some_and(|(a, b)| {
-            done.iter().any(|(_, _, _, (s, e))| a < *e && *s < b) || fixed.iter().any(|(o, _, n)| a < o + n && *o < b)
-        })
+    // Allowed to change: the values set, the lengths that followed them, the
+    // checksums (where they are in the new file).
+    let mut spans = Vec::new();
+    for (path, _, _, _) in &done {
+        if let Some(sp) = path::resolve(&after.tree, path).ok().and_then(|f| f.span) {
+            spans.push(sp);
+        }
+    }
+    spans.extend(fixed.iter().map(|&(o, _, n)| (o, o + n)));
+    let allowed = |c: &compare::Change| {
+        c.kind() == "changed"
+            && (followed.iter().any(|(p, _, _)| *p == c.path)
+                || c.new.as_ref().and_then(|n| n.span).is_some_and(|(a, b)| spans.iter().any(|&(s, e)| a < e && s < b)))
     };
-    let changes = compare::changes(&compare::entries(&before.tree), &compare::entries(&after.tree), true);
-    if let Some(c) =
-        changes.iter().find(|c| !(c.old.as_ref().is_some_and(|o| touched(o.span)) && c.kind() == "changed"))
-    {
+    // A text that changed length moves what follows it: only values count.
+    let moved = new.len() != data.len() || !followed.is_empty();
+    let changes = compare::changes(&compare::entries(&before.tree), &compare::entries(&after.tree), !moved);
+    if let Some(c) = changes.iter().find(|c| !allowed(c)) {
         let what = match (&c.old, &c.new) {
             (Some(o), Some(n)) if o.value != n.value => {
                 format!("`{}` would read `{}` instead of `{}`", c.path, n.value, o.value)
@@ -1467,16 +1534,20 @@ fn set_values(args: &Args) -> ExitCode {
             .collect();
         let fixed: Vec<String> =
             fixed.iter().map(|(o, w, n)| format!(r#"{{"offset":{o},"len":{n},"what":{}}}"#, s(w))).collect();
+        let lengths: Vec<String> =
+            followed.iter().map(|(p, o, n)| format!(r#"{{"path":{},"old":{o},"new":{n}}}"#, s(p))).collect();
         format!(
-            r#"{{"file":{},"out":{},"set":[{}],"fixed":[{}]}}"#,
+            r#"{{"file":{},"out":{},"set":[{}],"lengths":[{}],"fixed":[{}]}}"#,
             s(file),
             s(out_path),
             set.join(","),
+            lengths.join(","),
             fixed.join(",")
         )
     } else {
         let mut lines: Vec<String> =
             done.iter().map(|(p, o, n, (a, b))| format!("set {p}: {o} → {n}  [@{a:#x}+{}]", b - a)).collect();
+        lines.extend(followed.iter().map(|(p, o, n)| format!("updated {p}: {o} → {n} (the length of the text)")));
         lines.extend(fixed.iter().map(|(o, w, _)| format!("updated {w} at {o:#x}")));
         lines.push(format!("wrote {out_path}"));
         lines.join("\n")
@@ -1487,4 +1558,14 @@ fn set_values(args: &Args) -> ExitCode {
         println!("{report}");
     }
     ExitCode::SUCCESS
+}
+
+/// Why a text of another length cannot be set.
+fn text_moved(path: &str, why: &str, none: bool) -> String {
+    let lengths = if none {
+        "no length measuring it was found, or could hold its new size"
+    } else {
+        "the lengths measuring it were updated"
+    };
+    format!("`{path}` takes another number of bytes and the file reads differently ({why}): {lengths}; give it as many bytes as before")
 }

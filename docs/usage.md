@@ -385,6 +385,16 @@ byte arrays) for viewers, with the byte range of each field when
 `Value::to_json()` gives JSON: each node is `{"s": [start, end] | null,
 "k": kind, …}` (see the doc of `to_json`).
 
+### Editing trees
+
+`kaitai_rt::edit` changes data as its tree reads it (`kaitai set` uses it):
+`encode(ty, text, len)` gives the bytes of a value for a field of type
+`Field::ty` (`u4be`, `f8le`, `str:UTF-8`); `lengths(tree)` finds the
+integer fields that measure later bytes (the field after them of that
+size, or the rest of their struct); `resize(data, tree, at, remove,
+insert)` replaces bytes and updates those lengths. It guesses from the
+values: parse the result again and compare (`kaitai compare`) to be sure.
+
 ## The interpreter
 
 To parse with a spec known only at run time (no code generation):
@@ -622,12 +632,14 @@ space is marked, as it is the right one for most text.
 
 ### Changing, comparing, auditing
 
-`kaitai set` changes values in place and writes a new file (`--out`, which
-may be the file itself; `-` is stdout). Numbers, enums (by number) and
-texts (as many bytes as before) are encoded as their field is (`u4be`,
-`str:UTF-8`); the checksums and sizes the format requires (CRCs of PNG,
-ZIP, gzip, Ogg, BMP and RIFF sizes...) are updated (`--no-fix` leaves
-them). The new file is parsed again and written only if every value set
+`kaitai set` changes values and writes a new file (`--out`, which may be
+the file itself; `-` is stdout). Numbers, enums (by number) and texts are
+encoded as their field is (`u4be`, `str:UTF-8`). A text of another length
+moves what follows it, and the integer fields measuring it follow (a PNG
+chunk's `len`, a `len_name` before a `name`: found from the values, see
+[Editing trees](#editing-trees)); a text of fixed size keeps its padding.
+The checksums and sizes the format requires (CRCs of PNG, ZIP, gzip, Ogg,
+BMP and RIFF sizes...) are updated (`--no-fix` leaves them). The new file is parsed again and written only if every value set
 reads back and nothing else changed: setting a size, a count or an offset
 would move what it measures, and is refused with the field that would
 change. The structure is checked, not the meaning of values.
@@ -638,6 +650,11 @@ set ihdr.width: 2520 → 7  [@0x10+4]
 set ihdr.height: 1184 → 9  [@0x14+4]
 updated CRC of IHDR at 0x1d
 wrote small.png
+$ kaitai set photo.png 'chunks[0].body.text=Alice Martin' --out new.png
+set chunks[0].body.text: Alice → Alice Martin  [@0x30+12]
+updated chunks[0].len: 12 → 19 (the length of the text)
+updated CRC of tEXt at 0x3c
+wrote new.png
 $ kaitai set rgb.png chunks.0.len=5 --out x.png
 kaitai: rgb.png: the new file does not parse: not recognized (png: validation failed for `type_raw`); nothing written
 ```

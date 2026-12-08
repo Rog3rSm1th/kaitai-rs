@@ -62,7 +62,8 @@ Working with it:
 - To change a file, use `kaitai set` rather than a script: it encodes as the
   field is, updates checksums, and refuses (exit 1, nothing written) an edit
   that would change anything else; to see what an edit did, `kaitai compare
-  OLD NEW`. Texts keep their length in bytes; enums are set by number.
+  OLD NEW`. A text may change length (the length fields measuring it
+  follow); enums are set by number.
 - Hidden or unexplained data: `kaitai audit` (a verdict per file; dirs are
   walked), then `kaitai hex -s OFFSET` or `kaitai scan` on what it points at.
 - `--json` is available for `kaitai FILE...`, tree, hex, get, set, compare,

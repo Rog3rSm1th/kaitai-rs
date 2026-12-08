@@ -101,7 +101,7 @@ pub fn changes(a: &[Entry], b: &[Entry], spans: bool) -> Vec<Change> {
 }
 
 /// Long values (bytes, texts) shortened for reading.
-fn short(v: &str) -> String {
+pub fn short(v: &str) -> String {
     const MAX: usize = 48;
     if v.chars().count() <= MAX {
         return v.to_string();

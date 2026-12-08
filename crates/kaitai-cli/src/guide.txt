@@ -62,7 +62,8 @@ their output is meant to be read by people and by programs alike.
    says so, in `kaitai FILE` and `kaitai hex FILE`.
 
 5. Change a value: `kaitai set FILE PATH=VALUE... --out NEW`. Numbers,
-   enums (by number) and texts of the same length; checksums are updated;
+   enums (by number) and texts (the lengths measuring a text that grows or
+   shrinks follow); checksums are updated;
    refused, with nothing written, if anything but the values set and the
    checksums would read differently.
 

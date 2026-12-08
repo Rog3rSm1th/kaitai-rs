@@ -14,6 +14,8 @@ extern crate std;
 #[doc(hidden)]
 pub extern crate alloc as __alloc;
 
+pub mod edit;
+
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::string::String;

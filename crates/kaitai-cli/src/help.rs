@@ -91,10 +91,12 @@ kaitai get <file> <path> [-f <id> | -k <spec>] [options]
         "set" => {
             "\
 kaitai set <file> <path>=<value>... --out <new> [-f <id> | -k <spec>] [options]
-  Values changed in place, written to a new file: numbers, enums (by number)
-  and texts (as many bytes as before) read from the file, encoded as their
-  field is. Checksums and sizes the format requires (CRCs of PNG, ZIP, gzip,
-  Ogg...) are updated. The new file is read again and written only if the
+  Values changed, written to a new file: numbers, enums (by number) and
+  texts read from the file, encoded as their field is. A text of another
+  length moves what follows it, and the length fields measuring it are
+  updated (a chunk's length...); a text of fixed size keeps its padding.
+  Checksums the format requires (CRCs of PNG, ZIP, gzip, Ogg...) are
+  updated. The new file is read again and written only if the
   values set read back and no other field changed (setting a size, count or
   offset would move what it measures: refused). Paths as `get` takes them.
   The structure is checked, not the meaning (a color type that no longer
@@ -336,6 +338,7 @@ Output formats
     0xOFF: READING at 0xOFF  → in PATH
   kaitai set
     set PATH: OLD → NEW  [@0xOFF+SIZE]
+    updated PATH: OLD → NEW (the length of the text)
     updated WHAT at 0xOFF                    a checksum or size made right
     wrote NEW
   kaitai compare
@@ -353,7 +356,7 @@ Output formats
     kaitai hex: {size, described, fields: [{start, end, path}], gaps: [[start, end]]}
     kaitai scan: {found: [{offset, len, id, inflated}], stopped_at}
     kaitai set: {file, out, set: [{path, old, new, at: [start, end]}],
-      fixed: [{offset, len, what}]}
+      lengths: [{path, old, new}], fixed: [{offset, len, what}]}
     kaitai compare: {a, b, format, changed, added, removed, changes: [{path,
       change: changed|added|removed, old, new, old_at, new_at}]} (values as
       `get` prints them, ranges [start, end] or null)
